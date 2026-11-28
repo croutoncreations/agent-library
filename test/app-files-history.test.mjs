@@ -124,7 +124,7 @@ test("a title-only change is a details version, not a content version; an unchan
   assert.deepEqual(top.via, { kind: "publisher", label: "Titler" });
   assert.equal(hist.meta_versions.at(-1).baseline, true);
   assert.equal(hist.meta_versions.at(-1).title, "t.md");
-  for (const m of hist.meta_versions) assert.deepEqual(Object.keys(m).sort(), ["baseline", "change_note", "created_at", "folder", "on_behalf_of", "restored_from", "tags", "title", "trashed", "version", "via", "who"]);
+  for (const m of hist.meta_versions) assert.deepEqual(Object.keys(m).sort(), ["baseline", "change_note", "created_at", "on_behalf_of", "restored_from", "title", "trashed", "version", "via", "who"]);
   noInternals(hist, c.tok);
   const metaPage = ok(await get(c.tok, "t.md/meta-versions"));
   assert.deepEqual(metaPage.meta_versions, hist.meta_versions); assert.equal(metaPage.next_cursor, null);
@@ -544,6 +544,102 @@ test("a version from before provenance never shows the app a person's label or i
   assert.equal(hist.revisions[0].who, "Before history was recorded"); assert.equal(hist.revisions[0].via, null);
   const s = JSON.stringify(hist);
   assert.ok(!s.includes(person.id) && !s.includes(person.label), "no person label or id");
+});
+
+test("details history never shows the app the owner's tags or folder names", async () => {
+  const c = await connect();
+  const f = (await put(c.tok, "tagged.md", "x\n", { create: true })).json.file;
+  const art = ok(await owner.req("GET", `/api/projects/${PID}/artifacts/${f.file_id}`)).artifact;
+  ok(await owner.req("PATCH", `/api/projects/${PID}/artifacts/${f.file_id}`, { expected_meta_version: art.meta_version, tags: ["secret-hr-tag"] }));
+  const hist = ok(await history(c.tok, "tagged.md"));
+  const meta = ok(await get(c.tok, "tagged.md/meta-versions"));
+  for (const s of [JSON.stringify(hist), JSON.stringify(meta)]) {
+    assert.ok(!s.includes("secret-hr-tag"), "no tags");
+    assert.ok(!s.includes("\"folder\""), "no folder names");
+  }
+  assert.equal(hist.meta_versions[0].who, "Owner");
+});
+
+test("strict retitle and strict unchanged writes that lose an A-B-A race answer 412 and record nothing", async () => {
+  const c = await connect();
+  const x = "x\n", y = "y\n";
+  const f = (await put(c.tok, "rt.md", x, { create: true })).json.file;
+  const aba = async () => { ok(await put(c.tok, "rt.md", y, { match: etagOf(x) })); ok(await put(c.tok, "rt.md", x, { match: etagOf(y) })); };
+  // Same bytes, new title: a details-only write.
+  const rt = await during((hd) => put(c.tok, "rt.md", x, { match: etagOf(x), headers: { ...hd, "x-agentlib-title": "New", "x-agentlib-expected-revision": "1" } }), aba);
+  err(rt, 412, "precondition_failed"); assert.equal(rt.json.error.current_revision, 3);
+  assert.equal(ok(await history(c.tok, "rt.md")).file.revision, 3);
+  assert.notEqual(sql(`SELECT title FROM artifacts WHERE id = '${f.file_id}'`)[0].title, "New");
+  // Same bytes with a display header: the unchanged answer is recorded only while the file is still that revision.
+  const key = uniq("unch");
+  const un = await during((hd) => put(c.tok, "rt.md", x, { match: etagOf(x), key, headers: { ...hd, "x-agentlib-author": "Chief", "x-agentlib-expected-revision": "3" } }), aba);
+  err(un, 412, "precondition_failed"); assert.equal(un.json.error.current_revision, 5);
+  assert.equal(sql(`SELECT COUNT(*) AS n FROM idempotency WHERE key = '${key}'`)[0].n, 0, "no stale unchanged answer recorded");
+});
+
+test("strict DELETE and strict binary PUT racing an A-B-A: refused, nothing written", async () => {
+  const c = await connect();
+  const x = "x\n", y = "y\n";
+  const f = (await put(c.tok, "dr.md", x, { create: true })).json.file;
+  const aba = async () => { ok(await put(c.tok, "dr.md", y, { match: etagOf(x) })); ok(await put(c.tok, "dr.md", x, { match: etagOf(y) })); };
+  const d = await during((hd) => del(c.tok, "dr.md", { match: etagOf(x), headers: { ...hd, "x-agentlib-expected-revision": "1" } }), aba);
+  err(d, 412, "precondition_failed");
+  assert.equal(sql(`SELECT export_name FROM artifacts WHERE id = '${f.file_id}'`)[0].export_name, "dr.md", "not trashed");
+  const b = (await put(c.tok, "br.png", PNG1, { create: true })).json.file;
+  const babab = async () => { ok(await put(c.tok, "br.png", PNG2, { match: etagOf(PNG1) })); ok(await put(c.tok, "br.png", PNG1, { match: etagOf(PNG2) })); };
+  const p = await during((hd) => put(c.tok, "br.png", makePng(9, 9), { match: etagOf(PNG1), headers: { ...hd, "x-agentlib-expected-revision": "1" } }), babab);
+  assert.ok([409, 412].includes(p.status), p.text);
+  assert.equal(revsOf(b.file_id), 3, "the paused binary write did not land");
+});
+
+test("pinned reads: revision headers on 206, 416 and HEAD; CSV bytes exact; 304 in a suspended workspace", async () => {
+  const ws = ok(await owner.req("POST", "/api/workspaces", { name: uniq("Pinned") }), 201).id;
+  const pid = ok(await owner.req("POST", "/api/projects", { title: uniq("Pinned project"), workspace_id: ws }), 201).id;
+  const c = await connect({ pid });
+  const c1 = "a,b\r\n\"x, y\",2\r\n", c2 = "a,b\r\n3,4\r\n";
+  const f = (await put(c.tok, "t.csv", c1, { create: true })).json.file;
+  ok(await put(c.tok, "t.csv", c2, { match: etagOf(c1) }));
+  const full = await get(c.tok, "t.csv?revision=1");
+  assert.ok(full.bytes.equals(Buffer.from(c1)), "original CSV bytes");
+  for (const r of [await get(c.tok, "t.csv?revision=1", { range: "bytes=0-2" }), await get(c.tok, "t.csv?revision=1", { range: "bytes=500-" }), await get(c.tok, "t.csv?revision=1", {}, "HEAD")]) {
+    assert.equal(r.headers.get("x-agentlib-revision"), "1", String(r.status)); assert.equal(r.headers.get("x-agentlib-file-id"), f.file_id);
+  }
+  sql(`UPDATE workspaces SET status = 'suspended' WHERE id = '${ws}'`);
+  try {
+    const n = await get(c.tok, "t.csv?revision=1", { "if-none-match": etagOf(c1) });
+    assert.equal(n.status, 304);
+  } finally { sql(`UPDATE workspaces SET status = 'active' WHERE id = '${ws}'`); }
+});
+
+test("details versions page past 50 with meta_next_cursor", async () => {
+  const c = await connect();
+  const x = "m\n";
+  ok(await put(c.tok, "meta.md", x, { create: true }), 201);
+  for (let i = 1; i <= 52; i++) ok(await put(c.tok, "meta.md", x, { match: etagOf(x), headers: { "x-agentlib-title": `Title ${i}` } }));
+  const h1 = ok(await history(c.tok, "meta.md"));
+  assert.equal(h1.meta_versions.length, 50); assert.ok(h1.meta_next_cursor);
+  const m2 = ok(await get(c.tok, `meta.md/meta-versions?cursor=${h1.meta_next_cursor}`));
+  assert.ok(m2.meta_versions.length >= 1); assert.equal(m2.next_cursor, null);
+  assert.equal(m2.meta_versions.at(-1).baseline, true);
+  assert.ok(m2.meta_versions.every((m) => m.version < Number(h1.meta_next_cursor)));
+});
+
+test("restore body: oversized is 400 and a streamed body without Content-Length 411, both from the headers; one key used for a PUT can't replay as a restore", async () => {
+  const c = await connect();
+  const v1 = "1\n", v2 = "2\n";
+  const f = (await put(c.tok, "rb.md", v1, { create: true })).json.file;
+  ok(await put(c.tok, "rb.md", v2, { match: etagOf(v1) }));
+  const big = JSON.stringify({ from_revision: 1, pad: "x".repeat(4096) });
+  err(await restore(c.tok, "rb.md", 1, { match: etagOf(v2), body: big }), 400, "invalid_input");
+  const chunked = await reply(await fetch(`${h.api}/app/files/rb.md/restore`, { method: "POST", duplex: "half",
+    body: new ReadableStream({ start(ctl) { for (let i = 0; i < 64; i++) ctl.enqueue(Buffer.from("x".repeat(1024))); ctl.close(); } }),
+    headers: { authorization: `Bearer ${c.tok}`, "content-type": "application/json", "if-match": etagOf(v2), "idempotency-key": uniq("chunk") } }));
+  err(chunked, 411, "length_required");
+  const key = uniq("shared-key");
+  ok(await put(c.tok, "rb.md", "3\n", { match: etagOf(v2), key }));
+  const r = ok(await restore(c.tok, "rb.md", 1, { match: etagOf("3\n"), key }));
+  assert.equal(r.restored_from, 1); assert.ok(!r.idempotent_replay, "operations keep separate key namespaces");
+  assert.equal(revsOf(f.file_id), 4);
 });
 
 test("capabilities: GET /v1/app and connection-info list the operations, preconditions, formats and write state", async () => {

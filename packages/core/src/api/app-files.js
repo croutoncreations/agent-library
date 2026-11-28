@@ -275,7 +275,9 @@ const EARLIER = "Before history was recorded";
  */
 const revView = (v) => ({ rev: v.rev, sha256: v.sha256, etag: `"${v.sha256}"`, size: v.size, mime: v.mime, created_at: v.created_at,
   who: v.via ? v.who : EARLIER, via: via(v.via), change_note: v.change_note, on_behalf_of: v.on_behalf_of, restored_from: v.restored_from });
-const metaView = (m) => ({ version: m.version, title: m.title, folder: m.folder, tags: m.tags, trashed: m.trashed, created_at: m.created_at, baseline: m.baseline,
+// No folder or tags: those are the owner's organisation of the library (a folder outside the app's destination, the
+// owner's own tags), which App Files never shows an app. The app's paths say where its files are.
+const metaView = (m) => ({ version: m.version, title: m.title, trashed: m.trashed, created_at: m.created_at, baseline: m.baseline,
   who: m.via || m.baseline ? m.who : EARLIER, via: via(m.via), change_note: m.change_note, on_behalf_of: m.on_behalf_of, restored_from: m.restored_from });
 
 /**
@@ -540,13 +542,25 @@ function refileStatement(db, cur, folder, revId) {
  * the answer is recorded under the key (fenced on the live publisher and the grant): otherwise a retry after the owner
  * renamed the file would see a title that differs and retitle it, changing state on the retry of a no-op.
  */
-async function unchanged(ctx, p, path, cur, idem, meta) {
+/** @param {{ req?: Request, pre?: any, strict?: any }} [race] the request (test pause) and its preconditions, to answer a lost race as the file is now */
+async function unchanged(ctx, p, path, cur, idem, meta, race = {}) {
+  const { req, pre, strict = NO_STRICT } = race;
   const body = { file: fileView(path, cur.id, cur.kind, cur.mime, cur.head_rev, cur.sha256, cur.size, folderOf(cur), cur.title), unchanged: true };
   if (meta.digest.length) {
+    if (req) await testPause(ctx.env, req);
     const az = authzSql(ctx, p.project_id);
-    const out = await runBatch(ctx, [idemInsert(ctx, idem, 200, body, `${BASE_SQL} AND ${az.sql}`, [...baseParams(p), ...az.params])], idem);
+    // Recorded only while the file is still exactly the version answered (a retry must never replay a stale "unchanged").
+    const row = { sql: "EXISTS (SELECT 1 FROM artifacts WHERE id = ? AND publisher_id = ? AND project_id = ? AND export_name = ? AND trashed_at IS NULL AND head_rev = ?)", params: [cur.id, ...ownParams(p), path, cur.head_rev] };
+    const out = await runBatch(ctx, [idemInsert(ctx, idem, 200, body, `${BASE_SQL} AND ${az.sql} AND ${row.sql}`, [...baseParams(p), ...az.params, ...row.params])], idem);
     if (!Array.isArray(out)) return answer(out, null);
-    if (!out[0].meta.changes) { await assertStillAuthorized(ctx.env.DB, p); throw new HttpError(403, "forbidden", "Grant no longer valid"); }
+    if (!out[0].meta.changes) {
+      const again = await idemLookup(ctx, idem);
+      if (again) return answer(again, null);
+      await assertStillAuthorized(ctx.env.DB, p);
+      // The file changed meanwhile: answer as for the file as it is now (412 when a precondition no longer holds).
+      if (pre) await rowChecks(ctx.env.DB, p, path, pre, strict);
+      throw new HttpError(409, "conflict", "Concurrent modification");
+    }
   }
   return json(body, 200, { etag: `"${cur.sha256}"` });
 }
@@ -580,7 +594,10 @@ function replaceFence(p, cur, path, title, strict = NO_STRICT) {
  * The same bytes with a new title: only a details version (no content version), fenced like a delete on the live
  * publisher, the row as checked and the grant. The search index follows the title.
  */
-async function retitle(ctx, db, p, path, cur, idem, title, note) {
+/** @param {{ req?: Request, pre?: any, strict?: any }} [race] the request (test pause) and its preconditions, to answer a lost race as the file is now */
+async function retitle(ctx, db, p, path, cur, idem, title, note, race = {}) {
+  const { req, pre, strict = NO_STRICT } = race;
+  if (req) await testPause(ctx.env, req);
   const az = authzSql(ctx, p.project_id);
   const body = { file: fileView(path, cur.id, cur.kind, cur.mime, cur.head_rev, cur.sha256, cur.size, folderOf(cur), title) };
   const head = await headIndexInput(ctx.env, cur.id);
@@ -596,7 +613,7 @@ async function retitle(ctx, db, p, path, cur, idem, title, note) {
     const again = await idemLookup(ctx, idem);
     if (again) return answer(again, null);
     await assertStillAuthorized(db, p);
-    await rowChecks(db, p, path, { create: false, etag: cur.sha256 });
+    await rowChecks(db, p, path, pre ?? { create: false, etag: cur.sha256 }, strict);
     throw new HttpError(409, "conflict", "Concurrent modification");
   }
   return json(body, 200, { etag: body.file.etag });
@@ -613,8 +630,8 @@ async function putText({ req, env, db, p, ctx, key, pre, parsed, declared, meta,
   const cur = await rowChecks(db, p, path, pre, strict);
   const title = cur ? newTitle(cur, meta) : null;
   if (cur && cur.sha256 === sha256) {
-    if (title !== null) return retitle(ctx, db, p, path, cur, idem, title, meta.note);
-    return unchanged(ctx, p, path, cur, idem, meta);
+    if (title !== null) return retitle(ctx, db, p, path, cur, idem, title, meta.note, { req, pre, strict });
+    return unchanged(ctx, p, path, cur, idem, meta, { req, pre, strict });
   }
 
   let text;
@@ -679,8 +696,8 @@ async function putBinary({ req, env, db, p, ctx, key, pre, parsed, declared, sha
   const cur = await rowChecks(db, p, path, pre, strict);
   const title = cur ? newTitle(cur, meta) : null;
   if (cur && cur.sha256 === sha && cur.size === declared) {
-    if (title !== null) return retitle(ctx, db, p, path, cur, idem, title, meta.note);
-    return unchanged(ctx, p, path, cur, idem, meta);
+    if (title !== null) return retitle(ctx, db, p, path, cur, idem, title, meta.note, { req, pre, strict });
+    return unchanged(ctx, p, path, cur, idem, meta, { req, pre, strict });
   }
   if (cur && cur.kind !== "binary") throw new HttpError(409, "conflict", "A text file exists at this path");
   // Storage is checked before any byte is read (and again inside the publish statement), but after a replay or an
@@ -779,10 +796,26 @@ async function restoreBody(req) {
   const [type, ...params] = (req.headers.get("content-type") ?? "").split(";").map((x) => x.trim().toLowerCase());
   if (type !== "application/json" || params.some((x) => x.replace(/\s/g, "") !== "charset=utf-8")) throw new HttpError(415, "unsupported_type", "A restore's body is application/json: { \"from_revision\": <number> }");
   const bad = () => new HttpError(400, "invalid_input", "Body must be exactly { \"from_revision\": <whole number from 1 to 999999999> }");
+  // Content-Length is required (as on PUT), so an oversized or streamed body is refused from the headers alone.
   const cl = req.headers.get("content-length");
-  if (cl !== null && (!/^\d+$/.test(cl) || Number(cl) > RESTORE_BODY_MAX)) throw bad();
-  const text = await req.text();
-  if (text.length > RESTORE_BODY_MAX) throw bad();
+  if (cl === null) throw new HttpError(411, "length_required", "Content-Length is required");
+  if (!/^\d+$/.test(cl) || Number(cl) > RESTORE_BODY_MAX) throw bad();
+  // Still read at most RESTORE_BODY_MAX bytes (the runtime holds the body to its Content-Length).
+  const reader = req.body?.getReader();
+  const chunks = [];
+  let n = 0;
+  if (reader) for (;;) {
+    const r = await reader.read().catch(() => { throw bad(); });
+    if (r.done) break;
+    n += r.value.byteLength;
+    if (n > RESTORE_BODY_MAX) { reader.cancel().catch(() => {}); throw bad(); }
+    chunks.push(r.value);
+  }
+  const buf = new Uint8Array(n);
+  let o = 0;
+  for (const c of chunks) { buf.set(c, o); o += c.byteLength; }
+  let text;
+  try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(buf); } catch { throw bad(); }
   let v;
   try { v = JSON.parse(text); } catch { throw bad(); }
   if (!v || typeof v !== "object" || Array.isArray(v) || Object.keys(v).join() !== "from_revision") throw bad();
@@ -831,11 +864,11 @@ async function restoreFile({ req, env, db, p, requestId }, file) {
   const cur = await rowChecks(db, p, path, pre, strict);
   const old = await db.prepare("SELECT * FROM revisions WHERE artifact_id = ? AND project_id = ? AND rev_no = ?").bind(cur.id, p.project_id, from).first();
   if (!old) throw new HttpError(404, "not_found", "Revision not found");
-  if (old.sha256 === cur.sha256 && old.size === cur.size) return unchanged(ctx, p, path, cur, idem, meta);
+  if (old.sha256 === cur.sha256 && old.size === cur.size) return unchanged(ctx, p, path, cur, idem, meta, { req, pre, strict });
   // A version of another type (never written by App Files) can't come back at this path.
   if (old.mime !== cur.mime) throw new HttpError(409, "conflict", "That version has a different type than this path", { expected: cur.mime, found: old.mime });
+  if (!old.blob_key && old.size > APP_FILE_MAX_BYTES) throw tooLargeText();
   const text = old.blob_key ? null : await getText(env, old);
-  if (text !== null && old.size > APP_FILE_MAX_BYTES) throw tooLargeText();
   await testPause(env, req);
   try {
     const res = await publishRevision(ctx, p.project_id, cur.id, cur.head_rev, idem,
