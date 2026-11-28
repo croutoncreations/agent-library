@@ -243,4 +243,4 @@ async function restoreMetadata(ctx, projectId, artifactId, input, key) {
   }, key, { restoredFrom: from });
 }
 
-export { diffRevisions, historyPage, lineDiff, metaBaselineInsert, metaHistory, metaVersionInsert, provenance, restoreMetadata, whoLabel };
+export { HISTORY_PAGE, diffRevisions, historyPage, lineDiff, metaBaselineInsert, metaHistory, metaVersionInsert, provenance, restoreMetadata, whoLabel };

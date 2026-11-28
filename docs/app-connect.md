@@ -30,12 +30,16 @@ One path-addressed API for every kind of file: text (Markdown, HTML, JSON, CSV) 
 
 | Request | Answer |
 |---|---|
-| `GET /v1/app` | `{ app_id, publisher_id, display_name, project: {id, title}, folder: {id, name, path} or null, shared_edit (see [Shared editing](#shared-editing)), limits: { max_file_bytes, max_text_bytes, max_binary_bytes, max_path_chars, max_path_segments } }` (`max_file_bytes` is the text limit, kept for older apps) |
+| `GET /v1/app` | `{ app_id, publisher_id, display_name, project: {id, title}, folder: {id, name, path} or null, shared_edit (see [Shared editing](#shared-editing)), limits: { max_file_bytes, max_text_bytes, max_binary_bytes, max_path_chars, max_path_segments }, capabilities ([below](#capabilities)) }` (`max_file_bytes` is the text limit, kept for older apps) |
 | `GET /v1/app/files?prefix=&cursor=&limit=` | `{ files, next_cursor }` in path order, `limit` 1–100. Each file: `path`, `file_id`, `kind`, `mime`, `content_type`, `title`, `folder: {id, path}` (or null at the project root), `revision`, `etag`, `sha256`, `size`, `created_at`, `updated_at`, `web_url` (and `preview_url` for text) |
-| `GET` / `HEAD /v1/app/files/{path}` | The bytes, with `ETag: "<sha256>"`. Supports `If-None-Match` (`304`) and `Range` (`206`, `416`) |
-| `PUT /v1/app/files/{path}` | Needs `Content-Type` (the path's type), `Content-Length`, `Idempotency-Key`, and `If-None-Match: *` (create) or `If-Match: "<sha256>"` (replace). Binary files also need `X-Content-SHA256: <64 hex>`. Optional: `X-Agentlib-Title`, `X-Agentlib-Author`, `X-Agentlib-Change-Note` ([below](#title-author-and-change-note)). `201`/`200 { file }` (`file.title` included); `200 { file, unchanged: true }` when the bytes are the current ones (nothing is written); `412` with `current_etag` and `current_revision` when the precondition fails |
-| `DELETE /v1/app/files/{path}` | Needs `If-Match` and `Idempotency-Key`. Moves the file to your trash and frees the path |
-| `GET /v1/app/connection-info` | Diagnostic: the app's destination and whether writes are allowed |
+| `GET` / `HEAD /v1/app/files/{path}` | The bytes, with `ETag: "<sha256>"`, `X-Agentlib-Revision` and `X-Agentlib-File-Id`. Supports `If-None-Match` (`304`) and `Range` (`206`, `416`). `?revision=N` reads that version instead ([History](#history-versions-diff-and-restore)) |
+| `PUT /v1/app/files/{path}` | Needs `Content-Type` (the path's type), `Content-Length`, `Idempotency-Key`, and `If-None-Match: *` (create) or `If-Match: "<sha256>"` (replace). Binary files also need `X-Content-SHA256: <64 hex>`. Optional: `X-Agentlib-Title`, `X-Agentlib-Author`, `X-Agentlib-Change-Note` ([below](#title-author-and-change-note)), and on a replace `X-Agentlib-Expected-Revision` and `X-Agentlib-Expected-File-Id` ([strict preconditions](#strict-preconditions)). `201`/`200 { file }` (`file.title` included); `200 { file, unchanged: true }` when the bytes are the current ones (nothing is written); `412` with `current_etag`, `current_revision` and `current_file_id` when a precondition fails |
+| `DELETE /v1/app/files/{path}` | Needs `If-Match` and `Idempotency-Key` (strict preconditions optional). Moves the file to your trash and frees the path |
+| `GET /v1/app/files/{path}/history?cursor=` | The file's versions, newest first ([History](#history-versions-diff-and-restore)) |
+| `GET /v1/app/files/{path}/meta-versions?cursor=` | The file's details versions (title, folder, tags, trash) |
+| `GET /v1/app/files/{path}/diff?from=&to=` | A bounded line diff of two versions |
+| `POST /v1/app/files/{path}/restore` | `{ "from_revision": N }`: an earlier version becomes a new version |
+| `GET /v1/app/connection-info` | Diagnostic: the app's destination, whether writes are allowed, and `capabilities` |
 
 The ETag is always the quoted SHA-256 of the bytes, and the same value is in `etag` in every listing and answer. Reads are sent `Cache-Control: private, no-store, no-transform`. If something on the way still weakens it to `W/"<sha256>"`, that form is accepted in `If-Match` too.
 
@@ -78,11 +82,64 @@ Header values are ASCII. Send any other character as percent-encoded UTF-8 (`R%C
 | 411 / 413 | `length_required`, `file_too_large` (text), `too_large` (binary) | No `Content-Length`; over the limit (refused from the headers) |
 | 415 | `unsupported_type` | `Content-Type` is not the path's type |
 | 422 | `invalid_content`, `integrity_mismatch`, `signature_mismatch`, `idempotency_key_reused` | Invalid UTF-8, JSON or CSV; SHA-256 differs from `X-Content-SHA256`; bytes are not the declared type; key reused for another request |
-| 428 / 412 | `precondition_required`, `precondition_failed` | No precondition (or no `X-Content-SHA256` on a binary); stale `If-Match`, or the file exists or is missing |
+| 428 / 412 | `precondition_required`, `precondition_failed` | No precondition (or no `X-Content-SHA256` on a binary); stale `If-Match`, a [strict precondition](#strict-preconditions) that no longer holds, or the file exists or is missing |
 | 409 | `destination_file_trashed`, `conflict`, `folder_conflict` | You moved the file to trash (restore it first); another writer won; a folder on the path changed meanwhile |
 | 401 / 403 | `unauthenticated`, `publisher_revoked`, `scope_mismatch`, `workspace_read_only` | Authorization changed |
+| 404 | `not_found` | No live file of this app at the path, or no such version |
+| 405 | `method_not_allowed` | Wrong method for the route (`history`, `meta-versions` and `diff` are `GET`/`HEAD`; `restore` is `POST`) |
 | 402 / 429 | `limit_reached`, `rate_limited` | Workspace storage (checked before the body is read); request rate, or more than 20 file uploads in progress in the project at once (retry after `retry_after_seconds`) |
 | 409 | `limit_reached` | The app has created 200 folders; reuse or delete some |
+
+## History, versions, diff and restore
+
+An app can read the history of **its own live files** and bring back an earlier version. This is covered by the consent the app already has: the app owns these files, so their history is part of them. No new scope or grant is needed, and the app still can't see any other file, including another app's file at the same path, an ordinary document or a file in your trash. Every request re-checks authorization exactly as reads and writes do. While a workspace is suspended, history, versions and diffs stay readable, and restore is refused (`403 workspace_read_only`), like any write.
+
+A path always means the file that lives there now. If the app deletes a file and creates another at the same path, the new file has its own history from revision 1, and the old file's versions are never reachable through the path. `file_id` tells the two apart.
+
+| Request | Answer |
+|---|---|
+| `GET {path}/history` | `{ file: { path, file_id, revision, etag }, revisions, next_cursor, meta_versions, meta_next_cursor }`. `revisions`: up to 50 content versions, newest first, each `{ rev, sha256, etag, size, mime, created_at, who, via: { kind, label } or null, change_note, on_behalf_of, restored_from }`. `who` is the display label ("Chief via Brigade", "Owner", an agent's connection name); `via.kind` is `publisher` (this app), `browser` (a person in the library), `oauth`, `api_key` or `grant` (an agent). With [shared editing](#shared-editing) on, people's and agents' versions appear here too. `meta_versions` (first page only) are the details versions: `{ version, title, folder, tags, trashed, created_at, baseline, who, via, change_note, on_behalf_of, restored_from }`. No internal ids, client details or storage keys are included |
+| `GET {path}/history?cursor=N` | The next page: versions below revision `N` (`next_cursor` of the previous page), without `meta_versions` |
+| `GET {path}/meta-versions?cursor=N` | Details versions only, 50 a page: `{ file, meta_versions, next_cursor }` |
+| `GET` / `HEAD {path}?revision=N` | Version `N`'s exact bytes, with that version's `ETag`, `X-Agentlib-Revision: N` and the same safe-serving headers as a current read. `If-None-Match` is compared with version `N`'s ETag; `Range` (`206`, `416`) works the same. Versions never change, so a pinned read always returns the same bytes |
+| `GET {path}/diff?from=N&to=M` | `{ from: {rev, size, sha256, mime}, to: {…}, binary, identical, added, removed, hunks: [{ a_start, b_start, lines }], truncated }`. Defaults: `to` is the current version and `from` the one before it. Text over 1 MiB, with more than 20,000 lines (`too_many_lines: true`), or with too many changes is summarised (`truncated: true`, counts may be `null`). Binary versions are compared by metadata only (`binary: true`, no hunks) |
+| `POST {path}/restore` | Body `{ "from_revision": N }` (`Content-Type: application/json`). Needs `If-Match` (the current ETag) and `Idempotency-Key`; takes the [strict preconditions](#strict-preconditions), `X-Agentlib-Author` and `X-Agentlib-Change-Note` (default note "Restored version N"), not `X-Agentlib-Title`. `200 { file, restored_from }`: version `N`'s bytes become a new version that records `restored_from: N`. Older versions are never changed. Restoring the bytes the file already has writes nothing (`200 { file, unchanged: true }`). A retry with the same key and request replays the first answer; the same key with a different request is `422`. A restored version counts toward storage like any other |
+
+**Query values.** `revision`, `cursor`, `from` and `to` are whole numbers from 1 to 999999999, written without a sign or leading zeros, and given at most once. Anything else (empty, `01`, `1.0`, `-1`, sent twice) is `400 invalid_input`, so an app never gets a different version than the one it asked for. A version that doesn't exist is `404`. Other query parameters are ignored, as on every App Files route.
+
+### Strict preconditions
+
+`If-Match` compares content: it passes whenever the file's current bytes are the ones the app read. Two cases slip past it:
+
+- **A-B-A:** the file went from `x` to `y` and back to `x` since the app read it. Its ETag is the same, but someone else's version came in between.
+- **Deleted and re-created:** the file at the path was deleted and a new one created with the same bytes. Path, ETag and even revision number can all match.
+
+When that matters (for example, several agents editing through one app), send either or both of these headers on a replace, delete or restore:
+
+| Header | Value | Refused unless |
+|---|---|---|
+| `X-Agentlib-Expected-Revision` | The revision the app read (`revision` in any answer, or `X-Agentlib-Revision` on a read) | The file's current revision is exactly this |
+| `X-Agentlib-Expected-File-Id` | The `file_id` the app read (`art_…`, or `X-Agentlib-File-Id` on a read) | The file at the path is exactly this file |
+
+Both are checked with `If-Match` before anything is written, and again inside the same database statement that stores the write, so a change that lands while the request is in flight is refused too. A refusal is `412 precondition_failed` with `current_revision`, `current_etag` and `current_file_id`; re-read, merge and try again. A malformed value is `400 invalid_input`. The headers aren't allowed on a create (`If-None-Match: *`), where there is no file yet. They are part of the request's idempotency fingerprint, so a retry must send the same ones. An unchanged write with stale strict headers is refused rather than answered `unchanged`. Without them, everything works as before.
+
+### Capabilities
+
+`GET /v1/app` and `GET /v1/app/connection-info` both carry `capabilities`:
+
+```json
+{
+  "version": 1,
+  "operations": ["list", "current_read", "create", "replace", "delete", "history", "meta_history", "revision_read", "diff", "restore"],
+  "preconditions": ["if_match", "if_none_match", "expected_revision", "expected_file_id"],
+  "can_write": true,
+  "history_page_size": 50,
+  "formats": { "text": { "md": "text/markdown", "…": "…" }, "binary": { "png": "image/png", "…": "…" }, "other_binary": "application/octet-stream" },
+  "limits": { "max_text_bytes": 1048576, "…": "…" }
+}
+```
+
+Check for an operation before using it. A server without `capabilities`, or without an operation in the list, is an older server that doesn't offer it; it doesn't mean the history is empty. `can_write` is the live write gate: it is `false` while the workspace is suspended or the destination is unavailable, when reads still work. `capabilities` describes what the server supports. It says nothing about who the app is: `display_name` is the name the app registered, not proof of the caller's identity.
 
 ## Updating several files at once: index last
 
