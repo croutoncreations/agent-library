@@ -72,7 +72,8 @@ after(async () => { await h?.stop(); });
 test("GET /v1/app says who the app is, with its destination and limit", async () => {
   const c = await connect("files-own", { destination: "new" });
   const me = ok(await h.pub(c.tok, "GET", "/app"));
-  assert.deepEqual(Object.keys(me).sort(), ["app_id", "display_name", "folder", "limits", "project", "publisher_id", "shared_edit"]);
+  assert.deepEqual(Object.keys(me).sort(), ["app_id", "capabilities", "display_name", "folder", "limits", "project", "publisher_id", "shared_edit"]);
+  assert.equal(me.capabilities.version, 1); assert.deepEqual(me.capabilities.limits, me.limits);
   assert.equal(me.shared_edit, false, "only the app edits its files unless the owner allowed shared editing");
   assert.equal(me.app_id, c.app.app_client_id); assert.equal(me.publisher_id, c.P.publisher_id);
   assert.deepEqual(me.project, { id: "files-own", title: "Files own" });

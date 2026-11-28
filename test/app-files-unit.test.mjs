@@ -7,7 +7,7 @@ import { loadWorker } from "./load-worker.mjs";
 import { ROOT } from "./helpers.mjs";
 
 const W = await loadWorker({
-  "api/app-files.js": ["parseAppPath", "etagMatches"],
+  "api/app-files.js": ["parseAppPath", "etagMatches", "revParam", "parseStrict", "splitAppFileOp", "isAppFileContentPath", "isAppFilesPath", "appCapabilities", "FILE_OPS"],
   "api/app-auth.js": ["testHooksOn"],
 });
 
@@ -53,6 +53,54 @@ test("If-None-Match: '*', weak tags, lists; weak comparison", () => {
   const e = '"' + "a".repeat(64) + '"';
   for (const h of ["*", e, `W/${e}`, `"x", ${e}`, `W/"x" , W/${e}`, ` ${e} `]) assert.equal(W.etagMatches(h, e), true, h);
   for (const h of [null, "", '"x"', `W/"x"`, e.slice(1, -1), `${e}x`]) assert.equal(W.etagMatches(h, e), false, String(h));
+});
+
+test("revParam: exactly one whole number 1-999999999, else 400; absent is null", () => {
+  const sp = (q) => new URLSearchParams(q);
+  assert.equal(W.revParam(sp(""), "revision"), null);
+  assert.equal(W.revParam(sp("rev=3"), "revision"), null, "another name is not read");
+  for (const [q, v] of [["revision=1", 1], ["revision=42", 42], ["revision=999999999", 999999999]]) assert.equal(W.revParam(sp(q), "revision"), v, q);
+  for (const q of ["revision=", "revision=0", "revision=-1", "revision=+1", "revision=01", "revision=1.0", "revision=1e3", "revision= 1", "revision=0x10", "revision=1000000000",
+    "revision=1&revision=1", "revision=1&revision=2", "revision=abc", "revision=NaN", "revision=Infinity"])
+    assert.throws(() => W.revParam(sp(q), "revision"), (e) => e.status === 400 && e.code === "invalid_input", q);
+});
+
+test("parseStrict: optional expected revision and file id; malformed values 400; fingerprint only when sent", () => {
+  const req = (h) => new Request("http://x.example.test/", { headers: h });
+  assert.deepEqual(W.parseStrict(req({})), { rev: null, fileId: null, digest: [] });
+  assert.deepEqual(W.parseStrict(req({ "x-agentlib-expected-revision": "7" })), { rev: 7, fileId: null, digest: [["strict", 7, null]] });
+  assert.deepEqual(W.parseStrict(req({ "x-agentlib-expected-file-id": "art_abcdEFGH_-12" })), { rev: null, fileId: "art_abcdEFGH_-12", digest: [["strict", null, "art_abcdEFGH_-12"]] });
+  for (const v of ["0", "-1", "1.0", "01", "x", "1000000000", "1,2"]) assert.throws(() => W.parseStrict(req({ "x-agentlib-expected-revision": v })), (e) => e.status === 400, v);
+  for (const v of ["art_", "art_short", "fld_abcdefghij", "art_abc/defghi", "art_" + "a".repeat(65), "ART_abcdefghij"])
+    assert.throws(() => W.parseStrict(req({ "x-agentlib-expected-file-id": v })), (e) => e.status === 400, v);
+});
+
+test("file operations: only a last segment naming one, after a file path; never shadows a file; JSON, not content", () => {
+  assert.deepEqual([...W.FILE_OPS], ["history", "meta-versions", "diff", "restore"]);
+  assert.deepEqual(W.splitAppFileOp("a/b.md/history"), { file: "a/b.md", op: "history" });
+  assert.deepEqual(W.splitAppFileOp("b.png/diff"), { file: "b.png", op: "diff" });
+  assert.deepEqual(W.splitAppFileOp("b.md/meta-versions"), { file: "b.md", op: "meta-versions" });
+  assert.deepEqual(W.splitAppFileOp("b.md/restore"), { file: "b.md", op: "restore" });
+  for (const p of ["b.md", "history/b.md", "history", "b.md/historyx", "b.md/xhistory", "b.md/history/", "b.md/History", "diff"])
+    assert.equal(W.splitAppFileOp(p).op, null, p);
+  // A path a file could have never ends in an operation (its last segment has an extension), so nothing is shadowed.
+  for (const op of W.FILE_OPS) assert.throws(() => W.parseAppPath(`a/${op}`), (e) => e.code === "invalid_path", op);
+  assert.equal(W.isAppFileContentPath("/v1/app/files/a.md"), true);
+  assert.equal(W.isAppFileContentPath("/v1/app/files/history/a.md"), true);
+  for (const op of W.FILE_OPS) assert.equal(W.isAppFileContentPath(`/v1/app/files/a.md/${op}`), false, op);
+  assert.equal(W.isAppFileContentPath("/v1/app/files"), false);
+  assert.equal(W.isAppFilesPath("/v1/app/files/a.md/history"), true);
+});
+
+test("appCapabilities: versioned, every operation and precondition named, formats from the path rules, limits passed through", () => {
+  const limits = { max_text_bytes: 1 };
+  const c = W.appCapabilities(limits, false);
+  assert.equal(c.version, 1); assert.equal(c.can_write, false); assert.equal(c.limits, limits);
+  assert.ok(c.operations.includes("history") && c.operations.includes("restore") && c.operations.includes("revision_read") && c.operations.includes("diff"));
+  assert.deepEqual(c.formats.text, { md: "text/markdown", html: "text/html", json: "application/json", csv: "text/csv" });
+  // Every advertised extension really parses to the advertised type.
+  for (const [ext, mime] of [...Object.entries(c.formats.text), ...Object.entries(c.formats.binary)]) assert.equal(W.parseAppPath(`x.${ext}`).mime, mime, ext);
+  assert.equal(W.parseAppPath("x.bin").mime, c.formats.other_binary);
 });
 
 test("test hooks: only with AC_TEST_HOOKS = '1' AND a localhost or 127.0.0.1 host", () => {

@@ -1150,7 +1150,7 @@ async function publisherPreflight(req, env) {
   return new Response(null, { status: 204, headers: {
     "access-control-allow-origin": origin,
     "access-control-allow-methods": "GET, HEAD, PUT, DELETE, POST",
-    "access-control-allow-headers": "Authorization, Content-Type, Idempotency-Key, If-Match, If-None-Match, Range, X-Content-SHA256, X-Agentlib-Title, X-Agentlib-Author, X-Agentlib-Change-Note",
+    "access-control-allow-headers": "Authorization, Content-Type, Idempotency-Key, If-Match, If-None-Match, Range, X-Content-SHA256, X-Agentlib-Title, X-Agentlib-Author, X-Agentlib-Change-Note, X-Agentlib-Expected-Revision, X-Agentlib-Expected-File-Id",
     "access-control-max-age": "600",
     vary: "Origin"
   } });
@@ -1161,7 +1161,7 @@ async function withPublisherCors(req, env, res) {
   const origin = req.headers.get("origin");
   if (await registeredOrigin(env, origin)) {
     r.headers.set("access-control-allow-origin", origin);
-    r.headers.set("access-control-expose-headers", "WWW-Authenticate, Retry-After, X-Request-Id, ETag, Content-Range, Content-Length, Accept-Ranges");
+    r.headers.set("access-control-expose-headers", "WWW-Authenticate, Retry-After, X-Request-Id, ETag, Content-Range, Content-Length, Accept-Ranges, X-Agentlib-Revision, X-Agentlib-File-Id");
   }
   r.headers.set("vary", "Origin");
   return r;

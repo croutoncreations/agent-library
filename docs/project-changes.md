@@ -101,7 +101,7 @@ The additive `0015_project_changes.sql` installs a dedicated event table, bounde
 | Owner/API/MCP title, tags, folder, trash, untrash, metadata restore | Guarded artifact metadata update; metadata/trash/restored event; provenance filled by same-batch metadata-version insert |
 | Upload begin / PUT / abandoned or failed finalization | No readable head; no event |
 | Upload finish, including OAuth file tools and replacement versions | Guarded head publication after immutable R2 validation; created/content event; retries replay existing result |
-| App Files `PUT` / `DELETE` (`/v1/app/files`) | Same paths as the creation, save and trash rows above: guarded artifact head/revision statements; created/content event, or the trash event on delete |
+| App Files `PUT` / `DELETE` / `POST …/restore` (`/v1/app/files`) | Same paths as the creation, save and trash rows above: guarded artifact head/revision statements; created/content event (a restore is a content event), or the trash event on delete |
 | Backup restore | New project's import transaction emits only each currently readable head, never every historical revision; source revision numbers/hashes retained; a restored head above revision 1 is a content-update event |
 | Folder rename | One organization metadata event per visible artifact referencing that folder; empty-folder creation has no artifact event; no folder-delete API exists in this release |
 | Reads, failed writes/conflicts, comments, grants, security/admin audit | No artifact event |
