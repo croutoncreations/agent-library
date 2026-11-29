@@ -167,7 +167,9 @@ Nothing installation-specific is compiled in. Each installation sets these Worke
 - `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and `OWNER_EMAIL`;
 - `ACCESS_OIDC_ISSUER` and `ACCESS_OIDC_CLIENT_ID` (with the `ACCESS_OIDC_CLIENT_SECRET` Worker secret);
 - `APP_CONNECT_ENABLED`;
-- optionally, `OAUTH_EXTRA_REDIRECT_URIS` and `CONTENT_HOST`.
+- optionally, `OAUTH_EXTRA_REDIRECT_URIS`, `CONTENT_HOST` and `OPENAI_APPS_CHALLENGE` (the ChatGPT plugin directory's domain-verification token, served as plain text at `/.well-known/openai-apps-challenge` on the MCP host; unset means 404).
+
+MCP tool annotations (both MCP endpoints) follow the Claude and ChatGPT directory rules: every tool sets `readOnlyHint`, `destructiveHint` and `openWorldHint` explicitly, and the OAuth tools have a `title`. Reads are read-only. Additive writes (a new document, folder or file) are not destructive. A write that replaces what readers see (a new current version, a restore, a published or rejected proposal) or cancels something is destructive, even though history keeps every earlier version. Descriptions say what a tool and its fields do, without telling the model what to do.
 
 Limits (sizes, counts, rate limits, upload TTLs, retention) have defaults and optional vars. See [Limits](limits.md) and [wrangler.example.toml](../wrangler.example.toml).
 

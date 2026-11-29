@@ -60,6 +60,6 @@ WEB_URL_OUTPUT_SCHEMAS = {
   create_markdown: obj({ artifact_id: { type: "string" }, revision: { type: "integer" }, web_url: { ...U, description: "Editor page of the created document. " + WEB_URL_DESCRIPTION }, preview_url: PU }),
   save_markdown: obj({ artifact_id: { type: "string" }, revision: { type: "integer" }, web_url: { ...U, description: "Editor page of the saved document (current revision). " + WEB_URL_DESCRIPTION }, preview_url: PU })
 };
-WEB_URL_TOOL_NOTE = " Results include browser links for the user (sign-in may be required): web_url opens the item (the editor for Markdown); for Markdown, preview_url opens the rendered read-only view. Share preview_url when the user wants to read a document.";
+WEB_URL_TOOL_NOTE = " Results include browser links for the user (sign-in may be required): web_url opens the item (the editor for Markdown); for Markdown, preview_url opens the rendered read-only view, the better link for reading a document.";
 
 export { WEB_ROUTE, WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE, appOrigin, artifactWebUrl, previewWebUrl, projectWebUrl, withWebUrls };
