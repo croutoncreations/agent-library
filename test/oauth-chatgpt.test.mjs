@@ -19,6 +19,8 @@ const OWNER = "owner@example.invalid";
 const CB = `http://127.0.0.1:${AUX_PORTS.chatgptCallback}/cb`; // downstream (ChatGPT-like) loopback redirect
 // An operator-configured extra callback (OAUTH_EXTRA_REDIRECT_URIS), e.g. a self-run MCP gateway. Exact match only.
 const GATEWAY_CALLBACK = "https://mcp-gateway.example.test/upstream/callback/library";
+// Synthetic ChatGPT plugin directory domain-verification token (OPENAI_APPS_CHALLENGE).
+const CHALLENGE = "oai-challenge-" + randomBytes(12).toString("hex");
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const b64u = (b) => Buffer.from(b).toString("base64url");
 const s256 = (v) => createHash("sha256").update(v).digest("base64url");
@@ -151,6 +153,7 @@ before(async () => {
       ACCESS_OIDC_ISSUER: ISS, ACCESS_OIDC_CLIENT_ID: UP_CLIENT, ACCESS_OIDC_CLIENT_SECRET: UP_SECRET, OWNER_EMAIL: OWNER,
       OIDC_TEST_ENDPOINT_BASE: `http://127.0.0.1:${OIDC_PORT}`, OAUTH_EXTRA_REDIRECT_URIS: `${GATEWAY_CALLBACK} https://second-gateway.example.test/cb`,
       RATE_READS_PER_MIN: "100000", RATE_WRITES_PER_MIN: "100000", RATE_AUTHFAIL_PER_MIN: "100000", OAUTH_RATE_MULTIPLIER: "100",
+      OPENAI_APPS_CHALLENGE: CHALLENGE,
     },
     readyBase: APP,
   });
@@ -178,6 +181,19 @@ test("anonymous discovery; private MCP call gets an OAuth JSON challenge, not HT
   assert.match(r.www, /^Bearer /);
   assert.match(r.www, /resource_metadata="http:\/\/127\.0\.0\.1:\d+\/\.well-known\/oauth-protected-resource\/mcp"/);
   assert.doesNotMatch(r.ct ?? "", /html/);
+});
+
+test("ChatGPT directory domain verification: exact token as plain text on the MCP host only", async () => {
+  const r = await fetch(`${MCP}/.well-known/openai-apps-challenge`);
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get("content-type") ?? "", /^text\/plain/);
+  assert.equal(await r.text(), CHALLENGE, "only the token: no JSON, list or newline");
+  const h = await fetch(`${MCP}/.well-known/openai-apps-challenge`, { method: "HEAD" });
+  assert.equal(h.status, 200);
+  assert.equal((await fetch(`${MCP}/.well-known/openai-apps-challenge`, { method: "POST" })).status, 405);
+  // The owner host never serves it (the token is tied to the MCP hostname).
+  const app = await fetch(`${APP}/.well-known/openai-apps-challenge`, { redirect: "manual" });
+  assert.notEqual(await app.text(), CHALLENGE);
 });
 
 test("upstream login uses a fresh PKCE S256 verifier + client secret, scopes openid email only", async () => {
@@ -278,12 +294,23 @@ test("read+write connection: real MCP SDK client initializes, lists tools, creat
   assert.equal(tools.find((x) => x.name === "search_artifacts").annotations.readOnlyHint, true);
   assert.equal(tools.find((x) => x.name === "list_changes").annotations.readOnlyHint, true);
   assert.equal(tools.find((x) => x.name === "save_markdown").annotations.readOnlyHint, false);
-  // Agents are asked to always say why they changed something (shown to the owner in History).
-  assert.match(c.getInstructions() ?? "", /whenever a tool has a change_note field, always set it/);
-  for (const t of tools) if (/Always set change_note|Set change_note to why/.test(t.description)) assert.ok(t.inputSchema.properties.change_note, t.name);
-  assert.match(tools.find((x) => x.name === "save_markdown").description, /Always set change_note/);
+  // Directory rules (Claude connector checklist, OpenAI plugin guidelines 6.3): every tool has a title and explicit
+  // boolean read-only, destructive and open-world hints; writes that replace or cancel are destructive.
+  for (const t of tools) {
+    assert.ok(t.title, t.name);
+    for (const h of ["readOnlyHint", "destructiveHint", "openWorldHint"]) assert.equal(typeof t.annotations?.[h], "boolean", `${t.name} ${h}`);
+    assert.ok(t.name.length <= 64, t.name);
+    if (t.annotations.readOnlyHint) assert.equal(t.annotations.destructiveHint, false, t.name);
+  }
+  const destructive = tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort();
+  assert.deepEqual(destructive, ["restore_metadata", "restore_revision", "save_markdown", "upload_begin", "upload_file", "upload_finish", "withdraw_proposal"]);
+  for (const n of ["create_markdown", "create_folder", "create_from_template"]) assert.equal(tools.find((x) => x.name === n).annotations.destructiveHint, false, n);
+  // Descriptions say what change_note is for (shown to the owner in History) without directing the model.
+  for (const t of tools) assert.doesNotMatch(t.description, /\bAlways set\b|\bSet change_note to why\b|do not give it to people|safe ID|Publishers excluded/, t.name);
+  assert.match(c.getInstructions() ?? "", /change_note field holds one line on why/);
+  assert.match(tools.find((x) => x.name === "save_markdown").description, /change_note is one line on why/);
   for (const n of ["create_markdown", "save_markdown", "restore_revision", "restore_metadata"])
-    assert.match(tools.find((x) => x.name === n).inputSchema.properties.change_note.description, /^Always include: why/, n);
+    assert.match(tools.find((x) => x.name === n).inputSchema.properties.change_note.description, /^Why this change was made/, n);
   const proj = await c.callTool({ name: "list_projects", arguments: {} });
   assert.deepEqual(proj.structuredContent.projects.map((p) => p.id), [PA]);
   const made = await c.callTool({ name: "create_markdown", arguments: { title: "From ChatGPT", body: "# hello\nv1", idempotency_key: key("c") } });

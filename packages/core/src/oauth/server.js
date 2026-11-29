@@ -1081,6 +1081,7 @@ async function handleOAuthHost(req, env, ctx, host) {
   const url = new URL(req.url);
   const { as, rs, v1 } = servers(origin, acOn(env));
   const json404 = () => new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+  if (url.pathname === OPENAI_APPS_CHALLENGE_PATH) return openaiAppsChallenge(req, env) ?? json404();
   if (!env.OAUTH_KV) return new Response(JSON.stringify({ error: "temporarily_unavailable" }), { status: 503, headers: { "content-type": "application/json" } });
   try {
     const ip = req.headers.get("cf-connecting-ip") ?? "local";
@@ -1343,6 +1344,21 @@ errorPage = (msg, status = 400) => page("Cannot connect", cxShell(`<div class="s
 oauthJson = (status, body2) => new Response(JSON.stringify(body2), { status, headers: { "content-type": "application/json", "cache-control": "no-store", pragma: "no-cache" } });
 AS_PATHS = /* @__PURE__ */ new Set(["/.well-known/oauth-authorization-server", "/oauth/token", "/oauth/register"]);
 RS_META = "/.well-known/oauth-protected-resource/mcp";
+
+// ChatGPT plugin directory domain verification (developers.openai.com/plugins/deploy/submission): the MCP host serves
+// the exact token from the OpenAI dashboard as plain text. OPENAI_APPS_CHALLENGE is the installation's own value (a
+// Worker var, never in code); unset or not a plain token answers 404, as before. The token is public by design.
+const OPENAI_APPS_CHALLENGE_PATH = "/.well-known/openai-apps-challenge";
+function openaiAppsChallenge(req, env) {
+  const v = typeof env?.OPENAI_APPS_CHALLENGE === "string" ? env.OPENAI_APPS_CHALLENGE.trim() : "";
+  if (!/^[A-Za-z0-9._~+\/=-]{8,512}$/.test(v)) {
+    // Set but unusable: say so (never the value itself), so a failed dashboard verification has a visible cause.
+    if (v) console.error("openai_apps_challenge_invalid " + JSON.stringify({ length: v.length }));
+    return null;
+  }
+  if (req.method !== "GET" && req.method !== "HEAD") return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
+  return new Response(req.method === "HEAD" ? null : v, { status: 200, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+}
 
 /**
  * A branded status page (sign-in errors, "check your email") in the consent pages' look: mark, card, icon, heading,

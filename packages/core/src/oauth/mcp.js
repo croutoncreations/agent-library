@@ -94,7 +94,7 @@ async function handleOAuthMcp(req, env, ctx) {
         protocolVersion: SUPPORTED.includes(want) ? want : SUPPORTED[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "agent-library", title: "Agent Library", version: "0.3.0", icons: mcpIcons(new URL(req.url).origin) },
-        instructions: conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. Call list_projects first; pass project_id when more than one project is connected. Read before editing; saves need expected_revision and a fresh idempotency_key. Every change is kept as a version the owner reviews in History: whenever a tool has a change_note field, always set it to one line on why."
+        instructions: conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. list_projects shows the connected projects; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made."
       }));
     }
     case "ping":
@@ -176,7 +176,7 @@ async function handleOAuthMcp(req, env, ctx) {
   }
 }
 var NO_PROJECTS_NOTE = "The owner hasn't shared any projects with this connection yet. They can share projects in Agent Library \u2192 Connections; no need to reconnect.";
-var MCP_TEXT_MAX, SUPPORTED, S, A, P, K, NOTE, RT_CURSOR, RT_MAXB, unwrap, RO, RW, TOOLS, AC_LIST_PROPS, READ_RECORDS, rpc, rpcErr, HDR, toolError;
+var MCP_TEXT_MAX, SUPPORTED, S, A, P, K, NOTE, RT_CURSOR, RT_MAXB, unwrap, RO, RW, RWD, TOOLS, AC_LIST_PROPS, READ_RECORDS, rpc, rpcErr, HDR, toolError;
 MCP_TEXT_MAX = 64 * 1024;
 SUPPORTED = ["2025-11-25", "2025-06-18", "2025-03-26"];
 S = (props, required) => ({ type: "object", properties: props, required, additionalProperties: false });
@@ -188,13 +188,18 @@ RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 NOTE = CHANGE_NOTE_SCHEMA;
 RT_CURSOR = { type: "string", maxLength: 512, description: "next_cursor from the previous chunk" };
 RT_MAXB = { type: "integer", minimum: 4096, maximum: 524288, description: "Upper bound in bytes for this whole tool result as encoded (default 65536)" };
+// Annotations (MCP ToolAnnotations; Claude and ChatGPT directory rules): every tool sets all three hints explicitly.
+// RW: additive writes only (a new document, folder or file). RWD: writes that replace what readers see (a new current
+// version, restored content or metadata, a published or rejected proposal) or cancel something. Undo via history does
+// not make a write non-destructive (OpenAI plugin guidelines 6.3).
 RW = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+RWD = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 TOOLS = [
-  { name: "connection_info", title: "Check connection access", description: "Identify this authenticated connection and its current effective project access. No document reads or writes. Compare the safe ID in Connections.", inputSchema: S({}, []), annotations: RO, write: false },
+  { name: "connection_info", title: "Check connection access", description: "Show which connection this is and which projects it can currently read or edit. Reads no documents and changes nothing. The connection ID matches the one listed under Connections in Agent Library.", inputSchema: S({}, []), annotations: RO, write: false },
   ...tplTools(true),
   ...fdTools(true),
   ...rvTools(true, () => ({ ttlMs: FT_DOWNLOAD_TTL_MS, inlineBytes: FT_INLINE_IMAGE_BYTES, base64: ftBase64, blocksKey: FT_BLOCKS })),
-  { name: "list_changes", title: "List project changes", description: "Poll published changes in one explicit project. WITHOUT cursor establishes a current checkpoint and returns NO history (initialized=true). Store next_cursor; follow has_more, then poll again. At-least-once: deduplicate by event_id. Cursors expire after 30 days; checkpoint BEFORE reconciling current content. Publishers excluded. No bodies or push notifications.", inputSchema: S({ project_id: { type: "string", maxLength: 110, description: "Project ID or path (workspace/project)" }, cursor: { type: "string", maxLength: 2048 }, limit: { type: "integer", minimum: 1, maximum: 50 } }, ["project_id"]), annotations: RO, write: false, run: (c,p,a) => listChanges(c,p,a) },
+  { name: "list_changes", title: "List project changes", description: "List changes published in one project since a saved position. The first call (no cursor) only records the current position: it returns no past changes (initialized=true) and a next_cursor to keep. Later calls with that cursor return what changed since; follow has_more, then call again later. An event can repeat, so skip any event_id already handled. Cursors expire after 30 days. Changes made before the first call are never returned, so content listed before taking the first cursor can miss edits made in between. Returns change summaries, not document text; nothing is pushed.", inputSchema: S({ project_id: { type: "string", maxLength: 110, description: "Project ID or path (workspace/project)" }, cursor: { type: "string", maxLength: 2048 }, limit: { type: "integer", minimum: 1, maximum: 50 } }, ["project_id"]), annotations: RO, write: false, run: (c,p,a) => listChanges(c,p,a) },
   { name: "search_artifacts", title: "Search library", description: "Ranked keyword search across currently readable projects. Matches word forms and word starts (plan, plans, planning); documents with every word rank first, then title and exact-phrase matches. If no document has every word, returns ones with some of them (match: \"some\"); punctuation separates words. Returns bounded plain-text excerpts and revision-pinned links. Live pagination expires after 15 minutes.", inputSchema: RS_SCHEMA, annotations: RO, write: false, run: (c, p, a) => searchArtifacts(c,a,"mcp") },
   {
     name: "list_projects",
@@ -271,18 +276,18 @@ TOOLS = [
   {
     name: "restore_revision",
     title: "Restore a version",
-    description: "Restore an earlier version of a document's content. Creates a new version with that content; nothing is deleted, so a restore can itself be undone. expected_revision must be the current revision; on revision_conflict re-read first. Use artifact_history and diff_revisions to pick the version. Set change_note to why.",
+    description: "Replace a document's current content with an earlier version's (on a document whose review is required, this creates a proposal instead). The restored content becomes a new version; earlier versions are kept, so a restore can itself be undone. expected_revision must be the current revision; on revision_conflict re-read first. artifact_history and diff_revisions help pick the version. change_note records why, for the owner's History.",
     inputSchema: S({ project_id: P, artifact_id: A, expected_revision: { type: "integer", minimum: 1 }, from_revision: { type: "integer", minimum: 1 }, change_note: NOTE, idempotency_key: K }, ["artifact_id", "expected_revision", "from_revision", "idempotency_key"]),
-    annotations: RW,
+    annotations: RWD,
     write: true,
     run: async (c, p, a) => unwrap(await restoreRevision(c, p, a.artifact_id, { expected_revision: a.expected_revision, from_revision: a.from_revision, change_note: a.change_note }, idemKey(a.idempotency_key)))
   },
   {
     name: "restore_metadata",
     title: "Restore title and tags",
-    description: "Restore an earlier title, folder and tags of a document (listed under meta_versions in artifact_history). Creates a new metadata version; nothing is deleted. expected_meta_version must be the document's current meta_version. Set change_note to why.",
+    description: "Replace a document's current title, folder and tags with an earlier set (listed under meta_versions in artifact_history). Creates a new metadata version; earlier ones are kept. expected_meta_version must be the document's current meta_version. change_note records why, for the owner's History.",
     inputSchema: S({ project_id: P, artifact_id: A, expected_meta_version: { type: "integer", minimum: 1 }, from_version: { type: "integer", minimum: 1 }, change_note: NOTE, idempotency_key: K }, ["artifact_id", "expected_meta_version", "from_version", "idempotency_key"]),
-    annotations: RW,
+    annotations: RWD,
     write: true,
     run: async (c, p, a) => unwrap(await restoreMetadata(c, p, a.artifact_id, { expected_meta_version: a.expected_meta_version, from_version: a.from_version, change_note: a.change_note }, idemKey(a.idempotency_key)))
   },
@@ -299,9 +304,9 @@ TOOLS = [
   {
     name: "save_markdown",
     title: "Edit document",
-    description: "Save a new revision of a Markdown or HTML document (the format is kept). expected_revision must be the revision you read; on revision_conflict re-read and merge. Every save is kept as an immutable version the owner can compare and restore. Always set change_note to one line on why you made the change; the owner reads it in History. For large Markdown or HTML that will not fit a tool request, use upload_begin \u2192 HTTP PUT raw UTF-8 \u2192 upload_finish, if those tools are available and you can make HTTP requests.",
+    description: "Replace the content of a Markdown or HTML document with a new version (the format is kept; on a document whose review is required, this creates a proposal instead). expected_revision must be the revision you read; on revision_conflict re-read and merge. Earlier versions are kept, so the owner can compare and restore them. change_note is one line on why the change was made, shown to the owner in History. Markdown or HTML too large for one tool request can go through upload_begin \u2192 HTTP PUT raw UTF-8 \u2192 upload_finish, when those tools are listed and the client can make HTTP requests.",
     inputSchema: S({ project_id: P, artifact_id: A, expected_revision: { type: "integer", minimum: 0, description: "The revision you read (0 to revise your own new document while it waits for review)" }, body: { type: "string" }, change_note: NOTE, idempotency_key: K }, ["artifact_id", "expected_revision", "body", "idempotency_key"]),
-    annotations: RW,
+    annotations: RWD,
     write: true,
     run: async (c, p, a) => {
       const cur = { artifact: await loadArtifact(c, p, a.artifact_id, { pendingOk: rvGatedActor(c) }) };
@@ -316,8 +321,8 @@ AC_LIST_PROPS = {
 };
 READ_RECORDS = {
   name: "read_records",
-  title: "Read measurement records",
-  description: "Read records from a JSON file with schema agentlib.measurements/1 (current revision, source order). recorded_at is the source's original timestamp, returned verbatim; date is present only when the source provided it. from/to (YYYY-MM-DD, inclusive) match only that source date; records without one are excluded from ranged queries and counted in undated_excluded.",
+  title: "Read time-series records",
+  description: "Read dated records (metric, value, unit) from a JSON data file that uses the agentlib.measurements/1 time-series schema (current revision, source order). recorded_at is the source's original timestamp, returned verbatim; date is present only when the source provided it. from/to (YYYY-MM-DD, inclusive) match only that source date; records without one are excluded from ranged queries and counted in undated_excluded.",
   inputSchema: S({
     project_id: P,
     artifact_id: A,
@@ -556,7 +561,7 @@ function ftUploadBeginTool(appConnect) {
       change_note: NOTE,
       idempotency_key: K
     }, ["mime", "size", "sha256", "change_note", "idempotency_key"]),
-    annotations: RW,
+    annotations: RWD,
     write: true,
     run: (c, p, a) => ftUploadBegin(c, p, a)
   };
@@ -586,7 +591,7 @@ function ftToolsFor(env, conn) {
     read_file: {
       name: "read_file",
       title: "Read file",
-      description: `Read a file (image, PDF, video or other upload), current or a given revision. Returns metadata (mime, size, sha256, revision), a download_url and a resource_link. Images (PNG, JPEG, WebP, GIF) up to ${FT_INLINE_IMAGE_BYTES / 1048576} MiB are also returned inline so you can see them. download_url is a short-lived link to this one version (about 10 minutes; plain GET, supports Range); it is not a share link, so do not give it to people. web_url is for the user's browser.`,
+      description: `Read a file (image, PDF, video or other upload), current or a given revision. Returns metadata (mime, size, sha256, revision), a download_url and a resource_link. Images (PNG, JPEG, WebP, GIF) up to ${FT_INLINE_IMAGE_BYTES / 1048576} MiB are also returned inline so you can see them. download_url is a short-lived link to this one version (about 10 minutes; plain GET, supports Range) for fetching the bytes: anyone holding it can download this version without signing in until it expires, so it is not a share link. web_url is the link that opens the file in the user's browser.`,
       inputSchema: S({ project_id: P, artifact_id: A, revision: { type: "integer", minimum: 1 }, include_image: { type: "boolean", description: "Return images inline (default true)" } }, ["artifact_id"]),
       annotations: RO,
       write: false,
@@ -597,7 +602,7 @@ function ftToolsFor(env, conn) {
     upload_file: {
       name: "upload_file",
       title: "Upload a small file",
-      description: `Upload a file in one call, bytes as content_base64 (up to ${FT_INLINE_UPLOAD_BYTES / 1048576} MiB decoded). New file: pass title. New version: pass artifact_id and expected_revision (revision_conflict if stale). Allowed: PNG, JPEG, WebP, GIF, PDF, MP4, WebM or application/octet-stream. For larger files (up to the plan's file size limit), use upload_begin + HTTP PUT + upload_finish. Safe to retry with the same idempotency_key. Returns artifact_id, revision and web_url (for the user's browser). Always set change_note to why.`,
+      description: `Upload a file in one call, bytes as content_base64 (up to ${FT_INLINE_UPLOAD_BYTES / 1048576} MiB decoded). New file: pass title. New version of an existing file (replaces what readers see; earlier versions are kept): pass artifact_id and expected_revision (revision_conflict if stale). Allowed: PNG, JPEG, WebP, GIF, PDF, MP4, WebM or application/octet-stream. Larger files (up to the plan's file size limit) go through upload_begin + HTTP PUT + upload_finish. Safe to retry with the same idempotency_key. Returns artifact_id, revision and web_url (for the user's browser). change_note records why, for the owner's History.`,
       inputSchema: S({
         project_id: P,
         title: { type: "string", minLength: 1, maxLength: 200, description: "Title of a new file" },
@@ -610,7 +615,7 @@ function ftToolsFor(env, conn) {
         change_note: NOTE,
         idempotency_key: K
       }, ["mime", "content_base64", "change_note", "idempotency_key"]),
-      annotations: RW,
+      annotations: RWD,
       write: true,
       run: (c, p, a) => ftUploadInline(c, p, a)
     },
@@ -619,7 +624,7 @@ function ftToolsFor(env, conn) {
       title: "Finish upload",
       description: UPLOAD_FINISH_DESCRIPTION,
       inputSchema: S({ project_id: P, upload_id: { type: "string", maxLength: 64 }, idempotency_key: K }, ["upload_id", "idempotency_key"]),
-      annotations: RW,
+      annotations: RWD,
       write: true,
       run: (c, p, a) => ftUploadFinish(c, p, a)
     }
@@ -665,7 +670,7 @@ function ftToolsFor(env, conn) {
   }
   return out2;
 }
-var FT_INSTRUCTIONS = "Agent Library: documents (Markdown, HTML, JSON, CSV) and files (images, PDFs, video) in owner-approved projects. Call list_projects first; pass project_id when more than one project is connected. Read before editing; saves need expected_revision and a fresh idempotency_key. read_file returns images inline and a short-lived download_url for any file. For large text (up to 10 MiB), use upload_begin, HTTP PUT raw UTF-8 bytes to put_url, then upload_finish. Binary files use the same flow, or binary-only upload_file for up to 2 MiB inline. Every change is kept as a version the owner reviews in History: whenever a tool has a change_note field, always set it to one line on why.";
+var FT_INSTRUCTIONS = "Agent Library: documents (Markdown, HTML, JSON, CSV) and files (images, PDFs, video) in owner-approved projects. list_projects shows the connected projects; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. read_file returns images inline and a short-lived download_url for any file. Large text (up to 10 MiB) goes through upload_begin, an HTTP PUT of the raw UTF-8 bytes to put_url, then upload_finish. Binary files use the same flow, or binary-only upload_file for up to 2 MiB inline. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made.";
 // GET/HEAD /files/d/<token> (download one revision) and PUT /files/u/<token> (bytes of one upload), on the MCP host.
 async function handleFileTransfer(req, env, url) {
   const requestId = randomId("req", 9);

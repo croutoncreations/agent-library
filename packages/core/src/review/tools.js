@@ -35,6 +35,10 @@ export function rvTools(oauth = false, fileOpts = null) {
   const note = { type: "string", maxLength: 280, description: "One line for the author and the reviewers: why you approved, edited or rejected it" };
   const schema = (properties, required) => ({ type: "object", properties: { project_id: project, ...properties }, required: oauth ? required : ["project_id", ...required], additionalProperties: false });
   const ro = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+  // Withdrawing cancels, approving publishes over the current version and rejecting closes: all destructive per the
+  // directory rules (MCP annotations; OpenAI plugin guidelines 6.3).
+  const rwd = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
+  // Marking a version reviewed only adds a review record; content is unchanged.
   const rw = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   const call = (fn) => oauth ? fn : (c, a) => fn(c, a.project_id, a);
   const unwrapR = (r) => r && typeof r.status === "number" && "body" in r ? r.body : r;
@@ -47,12 +51,12 @@ export function rvTools(oauth = false, fileOpts = null) {
       description: "Read one proposal (your own, or any if you can review): its text or file details, title/folder/tag changes, status, the reviewer's decision and note, and line diffs against the version it started from and the current version (when the document changed since). Long text is cut (body_truncated); the whole text is at content_path. stale=true means the document moved on: a plain approve will fail; approve with edits against the current version, or reject. The text of a closed proposal is removed after 30 days (body_purged).",
       inputSchema: schema({ proposal_id: id }, ["proposal_id"]),
       run: call(async (c, p, a) => oauth ? rvOauthProposalFile(c, p, await readProposal(c, p, a.proposal_id), fileOpts()) : readProposal(c, p, a.proposal_id, { contentPath: `/api/projects/${p}/proposals/${a.proposal_id}/content` })) },
-    { name: "withdraw_proposal", title: "Withdraw your proposed edit", write: true, annotations: rw,
+    { name: "withdraw_proposal", title: "Withdraw your proposed edit", write: true, annotations: rwd,
       description: "Withdraw one of your own pending proposals. To change it instead, just save again: a new save replaces your pending proposal.",
       inputSchema: schema({ proposal_id: id, idempotency_key: keyArg }, ["proposal_id", "idempotency_key"]),
       run: call(async (c, p, a) => unwrapR(await withdrawProposal(c, p, a.proposal_id, idemKey(a.idempotency_key)))) },
-    { name: "review_proposal", title: "Review a proposed edit", write: false, review: true, annotations: rw,
-      description: "Approve or reject another author's proposal (needs review permission, granted by a workspace admin). decision approve publishes it as a new version (and/or new title, folder and tags) exactly as proposed; it fails with proposal_stale if the document changed since. To approve with edits, also pass body (text documents only; files can only be approved or rejected) and/or title, folder, tags, with expected_revision / expected_meta_version of the current document: your text becomes the new version, which reconciles a stale proposal. decision reject closes it with your note. Always set note.",
+    { name: "review_proposal", title: "Review a proposed edit", write: false, review: true, annotations: rwd,
+      description: "Approve or reject another author's proposal (needs review permission, granted by a workspace admin). decision approve publishes it as a new version (and/or new title, folder and tags) exactly as proposed; it fails with proposal_stale if the document changed since. To approve with edits, also pass body (text documents only; files can only be approved or rejected) and/or title, folder, tags, with expected_revision / expected_meta_version of the current document: your text becomes the new version, which reconciles a stale proposal. decision reject closes it with your note. note is shown to the author and other reviewers.",
       inputSchema: schema({ proposal_id: id, decision: { type: "string", enum: ["approve", "reject"] }, note,
         body: { type: "string", description: "Approve with edits: the full text to publish instead of the proposed text" },
         title: { type: "string", minLength: 1, maxLength: 200 }, folder: { type: "string", maxLength: 200 }, tags: { type: "array", maxItems: 20, items: { type: "string", maxLength: 50 } },

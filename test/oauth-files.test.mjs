@@ -89,7 +89,10 @@ test("tools: read connections get read_file and no upload tools; edit connection
   assert.equal(by.read_file.annotations.readOnlyHint, true);
   assert.equal(by.upload_begin.annotations.readOnlyHint, false);
   assert.match(by.read_file.description, /not a share link/);
-  assert.match(by.read_file.description, /web_url is for the user's browser/);
+  assert.match(by.read_file.description, /web_url is the link that opens the file in the user's browser/);
+  // A new version of an existing file replaces what readers see: destructive per the directory rules.
+  for (const n of ["upload_begin", "upload_file", "upload_finish"]) assert.equal(by[n].annotations.destructiveHint, true, n);
+  assert.equal(by.read_file.annotations.destructiveHint, false);
   assert.match(by.upload_begin.description, /binary upload \(plan file limit, at most 90 MiB\)/);
   assert.equal(by.upload_begin.inputSchema.properties.size.maximum, 90 * 1024 * 1024);
   assert.match(sdk.getInstructions() ?? "", /read_file returns images inline/);

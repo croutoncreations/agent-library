@@ -93,6 +93,9 @@ APP_CONNECT_ENABLED = "1"
 # Optional: your own automated test addresses that skip the human check (comma-separated, exact lowercase, at most 5).
 # Only these addresses receive the link, and the sign-in rate limits still apply. Never list an address you don't control.
 # SIGNIN_HUMAN_CHECK_EXEMPT = "test-bot@example.com"
+# Optional: ChatGPT plugin directory domain verification. Paste the exact token the OpenAI dashboard shows; the MCP
+# host then serves it as plain text at /.well-known/openai-apps-challenge. Public by design, not a secret.
+# OPENAI_APPS_CHALLENGE = "<token from the OpenAI dashboard>"
 # Optional policy links under the sign-in page: an https URL or a path on this host.
 # PRIVACY_URL = "https://example.com/privacy"
 # TERMS_URL = "https://example.com/terms"

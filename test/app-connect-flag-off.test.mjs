@@ -66,6 +66,8 @@ test("OAuth metadata has no /v1 resource and no publish scope", async () => {
   const asm = await (await fetch(`${API}/.well-known/oauth-authorization-server`)).json();
   assert.ok(!JSON.stringify(asm).includes("agentlib:publish"));
   assert.equal((await fetch(`${API}/.well-known/oauth-protected-resource/v1`)).status, 404);
+  // No OPENAI_APPS_CHALLENGE configured: the ChatGPT domain-verification path stays a plain 404.
+  assert.equal((await fetch(`${API}/.well-known/openai-apps-challenge`)).status, 404);
 });
 
 // Browser (CSV/JSON previews): with App Connect off the app must not offer what the server refuses. The browser

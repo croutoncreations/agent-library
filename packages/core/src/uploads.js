@@ -50,7 +50,7 @@ async function dropUnpublished(env, uploadId, finalKey) {
 }
 // MCP upload_begin/upload_finish wording and text-upload fields, shared by the legacy and OAuth transports.
 // JSON/CSV fields are listed only with App Connect enabled (the server refuses them otherwise).
-const UPLOAD_BEGIN_DESCRIPTION = "Start a text document (UTF-8, up to 10 MiB) or binary upload (plan file limit, at most 90 MiB). New: pass title; new version: artifact_id and expected_revision. Declare mime, exact size and SHA-256; HTTP PUT raw bytes to put_url, then call upload_finish. Keep your local file on conflict. Set change_note to why.";
+const UPLOAD_BEGIN_DESCRIPTION = "Start a text document (UTF-8, up to 10 MiB) or binary upload (plan file limit, at most 90 MiB). New: pass title; new version: artifact_id and expected_revision. Declare mime, exact size and SHA-256; HTTP PUT raw bytes to put_url, then call upload_finish. On a revision conflict the local file is still needed. change_note records why, for the owner's History.";
 const UPLOAD_FINISH_DESCRIPTION = "Validate uploaded bytes and publish one immutable version: UTF-8 and document rules for text, type signature for binaries. Safe to retry with the same key. Validation failure ends the upload; correct the file and start upload_begin again. A revision conflict requires re-reading and merging.";
 function uploadBeginFields(appConnect) {
   return {

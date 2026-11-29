@@ -58,7 +58,7 @@ function appAuthorLabel(v, name = "X-Agentlib-Author") {
 }
 // Version history: shared input schema and the MCP client name reader (docs/version-history.md).
 var CHANGE_NOTE_MAX = 280;
-var CHANGE_NOTE_SCHEMA = { type: "string", maxLength: 280, description: "Always include: why you made this change, in one line (e.g. \"Fixed the broken table in Results\"). The owner sees it in the document's history next to who made it. Optional only for old clients." };
+var CHANGE_NOTE_SCHEMA = { type: "string", maxLength: 280, description: "Why this change was made, in one line (e.g. \"Fixed the broken table in Results\"). The owner sees it in the document's history next to who made it. Expected on every change; optional only for old clients." };
 // MCP clientInfo is self-reported by the client; never treated as identity. Standard MCP only, nothing custom:
 // MCP 2026-07-28 clients send it on every request (params._meta["io.modelcontextprotocol/clientInfo"]); older
 // clients send it once, in initialize params.clientInfo, which the endpoints remember on the connection/grant

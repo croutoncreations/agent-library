@@ -300,8 +300,8 @@ test("tools/list: restore and diff tools exist; write tools document change_note
   for (const n of ["save_markdown", "create_markdown", "restore_revision", "restore_metadata"]) {
     const note = tools.find((t) => t.name === n).inputSchema.properties.change_note;
     assert.equal(note?.maxLength, 280, n);
-    // Agents are asked to always say why: the field, the tool and the server instructions all say so.
-    assert.match(note.description, /^Always include: why you made this change/, n);
+    // The change_note field says what it is for (why the change was made), as do the tool and the server instructions.
+    assert.match(note.description, /^Why this change was made, in one line/, n);
   }
   assert.match(tools.find((t) => t.name === "save_markdown").description, /Always set change_note/);
   for (const n of ["restore_revision", "restore_metadata"]) assert.match(tools.find((t) => t.name === n).description, /Set change_note to why/, n);

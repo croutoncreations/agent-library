@@ -17,11 +17,12 @@ const MIB10 = 10 * 1024 * 1024;
 let h, owner, oauth, oauthToken, legacy, legacyToken, roGrantToken;
 
 // Plan section 5 wording (App Connect enabled).
-const BEGIN_COMMON = "Start a text document (UTF-8, up to 10 MiB) or binary upload (plan file limit, at most 90 MiB). New: pass title; new version: artifact_id and expected_revision. Declare mime, exact size and SHA-256; HTTP PUT raw bytes to put_url, then call upload_finish. Keep your local file on conflict. Set change_note to why.";
+const BEGIN_COMMON = "Start a text document (UTF-8, up to 10 MiB) or binary upload (plan file limit, at most 90 MiB). New: pass title; new version: artifact_id and expected_revision. Declare mime, exact size and SHA-256; HTTP PUT raw bytes to put_url, then call upload_finish. On a revision conflict the local file is still needed. change_note records why, for the owner's History.";
 const BEGIN_LEGACY = BEGIN_COMMON + " Resolve a relative put_url against this server and use the same bearer credential.";
 const BEGIN_OAUTH = BEGIN_COMMON + " The returned upload link needs no Authorization header. Binary-only upload_file is available up to 2 MiB if HTTP PUT is unavailable.";
 const FINISH = "Validate uploaded bytes and publish one immutable version: UTF-8 and document rules for text, type signature for binaries. Safe to retry with the same key. Validation failure ends the upload; correct the file and start upload_begin again. A revision conflict requires re-reading and merging.";
 const SAVE_ADD = "For large Markdown or HTML that will not fit a tool request, use upload_begin → HTTP PUT raw UTF-8 → upload_finish, if those tools are available and you can make HTTP requests.";
+const SAVE_ADD_OAUTH = "Markdown or HTML too large for one tool request can go through upload_begin → HTTP PUT raw UTF-8 → upload_finish, when those tools are listed and the client can make HTTP requests.";
 const CREATE_ADD = "For large text, use upload_begin → HTTP PUT → upload_finish when available.";
 const DIFF = "Compare two versions (default: current against previous). Text diffs return unified hunks and added/removed counts when bounded; non-identical inputs over 1 MiB or 20,000 lines return no hunks and null counts. Identical hashes still report identical.";
 const FIELDS = {
@@ -96,8 +97,8 @@ test("tool lists: upload_begin, upload_finish, save/create and diff descriptions
     assert.equal(tools.upload_finish.description, FINISH, transport);
     // tools/list appends the existing web-link note (WEB_URL_TOOL_NOTE) after the tool's own description.
     const own = (t) => t.description.replace(/ Results include browser links for the user .*$/, "");
-    assert.ok(own(tools.save_markdown).endsWith(" " + SAVE_ADD), transport);
-    assert.match(tools.save_markdown.description, /Always set change_note/);
+    assert.ok(own(tools.save_markdown).endsWith(" " + (transport === "legacy" ? SAVE_ADD : SAVE_ADD_OAUTH)), transport);
+    assert.match(tools.save_markdown.description, transport === "legacy" ? /Always set change_note/ : /change_note is one line on why/);
     assert.ok(own(tools.create_markdown).endsWith(" " + CREATE_ADD), transport);
     assert.equal(tools.diff_revisions.description, DIFF, transport);
     if (transport === "oauth") {
@@ -108,7 +109,7 @@ test("tool lists: upload_begin, upload_finish, save/create and diff descriptions
       assert.ok(!tools.upload_file.inputSchema.properties.mime.enum.some((m) => m.startsWith("text/") || m === "application/json"));
       assert.match(tools.upload_file.description, /^Upload a file in one call, bytes as content_base64/);
       const instr = c.client.getInstructions();
-      assert.match(instr, /For large text \(up to 10 MiB\), use upload_begin, HTTP PUT raw UTF-8 bytes to put_url, then upload_finish\. Binary files use the same flow, or binary-only upload_file for up to 2 MiB inline\./);
+      assert.match(instr, /Large text \(up to 10 MiB\) goes through upload_begin, an HTTP PUT of the raw UTF-8 bytes to put_url, then upload_finish\. Binary files use the same flow, or binary-only upload_file for up to 2 MiB inline\./);
       assert.doesNotMatch(instr, /To add a file or a new version/);
     } else {
       assert.equal(c.client.getInstructions(), "Agent Library: project-scoped Markdown, HTML and supported data documents, plus binary artifacts. Saves require expected_revision; mutations require idempotency_key. When saving, creating or restoring a document (tools with a change_note field), always set change_note to one line on why; the owner reads it in History. Large text uses upload_begin → HTTP PUT raw UTF-8 → upload_finish; this needs an HTTP-capable client.");

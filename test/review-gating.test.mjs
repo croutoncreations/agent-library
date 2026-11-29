@@ -101,6 +101,12 @@ test("required: agent saves become proposals; readers keep the approved version;
   // Reviewer approves; the author is credited, the reviewer recorded.
   const rp = ok(await reviewer.call("read_proposal", { project_id: P, proposal_id: s.proposal_id }));
   assert.equal(rp.can_review, true); assert.equal(rp.diff_from_base.added, 1);
+  // Directory annotations: publishing or rejecting a proposal and withdrawing one are destructive; marking a version
+  // reviewed only adds a record.
+  const rvTl = Object.fromEntries((await reviewer.list()).map((t) => [t.name, t.annotations]));
+  assert.equal(rvTl.review_proposal.destructiveHint, true);
+  assert.equal(rvTl.review_proposal.readOnlyHint, false);
+  assert.equal(rvTl.review_revision.destructiveHint, false);
   const ap = ok(await reviewer.call("review_proposal", { project_id: P, proposal_id: s.proposal_id, decision: "approve", note: "Looks right", idempotency_key: key() }));
   assert.equal(ap.decision, "approved"); assert.equal(ap.revision, 2);
   const now = ok(await reader.call("read_artifact", { project_id: P, artifact_id: id }));
