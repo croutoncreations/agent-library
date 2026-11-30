@@ -576,14 +576,56 @@ function legalFoot() {
   if (l.terms) { if (links.length) links.push(" \u00b7 "); links.push(h("a", { href: l.terms, text: "Terms of Service" })); }
   return h("p", { class: "signin-legal small muted" }, links);
 }
+// Password forms (when the installation offers a password choice): sign in on the card; #/signup and #/reset-password
+// show the same card with one form each. All are plain same-origin form posts to /auth/password.
+var PW_MODES = { "#/signup": "signup", "#/reset-password": "reset" };
+function passwordForm(c, mode, nextHash) {
+  var human = AUTH && AUTH.turnstile_site_key ? h("div", { class: "signin-human" }) : null;
+  var label = mode === "signup" ? "Create account" : mode === "reset" ? "Email me a reset link" : c.label;
+  var send = h("button", { type: "submit" }, label);
+  if (human) renderTurnstile(human, AUTH.turnstile_site_key, send);
+  var em = h("input", { type: "email", id: "signin-pw-email", name: "email", required: true, autocomplete: mode === "reset" ? "email" : "username", placeholder: "you@example.com",
+    pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" });
+  var pw = mode === "reset" ? null : h("input", { type: "password", id: "signin-pw", name: "password", required: true, maxlength: "128",
+    autocomplete: mode === "signup" ? "new-password" : "current-password" });
+  if (pw && mode === "signup") pw.setAttribute("minlength", String(AUTH.password_min || 12));
+  return h("form", { method: "post", action: "/auth/password", class: "row signin-email signin-password", onsubmit: function () { send.disabled = true; } },
+    h("input", { type: "hidden", name: "mode", value: mode }), h("input", { type: "hidden", name: "next", value: nextHash }),
+    h("label", { for: "signin-pw-email", class: "small muted", text: "Email" }), em,
+    pw ? h("label", { for: "signin-pw", class: "small muted", text: mode === "signup" ? "Password (at least " + (AUTH.password_min || 12) + " characters)" : "Password" }) : null, pw,
+    human, send);
+}
 function viewLogin(note) {
   if (redirectSignIn()) {
-    var nextHash = location.hash && location.hash !== "#/" ? location.hash : "";
     var choices = (AUTH && AUTH.choices) || [];
+    var pwc = choices.filter(function (c) { return c.password; })[0] || null;
+    var mode = pwc ? PW_MODES[location.hash] : null;
+    if (mode === "signup" && !pwc.signup || mode === "reset" && !pwc.reset) mode = null;
+    var nextHash = location.hash && location.hash !== "#/" && !PW_MODES[location.hash] ? location.hash : "";
+    if (mode) {
+      var t2 = h("h1", { text: mode === "signup" ? "Create your account" : "Reset your password", tabindex: "-1" });
+      shell([], h("div", { class: "signin-wrap" },
+        note ? h("p", { class: "banner", role: "status", text: note }) : null,
+        h("div", { class: "card signin" },
+          h("div", { class: "signin-head" }, brandLogo(52), t2, h("p", { class: "signin-sub", text: mode === "signup"
+            ? "We'll email you a link to confirm your address." : "We'll email you a link to set a new password." })),
+          h("div", { class: "signin-body" }, passwordForm(pwc, mode, "")),
+          h("p", { class: "signin-foot" }, mode === "signup" ? "Already have an account? " : "Remembered it? ", h("a", { href: "#/", text: "Sign in" })),
+          legalFoot())));
+      t2.focus({ preventScroll: true });
+      return;
+    }
     var first = null, parts = [];
     if (!choices.length) { first = h("a", { class: "btn", href: signInHref() }, "Continue to sign in"); parts.push(first); }
     choices.forEach(function (c) {
-      if (c.email) {
+      if (c.password) {
+        if (parts.length) parts.push(h("div", { class: "signin-or", "aria-hidden": "true" }, "or"));
+        parts.push(passwordForm(c, "signin", nextHash));
+        var links = [];
+        if (c.reset) links.push(h("a", { href: "#/reset-password", text: "Forgot password?" }));
+        if (c.signup) { if (links.length) links.push(" \u00b7 "); links.push(h("a", { href: "#/signup", text: "Create an account" })); }
+        if (links.length) parts.push(h("p", { class: "small signin-pw-links" }, links));
+      } else if (c.email) {
         var em = h("input", { type: "email", id: "signin-email", name: "email", required: true, autocomplete: "email", placeholder: "you@example.com",
           pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" });
         var send = h("button", { type: "submit" }, icon("mail"), c.label);
@@ -606,7 +648,7 @@ function viewLogin(note) {
       h("div", { class: "card signin" },
         h("div", { class: "signin-head" }, brandLogo(52), title, h("p", { class: "signin-sub", text: "One home for everything your agents make." })),
         h("div", { class: "signin-body" }, parts),
-        h("p", { class: "signin-foot", text: "New here? Signing in creates your account if sign-up is open to you." }),
+        h("p", { class: "signin-foot", text: pwc && pwc.signup ? "New here? Any option above creates your account if sign-up is open to you, or choose Create an account." : "New here? Signing in creates your account if sign-up is open to you." }),
         legalFoot())));
     // Focus the heading (no ring on an option, which would look pre-selected); Tab reaches the options in order.
     title.focus({ preventScroll: true });

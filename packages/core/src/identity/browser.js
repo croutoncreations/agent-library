@@ -8,16 +8,21 @@
 // IP, and sending an email link also per address.
 import { adapters } from "../adapters.js";
 import { rateLimit, sessionCookie } from "../auth.js";
-import { statusPage } from "../oauth/server.js";
+import { setPasswordPage, statusPage } from "../oauth/server.js";
 import { HttpError, nowMs, randomId, sha256Hex } from "../util.js";
 import { mayCreateAccount, principalForIdentity } from "./accounts.js";
 import { randomToken } from "./jwt.js";
 import { requireHuman } from "./turnstile.js";
+import { EMAIL_RE, PASSWORD_MAX, PASSWORD_MIN, limitPassword, limitPasswordAddress, passwordFailure, readCredentials } from "./password.js";
 
 const TX_COOKIE = "al_signin";
 const TX_TTL = 600;
+// Sign-up confirmation and password recovery emails can take a while to be opened: their transactions last an hour.
+const EMAIL_TX_TTL = 3600;
+// The "Set a new password" form, after a recovery link was opened.
+const SET_TTL = 900;
 const SESSION_MS = 30 * 864e5;
-export const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,189}\.[^\s@]{2,}$/;
+export { EMAIL_RE };
 
 function cookie(req, name) {
   for (const part of (req.headers.get("cookie") ?? "").split(";")) {
@@ -43,11 +48,131 @@ function page(status, title, msg, url, { next, icon, actions } = {}) {
   return statusPage(title, msg, { status, icon, headers: h, actions: actions ?? [{ href: back(next), label: "Back to sign in", primary: true }] });
 }
 
-/** The sign-in options the app shows ({ id, label, email? }); [] = one "Continue" button. */
+/**
+ * The sign-in options the app shows ({ id, label, email?, password?, signup?, reset? }); [] = one "Continue" button.
+ * A password choice is listed only when the upstream implements passwordSignIn (identity/password.js).
+ */
 export function signinChoices(env) {
   if (!browserSignInEnabled(env)) return [];
-  const c = adapters(env).identity.upstream(env).choices?.() ?? [];
-  return c.filter((x) => typeof x?.id === "string" && /^[a-z0-9_-]{1,32}$/.test(x.id) && typeof x.label === "string").map((x) => ({ id: x.id, label: x.label.slice(0, 60), email: !!x.email }));
+  const up = adapters(env).identity.upstream(env);
+  const c = up.choices?.() ?? [];
+  return c.filter((x) => typeof x?.id === "string" && /^[a-z0-9_-]{1,32}$/.test(x.id) && typeof x.label === "string")
+    .filter((x) => x.password !== true || typeof up.passwordSignIn === "function")
+    .map((x) => x.password === true
+      ? { id: x.id, label: x.label.slice(0, 60), password: true, signup: typeof up.passwordSignUp === "function", reset: typeof up.passwordResetStart === "function" }
+      : { id: x.id, label: x.label.slice(0, 60), email: !!x.email });
+}
+
+/** New app session for a person: the redirect that sets its cookies (shared by the callback and password sign-in). */
+async function sessionRedirect(env, url, principalId, next) {
+  const sid = randomId("ses", 32), csrf = randomId("csrf", 18);
+  await env.DB.prepare("INSERT INTO sessions (id_hash, principal_id, csrf, expires_at) VALUES (?, ?, ?, ?)").bind(await sha256Hex(sid), principalId, csrf, nowMs() + SESSION_MS).run();
+  const h = new Headers({ location: `${url.origin}/${next}`, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+  h.append("set-cookie", `${TX_COOKIE}=; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=0${secure(url)}`);
+  for (const c of sessionCookie(url, sid, SESSION_MS / 1e3)) h.append("set-cookie", c);
+  return new Response(null, { status: 302, headers: h });
+}
+
+/** A same-origin form post to an /auth/ route (Origin, or Sec-Fetch-Site when browsers send "Origin: null"). */
+async function sameOriginForm(req, url) {
+  const o = req.headers.get("origin"), sfs = req.headers.get("sec-fetch-site");
+  if (!(o === url.origin || (sfs === "same-origin" && (o === null || o === "null" || o === url.origin))))
+    throw new HttpError(403, "bad_origin", "Cross-origin requests are not allowed");
+  if (Number(req.headers.get("content-length") ?? 0) > 4096) throw new HttpError(413, "too_large", "Request body too large");
+  return new URLSearchParams(await req.text());
+}
+
+/**
+ * POST /auth/password (same-origin form). Modes:
+ *   signin  email, password -> app session.
+ *   signup  email, password -> the upstream creates the user and emails a confirmation link, which returns through
+ *           /auth/callback (bound to this browser, like a magic link) and signs in.
+ *   reset   email -> the upstream emails a recovery link, also through /auth/callback, which then shows the
+ *           "Set a new password" form (oauth/server.js setPasswordPage).
+ *   set     handle, password -> saves the new password with the recovery session kept server-side, then signs in.
+ * The answers to signup and reset are the same whether or not the address has an account.
+ */
+export async function passwordStart(req, env, url) {
+  const choice = signinChoices(env).find((c) => c.password);
+  if (!choice) throw new HttpError(404, "not_found", "Not found");
+  const up = adapters(env).identity.upstream(env);
+  const params = await sameOriginForm(req, url);
+  const next = safeNext(params.get("next"));
+  const mode = params.get("mode");
+  if (!(mode === "signin" || (mode === "signup" && choice.signup) || ((mode === "reset" || mode === "set") && choice.reset)))
+    return page(400, "Can't continue", "Choose sign in, create an account or reset your password.", url, { next });
+  try {
+    if (mode === "set") return await passwordSet(req, env, url, up, params);
+    if (mode === "reset") {
+      const email = String(params.get("email") ?? "").trim().toLowerCase();
+      if (!EMAIL_RE.test(email) || email.length > 254) throw new HttpError(400, "invalid_email", "That doesn't look like an email address, for example you@example.com.");
+      await requireHuman(env, params.get("cf-turnstile-response"), req.headers.get("cf-connecting-ip"), url.hostname, email);
+      await limitSigninStart(env, req, email);
+      const tx = await emailTransaction(env, url, next, "recovery");
+      await up.passwordResetStart({ email, redirectUri: `${url.origin}/auth/callback`, state: tx.state, verifier: tx.verifier });
+      return tx.respond(`${url.origin}/auth/check-email?reset=1`);
+    }
+    const { email, password } = readCredentials(params, mode);
+    await limitPassword(env, req, url.hostname, email, params.get("cf-turnstile-response"));
+    if (mode === "signup") {
+      const tx = await emailTransaction(env, url, next, "signup");
+      await up.passwordSignUp({ email, password, redirectUri: `${url.origin}/auth/callback`, state: tx.state, verifier: tx.verifier, mayCreateAccount: (e) => mayCreateAccount(env, e) });
+      return tx.respond(`${url.origin}/auth/check-email?signup=1`);
+    }
+    const ident = await up.passwordSignIn({ email, password });
+    const who = await principalForIdentity(env, ident);
+    return await sessionRedirect(env, url, who.principalId, next);
+  } catch (e) {
+    if (e instanceof HttpError && (e.code === "signup_closed" || e.code === "no_account")) return page(403, "No account for this sign-in", e.message, url, { next });
+    if (e instanceof HttpError && e.code === "email_unverified") return page(403, "Confirm your email first", "Open the confirmation link we sent when you created your account, then sign in.", url, { next });
+    const f = passwordFailure(e);
+    return page(f.status, f.title, f.msg, url, { next });
+  }
+}
+
+/**
+ * A sign-in transaction for a link sent by email (sign-up confirmation, password recovery): like a magic link's, bound to
+ * this browser by the al_signin cookie, kept an hour because such emails can be opened later.
+ */
+async function emailTransaction(env, url, next, kind) {
+  const state = randomToken(32), bind = randomToken(32), verifier = randomToken(64), nonce = randomToken(32);
+  await env.OAUTH_KV.put(`signin:${await sha256Hex(state)}`, JSON.stringify({ bind: await sha256Hex(bind), verifier, nonce, next, kind }), { expirationTtl: EMAIL_TX_TTL });
+  return { state, verifier, respond: (location) => new Response(null, { status: 302, headers: { location, "cache-control": "no-store", "referrer-policy": "no-referrer",
+    "set-cookie": `${TX_COOKIE}=${bind}; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=${EMAIL_TX_TTL}${secure(url)}` } }) };
+}
+
+/** Recovery link opened (from signinCallback): keep the recovery session server-side, show "Set a new password". */
+async function recoveryLanded(env, url, up, tx) {
+  const rec = await up.passwordRecoveryFinish({ url, verifier: tx.verifier });   // { ident, token }
+  const handle = randomToken(32), bind = randomToken(32);
+  await env.OAUTH_KV.put(`pwset:${await sha256Hex(handle)}`, JSON.stringify({ bind: await sha256Hex(bind), token: rec.token, ident: rec.ident, next: tx.next }), { expirationTtl: SET_TTL });
+  const h = new Headers({ "cache-control": "no-store", "referrer-policy": "no-referrer" });
+  h.append("set-cookie", `${TX_COOKIE}=${bind}; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=${SET_TTL}${secure(url)}`);
+  return setPasswordPage({ handle, email: rec.ident.email, min: PASSWORD_MIN, headers: h });
+}
+
+async function passwordSet(req, env, url, up, params) {
+  const handle = String(params.get("handle") ?? "");
+  const key = /^[A-Za-z0-9_-]{20,100}$/.test(handle) ? `pwset:${await sha256Hex(handle)}` : null;
+  const rec = key ? await env.OAUTH_KV.get(key, "json") : null;
+  const bind = cookie(req, TX_COOKIE);
+  if (!rec || !bind || await sha256Hex(bind) !== rec.bind)
+    return page(400, "This reset link expired", "Ask for a new password reset email and open it in this browser.", url);
+  const password = String(params.get("password") ?? "");
+  const retry = (msg) => setPasswordPage({ handle, email: rec.ident.email, min: PASSWORD_MIN, error: msg, status: 400 });
+  if (password.length < PASSWORD_MIN) return retry(`Use at least ${PASSWORD_MIN} characters.`);
+  if (password.length > PASSWORD_MAX) return retry(`Use at most ${PASSWORD_MAX} characters.`);
+  // Each attempt counts against the address, like a sign-in.
+  await limitPasswordAddress(env, rec.ident.email);
+  try { await up.passwordSet({ token: rec.token, password }); }
+  catch (e) {
+    // The upstream refused the password itself (too weak, found in a breach): fixable on the same form.
+    if (e instanceof HttpError && e.code === "weak_password") return retry(e.message);
+    throw e;
+  }
+  await env.OAUTH_KV.delete(key);
+  const who = await principalForIdentity(env, rec.ident);
+  return sessionRedirect(env, url, who.principalId, rec.next);
 }
 
 /**
@@ -83,16 +208,13 @@ export async function signinStart(req, env, url) {
   if (req.method === "POST") {
     // A same-origin form post. With Referrer-Policy: no-referrer, browsers send "Origin: null" on form posts, so
     // Sec-Fetch-Site (set by the browser, not settable by pages) is the signal; a matching Origin also counts.
-    const o = req.headers.get("origin"), sfs = req.headers.get("sec-fetch-site");
-    if (!(o === url.origin || (sfs === "same-origin" && (o === null || o === "null" || o === url.origin))))
-      throw new HttpError(403, "bad_origin", "Cross-origin requests are not allowed");
-    if (Number(req.headers.get("content-length") ?? 0) > 4096) throw new HttpError(413, "too_large", "Request body too large");
-    params = new URLSearchParams(await req.text());
+    params = await sameOriginForm(req, url);
   }
   const next = safeNext(params.get("next"));
   const choices = signinChoices(env);
   const choice = params.get("choice") ?? (choices.length === 1 ? choices[0].id : null);
-  const picked = choices.find((c) => c.id === choice);
+  // The password choice signs in at POST /auth/password, never by redirect.
+  const picked = choices.find((c) => c.id === choice && !c.password);
   if (choices.length && !picked) return page(400, "Choose how to sign in", "Pick one of the sign-in options.", url, { next });
   let email = null;
   if (picked?.email) {
@@ -120,7 +242,11 @@ export async function signinStart(req, env, url) {
 }
 
 /** After an email link was requested (served on both hosts, so the consent sign-in can use it too). */
-export function checkEmailPage() {
+export function checkEmailPage(url) {
+  if (url?.searchParams.get("reset") === "1")
+    return statusPage("Check your email", "If there's an account for that address, we've sent a link to set a new password. Open it in this browser within an hour. Nothing arrived? Check your spam folder.", { icon: "check", actions: [{ href: "/", label: "Back to sign in" }] });
+  if (url?.searchParams.get("signup") === "1")
+    return statusPage("Confirm your email", "If you can create an account with that address, we've sent a link to confirm it. Open it in this browser to finish signing in. Already have an account? Go back and sign in instead, or reset your password.", { icon: "check" });
   return statusPage("Check your email", "We've sent a sign-in link to your email address. Open it in this browser within 10 minutes. Nothing arrived? Check your spam folder, or go back and request a new link.",
     { icon: "check" });
 }
@@ -151,6 +277,7 @@ export async function signinCallback(req, env, url) {
   }
   let ident, who;
   try {
+    if (tx.kind === "recovery") return await recoveryLanded(env, url, adapters(env).identity.upstream(env), tx);
     ident = await adapters(env).identity.upstream(env).finish({ url, redirectUri: `${url.origin}/auth/callback`, verifier: tx.verifier, nonce: tx.nonce });
     who = await principalForIdentity(env, ident);
   } catch (e) {
@@ -161,10 +288,5 @@ export async function signinCallback(req, env, url) {
     }
     throw e;
   }
-  const sid = randomId("ses", 32), csrf = randomId("csrf", 18);
-  await env.DB.prepare("INSERT INTO sessions (id_hash, principal_id, csrf, expires_at) VALUES (?, ?, ?, ?)").bind(await sha256Hex(sid), who.principalId, csrf, nowMs() + SESSION_MS).run();
-  const h = new Headers({ location: `${url.origin}/${tx.next}`, "cache-control": "no-store", "referrer-policy": "no-referrer" });
-  h.append("set-cookie", `${TX_COOKIE}=; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=0${secure(url)}`);
-  for (const c of sessionCookie(url, sid, SESSION_MS / 1e3)) h.append("set-cookie", c);
-  return new Response(null, { status: 302, headers: h });
+  return sessionRedirect(env, url, who.principalId, tx.next);
 }

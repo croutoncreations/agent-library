@@ -1,6 +1,7 @@
 import { TEXT_WRITE_BODY_BYTES } from "./text-limits.js";
 import { adapters, notify, resolveAdapters, withAdapters } from "./adapters.js";
-import { browserSignInEnabled, checkEmailPage, signinCallback, signinChoices, signinStart } from "./identity/browser.js";
+import { PASSWORD_MIN } from "./identity/password.js";
+import { browserSignInEnabled, checkEmailPage, passwordStart, signinCallback, signinChoices, signinStart } from "./identity/browser.js";
 import { TURNSTILE_ORIGIN, turnstileSiteKey } from "./identity/turnstile.js";
 import { disableAppClient, listAppClients, registerAppClient, revokePublisher, setPublisherSharing, updateAppClient } from "./api/app-clients.js";
 import { createApiKey, listApiKeys, replaceApiKey, revokeApiKey, setApiKeyScope } from "./api/credentials.js";
@@ -48,7 +49,7 @@ const appMedia = (env, pid, refs) => projectMedia(env, pid, refs, (ref) => `/api
 var ADDRESS_ROUTE = /^\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9-]{0,63}(?:\/a\/[A-Za-z0-9_-]{1,64}(?:\/(?:preview|edit))?)?\/?$/;
 /** The site key the app's sign-in card renders, only when an email-link option exists (else no widget, no CSP change). */
 function emailTurnstile(env) {
-  return browserSignInEnabled(env) && signinChoices(env).some((c) => c.email) ? turnstileSiteKey(env) : null;
+  return browserSignInEnabled(env) && signinChoices(env).some((c) => c.email || c.password) ? turnstileSiteKey(env) : null;
 }
 function appShellCsp(env) {
   const ts = emailTurnstile(env), co = contentOrigin(env);
@@ -170,10 +171,11 @@ function legalLinks(env) {
   return privacy || terms ? { privacy, terms } : null;
 }
 // How this installation signs people in (public; the browser app picks its sign-in screen from it).
-  if (m === "GET" && path === "/auth/methods") return json({ redirect: browserSignInEnabled(env), choices: signinChoices(env), turnstile_site_key: emailTurnstile(env), legal: legalLinks(env), access: adapters(env).identity.enabled(env), local: !!env.LOCAL_DEV_LOGIN && ["localhost", "127.0.0.1"].includes(url.hostname) }, 200, { "cache-control": "no-store" });
+  if (m === "GET" && path === "/auth/methods") return json({ redirect: browserSignInEnabled(env), choices: signinChoices(env), password_min: PASSWORD_MIN, turnstile_site_key: emailTurnstile(env), legal: legalLinks(env), access: adapters(env).identity.enabled(env), local: !!env.LOCAL_DEV_LOGIN && ["localhost", "127.0.0.1"].includes(url.hostname) }, 200, { "cache-control": "no-store" });
   if ((m === "GET" || m === "POST") && path === "/auth/signin") return signinStart(req, env, url);
   if (m === "GET" && path === "/auth/callback") return signinCallback(req, env, url);
-  if (m === "GET" && path === "/auth/check-email" && browserSignInEnabled(env)) return checkEmailPage();
+  if (m === "POST" && path === "/auth/password") return passwordStart(req, env, url);
+  if (m === "GET" && path === "/auth/check-email" && browserSignInEnabled(env)) return checkEmailPage(url);
   const origin = req.headers.get("origin");
   if (origin && origin !== url.origin) throw new HttpError(403, "bad_origin", "Cross-origin requests are not allowed");
   const tm = /^\/api\/transfers\/([A-Za-z0-9_-]+)$/.exec(path);
