@@ -573,7 +573,7 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 .card.signin .signin-choice .pmark{width:18px;height:18px;flex:none;stroke:none}.card.signin .signin-choice .pmark path{stroke:none}
 .signin-choice .pmark path[fill=currentColor]{fill:var(--fg)}
 .card.signin .signin-email button{min-height:44px}
-@media (max-width:480px){.card.signin{padding:24px 18px 18px}}.card.signin .signin-email{flex-direction:column;align-items:stretch;gap:8px}.card.signin .signin-email input[type=email]{width:100%;min-width:0}.card.signin .signin-or{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:13px;margin:4px 0}.card.signin .signin-or::before,.card.signin .signin-or::after{content:"";flex:1;border-top:1px solid var(--line)}
+@media (max-width:480px){.card.signin{padding:24px 18px 18px}}.card.signin .signin-email{flex-direction:column;align-items:stretch;gap:8px}.card.signin .signin-email input[type=email],.card.signin .signin-email input[type=password]{width:100%;min-width:0;flex:none}.card.signin .signin-pw-links{margin:2px 0 0;text-align:center}.card.signin .signin-or{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:13px;margin:4px 0}.card.signin .signin-or::before,.card.signin .signin-or::after{content:"";flex:1;border-top:1px solid var(--line)}
 /* Project / workspace addresses */
 .proj-addr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-4px 0 14px;color:var(--muted);font-size:13.5px}
 .proj-addr code{font-size:13px;padding:2px 6px;border-radius:6px;background:var(--sunk);overflow-wrap:anywhere}
