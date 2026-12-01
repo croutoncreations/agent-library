@@ -146,6 +146,8 @@ async function chromePage(view, { methods } = {}) {
   const ctx = await chrome.createBrowserContext();
   const page = await ctx.newPage();
   await page.setViewport(VIEW[view]);
+  // Screenshots are dark unless a step asks for light (shotLight), whatever the host's own setting.
+  await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
   await page.setBypassServiceWorker(true);
   await page.setRequestInterception(true);
   page.on("request", (req) => {
@@ -161,6 +163,14 @@ async function chromePage(view, { methods } = {}) {
 }
 const visible = (page, sel) => page.$$eval(sel, (els) => els.filter((e) => e.offsetParent !== null || getComputedStyle(e).position === "fixed").length);
 const shot = (page, name) => page.screenshot({ path: join(EV, `signin-toggle-${name}.png`), fullPage: true });
+/** The same state in the light theme (both surfaces follow prefers-color-scheme), then back to dark. */
+async function shotLight(page, name) {
+  await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }]);
+  await new Promise((res) => setTimeout(res, 400)); // colour transitions (.15s) settle first
+  await shot(page, `${name}-light`);
+  await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
+  await new Promise((res) => setTimeout(res, 400));
+}
 
 test("Chrome, consent page: one widget, the switch shows each mode's fields, and each mode submits to its step", { skip: !haveChrome && "Chrome/puppeteer not installed", timeout: 90000 }, async () => {
   for (const view of ["desktop", "mobile"]) {
@@ -175,6 +185,7 @@ test("Chrome, consent page: one widget, the switch shows each mode's fields, and
     assert.equal(await visible(page, "form.email-signin a[href$='#/signup']"), 1);
     await page.type("#cx-email", EMAIL);
     await shot(page, `consent-password-${view}`);
+    if (view === "mobile") await shotLight(page, `consent-password-${view}`);
     // Link mode: no password, "Email me a sign-in link"; the typed email stays.
     await page.click("form.email-signin .modes label:nth-child(2)");
     assert.equal(await visible(page, "#cx-pw"), 0);
@@ -219,6 +230,7 @@ test("Chrome, app sign-in card: one form with a Password / Email me a link switc
     assert.equal(await page.$eval("form.signin-email button[type=submit]", (b) => b.textContent), "Sign in");
     await page.type("#signin-email", EMAIL);
     await shot(page, `app-password-${view}`);
+    if (view === "desktop") await shotLight(page, `app-password-${view}`);
     await page.click(".signin-modes button:nth-child(2)");
     assert.deepEqual(await pressed(), ["Password=false", "Email me a link=true"]);
     assert.equal(await page.$eval("form.signin-email", (f) => f.getAttribute("action")), "/auth/signin");
@@ -259,6 +271,7 @@ test("Chrome, app sign-in card: with one email method there is no switch", { ski
     assert.equal(await page.$$eval(".signin-human", (els) => els.length), 1);
     assert.equal(await page.$eval("form.signin-email", (f) => f.getAttribute("action")), keep === "password" ? "/auth/password" : "/auth/signin");
     assert.equal(await page.$$eval("input[type=password]", (els) => els.length), keep === "password" ? 1 : 0);
+    await shot(page, `app-only-${keep}-desktop`);
     assert.deepEqual(errors, []);
     await close();
   }

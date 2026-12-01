@@ -396,25 +396,25 @@ const CX_PROVIDER_MARKS = {
 function cxStart(handle, choices = [], siteKey = null, gated = false, appOrigin = null) {
   if (gated) return `<form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="risk">
 <div class="bar"><button name="decision" value="approve" class="risk-go" formnovalidate>I understand the risk, continue anyway</button><button name="decision" value="deny" class="primary">Cancel</button></div></form>`;
-  const head = `<form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signin"><input type="hidden" name="decision" value="approve">`;
+  const head = `<form method="post" action="/authorize" class="cx-signin"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signin"><input type="hidden" name="decision" value="approve">`;
   if (!choices.length) return `<form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signin">
 <div class="bar"><button name="decision" value="deny">Cancel</button><button name="decision" value="approve" class="primary">Continue${cxIcon("next")}</button></div></form>`;
   // Several ways to sign in (hosted): provider buttons (secondary), then "or" and the email link (primary), plus Cancel.
   // Same hierarchy as the app's sign-in card. A password choice is a sign-in form here (step=password); creating an
   // account or resetting a password happens in the app (links to appOrigin), then the person comes back to connect.
-  const ts = siteKey ? `<div class="cf-turnstile" data-sitekey="${esc(siteKey)}" data-size="flexible" style="margin:4px 0 8px"></div>` : "";
+  const ts = siteKey ? `<div class="cf-turnstile" data-sitekey="${esc(siteKey)}" data-size="flexible"></div>` : "";
   const pwc = choices.find((c) => c.password), emc = choices.find((c) => c.email);
   const opts = choices.map((c, i) => pwc && emc && (c === pwc || c === emc)
     ? (c === (choices.indexOf(pwc) < choices.indexOf(emc) ? pwc : emc) ? `${i ? '<div class="or" aria-hidden="true">or</div>' : ""}${cxEmailSignIn(handle, pwc, emc, ts, appOrigin)}` : "")
     : c.password
-    ? `${i ? '<div class="or" aria-hidden="true">or</div>' : ""}<form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="password"><input type="hidden" name="decision" value="approve"><input type="hidden" name="choice" value="${esc(c.id)}"><label class="fine" for="cx-pw-email">Email</label><input id="cx-pw-email" name="email" type="email" required autocomplete="username" placeholder="you@example.com" style="width:100%;min-height:44px;margin:4px 0 8px"><label class="fine" for="cx-pw">Password</label><input id="cx-pw" name="password" type="password" required autocomplete="current-password" maxlength="128" style="width:100%;min-height:44px;margin:4px 0 8px">${ts}<button class="primary" style="width:100%">${esc(c.label)}</button></form>${appOrigin && (c.signup || c.reset) ? `<p class="fine" style="margin:6px 0 0">${c.signup ? `<a href="${esc(appOrigin)}/#/signup" target="_blank" rel="noopener">Create an account</a>` : ""}${c.signup && c.reset ? " · " : ""}${c.reset ? `<a href="${esc(appOrigin)}/#/reset-password" target="_blank" rel="noopener">Forgot password?</a>` : ""}</p>` : ""}`
+    ? `${i ? '<div class="or" aria-hidden="true">or</div>' : ""}<form method="post" action="/authorize" class="cx-signin"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="password"><input type="hidden" name="decision" value="approve"><input type="hidden" name="choice" value="${esc(c.id)}"><div class="fld"><label class="fine" for="cx-pw-email">Email</label><input id="cx-pw-email" name="email" type="email" required autocomplete="username" placeholder="you@example.com"></div><div class="fld"><label class="fine" for="cx-pw">Password</label><input id="cx-pw" name="password" type="password" required autocomplete="current-password" maxlength="128"></div>${ts}<button class="primary">${esc(c.label)}</button>${cxPasswordLinks(c, appOrigin)}</form>`
     : c.email
-    ? `${i ? '<div class="or" aria-hidden="true">or</div>' : ""}${head}<input type="hidden" name="choice" value="${esc(c.id)}"><label class="fine" for="cx-email">Email</label>${siteKey ? `<div class="cf-turnstile" data-sitekey="${esc(siteKey)}" data-size="flexible" style="margin:4px 0 8px"></div>` : ""}<input id="cx-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" pattern="[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}" title="Enter an address like you@example.com" style="width:100%;min-height:44px;margin:4px 0 8px"><button class="primary" style="width:100%">${esc(c.label)}</button></form>`
-    : `${head}<input type="hidden" name="choice" value="${esc(c.id)}"><button style="width:100%;margin-bottom:8px">${CX_PROVIDER_MARKS[c.id] ?? ""}${esc(c.label)}</button></form>`).join("\n");
+    ? `${i ? '<div class="or" aria-hidden="true">or</div>' : ""}${head}<input type="hidden" name="choice" value="${esc(c.id)}"><div class="fld"><label class="fine" for="cx-email">Email</label><input id="cx-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" pattern="[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}" title="Enter an address like you@example.com"></div>${ts}<button class="primary">${esc(c.label)}</button></form>`
+    : `${head}<input type="hidden" name="choice" value="${esc(c.id)}"><button>${CX_PROVIDER_MARKS[c.id] ?? ""}${esc(c.label)}</button></form>`).join("\n");
   return `${opts}
 <form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signin"><div class="bar"><button name="decision" value="deny">Cancel</button></div></form>`;
 }
-const cxPasswordLinks = (c, appOrigin) => appOrigin && (c.signup || c.reset) ? `<p class="fine" style="margin:6px 0 0">${c.signup ? `<a href="${esc(appOrigin)}/#/signup" target="_blank" rel="noopener">Create an account</a>` : ""}${c.signup && c.reset ? " · " : ""}${c.reset ? `<a href="${esc(appOrigin)}/#/reset-password" target="_blank" rel="noopener">Forgot password?</a>` : ""}</p>` : "";
+const cxPasswordLinks = (c, appOrigin) => appOrigin && (c.signup || c.reset) ? `<p class="fine cx-links">${c.signup ? `<a href="${esc(appOrigin)}/#/signup" target="_blank" rel="noopener">Create an account</a>` : ""}${c.signup && c.reset ? " · " : ""}${c.reset ? `<a href="${esc(appOrigin)}/#/reset-password" target="_blank" rel="noopener">Forgot password?</a>` : ""}</p>` : "";
 // Password and email link both offered: one form, one email field and one human check, with a Password / Email me a
 // link switch. The page runs no script, so the switch is a pair of radios named step (password -> step=password,
 // link -> step=signin with the email choice; step=password ignores choice) and CSS shows the picked mode's fields.
@@ -424,8 +424,8 @@ function cxEmailSignIn(handle, pwc, emc, ts, appOrigin) {
   const mode = (step, label) => `<label><input type="radio" name="step" value="${step}"${step === "password" ? " checked" : ""}><span>${label}</span></label>`;
   return `<form method="post" action="/authorize" class="email-signin"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="decision" value="approve"><input type="hidden" name="choice" value="${esc(emc.id)}">
 <span class="seg modes" role="radiogroup" aria-label="How to sign in with email">${mode("password", "Password")}${mode("signin", "Email me a link")}</span>
-<label class="fine" for="cx-email">Email</label><input id="cx-email" name="email" type="email" required autocomplete="username" placeholder="you@example.com" pattern="[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}" title="Enter an address like you@example.com" style="width:100%;min-height:44px;margin:4px 0 8px">
-<div class="pw-only"><label class="fine" for="cx-pw">Password</label><input id="cx-pw" name="password" type="password" autocomplete="current-password" maxlength="128" style="width:100%;min-height:44px;margin:4px 0 8px"></div>${ts}<button class="primary" style="width:100%"><span class="pw-only">${esc(pwc.label)}</span><span class="link-only">${esc(emc.label)}</span></button><div class="pw-only">${cxPasswordLinks(pwc, appOrigin)}</div></form>`;
+<div class="fld"><label class="fine" for="cx-email">Email</label><input id="cx-email" name="email" type="email" required autocomplete="username" placeholder="you@example.com" pattern="[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}" title="Enter an address like you@example.com"></div>
+<div class="fld pw-only"><label class="fine" for="cx-pw">Password</label><input id="cx-pw" name="password" type="password" autocomplete="current-password" maxlength="128"></div>${ts}<button class="primary"><span class="pw-only">${esc(pwc.label)}</span><span class="link-only">${esc(emc.label)}</span></button><div class="pw-only">${cxPasswordLinks(pwc, appOrigin)}</div></form>`;
 }
 /** Turnstile site key for the consent page's email-link or password form (only when one of those is offered). */
 function cxTurnstile(env) {
@@ -1382,8 +1382,20 @@ button.primary:hover{background:var(--accent);filter:brightness(1.08)}
 a.btnlink{font:inherit;display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:6px 16px;border-radius:var(--r2);border:1px solid var(--line2);background:var(--card);color:var(--fg);text-decoration:none}
 a.btnlink.primary{border-color:var(--accent);background:var(--accent);color:var(--on-accent);font-weight:600}
 .or{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:13px;margin:14px 0 4px}.or::before,.or::after{content:"";flex:1;border-top:1px solid var(--line)}
-.email-signin .modes{display:flex;margin:0 0 12px}.email-signin .modes label{flex:1}.email-signin .modes span{padding:8px 10px;font-size:14px}
-.email-signin .modes input:checked+span{background:color-mix(in srgb,var(--accent) 12%,var(--card));box-shadow:inset 0 0 0 1.5px var(--accent)}
+.note+.callout{margin-top:14px}
+/* Sign-in forms: one column, 16px between groups, 6px from a label to its field, one 10px radius for fields and buttons. */
+.cx-signin,.email-signin{display:flex;flex-direction:column;gap:16px}
+.cx-signin+.cx-signin{margin-top:8px}
+.fld{display:flex;flex-direction:column;gap:6px}.fld label{color:var(--muted);font-weight:550}
+.cx-signin :is(input[type=email],input[type=password]),.email-signin :is(input[type=email],input[type=password]){min-height:44px;border-radius:10px}
+.cx-signin button,.email-signin button{width:100%;min-height:44px;border-radius:10px}
+.cx-links{margin:-4px 0 0;text-align:center}
+:is(.cx-signin,.email-signin)~form .bar{margin-top:24px}
+/* The Password / Email me a link switch: a soft track with the picked mode raised, no outline. */
+.email-signin .modes{--seg-on:var(--card);display:flex;padding:4px;gap:4px;border-radius:12px}.email-signin .modes label{flex:1}
+.email-signin .modes span{padding:8px 10px;border-radius:8px;font-size:14px}
+.email-signin .modes input:checked+span{background:var(--seg-on);color:var(--fg);font-weight:600;box-shadow:0 1px 2px rgba(16,16,24,.08),0 1px 6px rgba(16,16,24,.06)}
+@media (prefers-color-scheme:dark){.email-signin .modes{--seg-on:#26262c}.email-signin .modes input:checked+span{box-shadow:0 1px 2px rgba(0,0,0,.4)}}
 .email-signin:has(input[name=step][value=password]:checked) .link-only,.email-signin:has(input[name=step][value=signin]:checked) .pw-only{display:none}
 .state{text-align:center;padding:8px 0}
 .state .big{display:inline-flex;align-items:center;justify-content:center;width:52px;height:52px;margin:0 0 14px;border-radius:50%}
