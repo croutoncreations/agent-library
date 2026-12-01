@@ -214,7 +214,8 @@ test("Chrome, app sign-in card: one form with a Password / Email me a link switc
     assert.deepEqual(await pressed(), ["Password=true", "Email me a link=false"]);
     assert.equal(await page.$eval("form.signin-email", (f) => f.getAttribute("action")), "/auth/password");
     assert.equal(await visible(page, "#signin-pw"), 1);
-    assert.equal(await visible(page, ".signin-pw-links a"), 2, "Forgot password? and Create an account");
+    assert.equal(await visible(page, ".signin-pw-links a"), 1, "Forgot password? sits with the password field");
+    assert.equal(await visible(page, ".signin-foot a[href='#/signup']"), 1, "Create an account is in the footer");
     assert.equal(await page.$eval("form.signin-email button[type=submit]", (b) => b.textContent), "Sign in");
     await page.type("#signin-email", EMAIL);
     await shot(page, `app-password-${view}`);
@@ -223,6 +224,7 @@ test("Chrome, app sign-in card: one form with a Password / Email me a link switc
     assert.equal(await page.$eval("form.signin-email", (f) => f.getAttribute("action")), "/auth/signin");
     assert.equal(await visible(page, "#signin-pw"), 0);
     assert.equal(await visible(page, ".signin-pw-links a"), 0);
+    assert.equal(await visible(page, ".signin-foot a[href='#/signup']"), 1, "Create an account stays reachable in link mode");
     assert.equal(await page.$eval("form.signin-email button[type=submit]", (b) => b.textContent), "Email me a sign-in link");
     assert.equal(await page.$eval("#signin-email", (e) => e.value), EMAIL, "the email typed stays");
     // What link mode submits: the email choice, never the password or the password form's mode.

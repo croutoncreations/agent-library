@@ -595,11 +595,9 @@ function passwordForm(c, mode, nextHash) {
     pw ? h("label", { for: "signin-pw", class: "small muted", text: mode === "signup" ? "Password (at least " + (AUTH.password_min || 12) + " characters)" : "Password" }) : null, pw,
     human, send);
 }
+// "Forgot password?" belongs with the password field; "Create an account" lives in the card's footer, which is always shown.
 function passwordLinks(c) {
-  var links = [];
-  if (c.reset) links.push(h("a", { href: "#/reset-password", text: "Forgot password?" }));
-  if (c.signup) { if (links.length) links.push(" \u00b7 "); links.push(h("a", { href: "#/signup", text: "Create an account" })); }
-  return links.length ? h("p", { class: "small signin-pw-links" }, links) : null;
+  return c.reset ? h("p", { class: "small signin-pw-links" }, h("a", { href: "#/reset-password", text: "Forgot password?" })) : null;
 }
 // Password and email link both offered: one form with one email field and one human check, and a Password / Email me a
 // link switch. Password mode posts to /auth/password (mode=signin); link mode posts to /auth/signin with the email
@@ -687,7 +685,9 @@ function viewLogin(note) {
       h("div", { class: "card signin" },
         h("div", { class: "signin-head" }, brandLogo(52), title, h("p", { class: "signin-sub", text: "One home for everything your agents make." })),
         h("div", { class: "signin-body" }, parts),
-        h("p", { class: "signin-foot", text: pwc && pwc.signup ? "New here? Any option above creates your account if sign-up is open to you, or choose Create an account." : "New here? Signing in creates your account if sign-up is open to you." }),
+        pwc && pwc.signup
+          ? h("p", { class: "signin-foot" }, "New here? ", h("a", { href: "#/signup", text: "Create an account" }), ", or sign in with any option above if sign-up is open to you.")
+          : h("p", { class: "signin-foot", text: "New here? Signing in creates your account if sign-up is open to you." }),
         legalFoot())));
     // Focus the heading (no ring on an option, which would look pre-selected); Tab reaches the options in order.
     title.focus({ preventScroll: true });
