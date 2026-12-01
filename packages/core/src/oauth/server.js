@@ -403,13 +403,29 @@ function cxStart(handle, choices = [], siteKey = null, gated = false, appOrigin 
   // Same hierarchy as the app's sign-in card. A password choice is a sign-in form here (step=password); creating an
   // account or resetting a password happens in the app (links to appOrigin), then the person comes back to connect.
   const ts = siteKey ? `<div class="cf-turnstile" data-sitekey="${esc(siteKey)}" data-size="flexible" style="margin:4px 0 8px"></div>` : "";
-  const opts = choices.map((c, i) => c.password
+  const pwc = choices.find((c) => c.password), emc = choices.find((c) => c.email);
+  const opts = choices.map((c, i) => pwc && emc && (c === pwc || c === emc)
+    ? (c === (choices.indexOf(pwc) < choices.indexOf(emc) ? pwc : emc) ? `${i ? '<div class="or" aria-hidden="true">or</div>' : ""}${cxEmailSignIn(handle, pwc, emc, ts, appOrigin)}` : "")
+    : c.password
     ? `${i ? '<div class="or" aria-hidden="true">or</div>' : ""}<form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="password"><input type="hidden" name="decision" value="approve"><input type="hidden" name="choice" value="${esc(c.id)}"><label class="fine" for="cx-pw-email">Email</label><input id="cx-pw-email" name="email" type="email" required autocomplete="username" placeholder="you@example.com" style="width:100%;min-height:44px;margin:4px 0 8px"><label class="fine" for="cx-pw">Password</label><input id="cx-pw" name="password" type="password" required autocomplete="current-password" maxlength="128" style="width:100%;min-height:44px;margin:4px 0 8px">${ts}<button class="primary" style="width:100%">${esc(c.label)}</button></form>${appOrigin && (c.signup || c.reset) ? `<p class="fine" style="margin:6px 0 0">${c.signup ? `<a href="${esc(appOrigin)}/#/signup" target="_blank" rel="noopener">Create an account</a>` : ""}${c.signup && c.reset ? " · " : ""}${c.reset ? `<a href="${esc(appOrigin)}/#/reset-password" target="_blank" rel="noopener">Forgot password?</a>` : ""}</p>` : ""}`
     : c.email
     ? `${i ? '<div class="or" aria-hidden="true">or</div>' : ""}${head}<input type="hidden" name="choice" value="${esc(c.id)}"><label class="fine" for="cx-email">Email</label>${siteKey ? `<div class="cf-turnstile" data-sitekey="${esc(siteKey)}" data-size="flexible" style="margin:4px 0 8px"></div>` : ""}<input id="cx-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" pattern="[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}" title="Enter an address like you@example.com" style="width:100%;min-height:44px;margin:4px 0 8px"><button class="primary" style="width:100%">${esc(c.label)}</button></form>`
     : `${head}<input type="hidden" name="choice" value="${esc(c.id)}"><button style="width:100%;margin-bottom:8px">${CX_PROVIDER_MARKS[c.id] ?? ""}${esc(c.label)}</button></form>`).join("\n");
   return `${opts}
 <form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signin"><div class="bar"><button name="decision" value="deny">Cancel</button></div></form>`;
+}
+const cxPasswordLinks = (c, appOrigin) => appOrigin && (c.signup || c.reset) ? `<p class="fine" style="margin:6px 0 0">${c.signup ? `<a href="${esc(appOrigin)}/#/signup" target="_blank" rel="noopener">Create an account</a>` : ""}${c.signup && c.reset ? " · " : ""}${c.reset ? `<a href="${esc(appOrigin)}/#/reset-password" target="_blank" rel="noopener">Forgot password?</a>` : ""}</p>` : "";
+// Password and email link both offered: one form, one email field and one human check, with a Password / Email me a
+// link switch. The page runs no script, so the switch is a pair of radios named step (password -> step=password,
+// link -> step=signin with the email choice; step=password ignores choice) and CSS shows the picked mode's fields.
+// One submit button whose label follows the mode, so Enter never lands on a hidden button. The password field can't
+// be required (it is hidden in link mode), so an empty one gets the server's "Enter your password".
+function cxEmailSignIn(handle, pwc, emc, ts, appOrigin) {
+  const mode = (step, label) => `<label><input type="radio" name="step" value="${step}"${step === "password" ? " checked" : ""}><span>${label}</span></label>`;
+  return `<form method="post" action="/authorize" class="email-signin"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="decision" value="approve"><input type="hidden" name="choice" value="${esc(emc.id)}">
+<span class="seg modes" role="radiogroup" aria-label="How to sign in with email">${mode("password", "Password")}${mode("signin", "Email me a link")}</span>
+<label class="fine" for="cx-email">Email</label><input id="cx-email" name="email" type="email" required autocomplete="username" placeholder="you@example.com" pattern="[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}" title="Enter an address like you@example.com" style="width:100%;min-height:44px;margin:4px 0 8px">
+<div class="pw-only"><label class="fine" for="cx-pw">Password</label><input id="cx-pw" name="password" type="password" autocomplete="current-password" maxlength="128" style="width:100%;min-height:44px;margin:4px 0 8px"></div>${ts}<button class="primary" style="width:100%"><span class="pw-only">${esc(pwc.label)}</span><span class="link-only">${esc(emc.label)}</span></button><div class="pw-only">${cxPasswordLinks(pwc, appOrigin)}</div></form>`;
 }
 /** Turnstile site key for the consent page's email-link or password form (only when one of those is offered). */
 function cxTurnstile(env) {
@@ -1366,6 +1382,9 @@ button.primary:hover{background:var(--accent);filter:brightness(1.08)}
 a.btnlink{font:inherit;display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:6px 16px;border-radius:var(--r2);border:1px solid var(--line2);background:var(--card);color:var(--fg);text-decoration:none}
 a.btnlink.primary{border-color:var(--accent);background:var(--accent);color:var(--on-accent);font-weight:600}
 .or{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:13px;margin:14px 0 4px}.or::before,.or::after{content:"";flex:1;border-top:1px solid var(--line)}
+.email-signin .modes{display:flex;margin:0 0 12px}.email-signin .modes label{flex:1}.email-signin .modes span{padding:8px 10px;font-size:14px}
+.email-signin .modes input:checked+span{background:color-mix(in srgb,var(--accent) 12%,var(--card));box-shadow:inset 0 0 0 1.5px var(--accent)}
+.email-signin:has(input[name=step][value=password]:checked) .link-only,.email-signin:has(input[name=step][value=signin]:checked) .pw-only{display:none}
 .state{text-align:center;padding:8px 0}
 .state .big{display:inline-flex;align-items:center;justify-content:center;width:52px;height:52px;margin:0 0 14px;border-radius:50%}
 .state .big svg{width:26px;height:26px;stroke-width:2.2}
@@ -1412,4 +1431,4 @@ function setPasswordPage({ handle, email, min, error = null, status = 200, heade
   return page("Set a new password", cxShell(`<h1>Set a new password</h1><p class="lede">For ${esc(email ?? "your account")}. Use at least ${Number(min)} characters; a long passphrase is easiest.</p>${cxErr(error)}
 <form method="post" action="/auth/password"><input type="hidden" name="mode" value="set"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="email" value="${esc(email ?? "")}" autocomplete="username"><label class="fine" for="cx-newpw">New password</label><input id="cx-newpw" name="password" type="password" required minlength="${Number(min)}" maxlength="128" autocomplete="new-password" style="width:100%;min-height:44px;margin:4px 0 12px"><button class="primary" style="width:100%">Save password and sign in</button></form>`, false), headers, status);
 }
-export { MAX_CONN_PROJECTS, SCOPES, _servers, setPasswordPage, cleanConnectionName, handleOAuthHost, liveConnection, livePublisher, originFor, servers, statusPage };
+export { MAX_CONN_PROJECTS, SCOPES, _servers, cxStart, setPasswordPage, cleanConnectionName, handleOAuthHost, liveConnection, livePublisher, originFor, servers, statusPage };

@@ -1,0 +1,263 @@
+// Email sign-in as one form when an installation offers both email + password and email links: one email field, one
+// human check (Turnstile) and a Password / "Email me a link" switch, on the consent page (oauth/server.js cxStart, no
+// script) and on the app's sign-in card (web/app.js.txt emailSignInForm). Each mode posts where it did before
+// (step=password / step=signin on the consent page; /auth/password / /auth/signin in the app), and an installation
+// with one email method shows no switch. Real local runtime with a synthetic identity adapter
+// (test/fixtures/signin-methods-worker.js), a loopback stand-in for Turnstile's siteverify (Cloudflare's published test
+// secret, local dev only) and real Chrome with Cloudflare's widget script replaced by a stand-in. Synthetic data only.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { startServer, ROOT } from "./helpers.mjs";
+import { SERVER_PORTS, AUX_PORTS } from "./ports.mjs";
+import { browser as cookieBrowser } from "./fixtures/app-connect-harness.mjs";
+import { loadWorker } from "./load-worker.mjs";
+import { buildWorker } from "../scripts/build.mjs";
+
+const require = createRequire(import.meta.url);
+const CHROME = process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const PUPPETEER = `${process.env.HOME}/.npm-packages/lib/node_modules/puppeteer`;
+const haveChrome = existsSync(CHROME) && existsSync(PUPPETEER);
+const PORT = SERVER_PORTS["signin-toggle"], VERIFY_PORT = AUX_PORTS.signinToggleVerify;
+const APP = `http://localhost:${PORT}`, MCP = `http://127.0.0.1:${PORT}`;
+const EV = join(ROOT, "tmp", "test-evidence");
+const SITE_KEY = "0x4AAAAAAAsyntheticKey";
+// Synthetic account known to the fixture's upstream.
+const EMAIL = "ada@example.test", PASSWORD = "synthetic-pass-phrase-1";
+// The token the Turnstile stand-ins hand out; the siteverify stand-in accepts only it.
+const HUMAN = "synthetic-human-token";
+const VIEW = { desktop: { width: 1280, height: 900 }, mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } };
+// Replaces https://challenges.cloudflare.com/turnstile/v0/api.js in Chrome: renders a visible box and the hidden
+// cf-turnstile-response field, for explicit (app) and implicit (.cf-turnstile on the consent page) rendering.
+const TURNSTILE_STUB = `(function () {
+  function put(el) {
+    el.dataset.stubRenders = String(Number(el.dataset.stubRenders || 0) + 1);
+    var box = document.createElement("div"); box.textContent = "Human check (test stand-in)";
+    box.style.cssText = "height:65px;border:1px solid #8888;border-radius:6px;display:flex;align-items:center;justify-content:center;font:13px system-ui";
+    var i = document.createElement("input"); i.type = "hidden"; i.name = "cf-turnstile-response"; i.value = ${JSON.stringify(HUMAN)};
+    el.append(box, i);
+  }
+  window.turnstile = { render: function (el) { put(el); return "w1"; } };
+  document.querySelectorAll(".cf-turnstile").forEach(put);
+})();`;
+const b64u = (b) => Buffer.from(b).toString("base64url");
+const s256 = (v) => createHash("sha256").update(v).digest("base64url");
+const form = (o) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(o).toString() });
+const count = (html, re) => (html.match(re) ?? []).length;
+let s, verify, chrome;
+
+before(async () => {
+  mkdirSync(EV, { recursive: true });
+  verify = createServer(async (req, res) => {
+    let body = ""; for await (const c of req) body += c;
+    const ok = new URLSearchParams(body).get("response") === HUMAN;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(ok ? { success: true, hostname: "example.com" } : { success: false, "error-codes": ["invalid-input-response"] }));
+  }).listen(VERIFY_PORT, "127.0.0.1");
+  const worker = join(ROOT, "tmp", "test-worker-signin-toggle", "index.js");
+  await buildWorker({ entry: join(ROOT, "test/fixtures/signin-methods-worker.js"), outfile: worker });
+  s = await startServer("signin-toggle", PORT, { worker, readyBase: APP, vars: {
+    MCP_HOST: `127.0.0.1:${PORT}`, APP_HOST: `localhost:${PORT}`,
+    // Cloudflare's published "always passes" test secret: accepted only with LOCAL_DEV_LOGIN and a test hostname.
+    TURNSTILE_SITE_KEY: SITE_KEY, TURNSTILE_SECRET_KEY: "1x0000000000000000000000000000000AA", TURNSTILE_VERIFY_URL: `http://127.0.0.1:${VERIFY_PORT}/siteverify`,
+    RATE_READS_PER_MIN: "100000", RATE_WRITES_PER_MIN: "100000", RATE_AUTHFAIL_PER_MIN: "100000", OAUTH_RATE_MULTIPLIER: "100" } });
+  if (haveChrome) chrome = await require(PUPPETEER).launch({ executablePath: CHROME, headless: true, args: ["--no-first-run"] });
+});
+after(async () => { await chrome?.close(); await s?.stop(); verify?.close(); });
+
+/** A fresh reader authorization request: the consent page URL. */
+async function authorizeUrl() {
+  const redirect = "http://127.0.0.1:5998/cb";
+  const reg = await (await fetch(`${MCP}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "Synthetic Agent", redirect_uris: [redirect], token_endpoint_auth_method: "none" }) })).json();
+  const q = new URLSearchParams({ response_type: "code", client_id: reg.client_id, redirect_uri: redirect, scope: "agentlib:read", state: "s" + randomBytes(4).toString("hex"),
+    resource: `${MCP}/mcp`, code_challenge: s256(b64u(randomBytes(32))), code_challenge_method: "S256" });
+  return `${MCP}/authorize?${q}`;
+}
+async function consentPage() {
+  const b = cookieBrowser();
+  const r = await b.go(await authorizeUrl());
+  const html = await r.text();
+  assert.equal(r.status, 200, html.slice(0, 300));
+  return { b, html, handle: html.match(/name="handle" value="([^"]+)"/)[1] };
+}
+
+test("cxStart: both email methods share one form, one email field and one Turnstile widget; one method has no switch", async () => {
+  const W = await loadWorker({ "oauth/server.js": ["cxStart"] });
+  const pw = { id: "password", label: "Sign in", password: true, signup: true, reset: true }, em = { id: "email", label: "Email me a sign-in link", email: true };
+  const google = { id: "google", label: "Continue with Google" };
+  const both = W.cxStart("h1", [google, pw, em], SITE_KEY, false, "https://app.example.test");
+  assert.equal(count(both, /name="email"/g), 1, "one email field");
+  assert.equal(count(both, /class="cf-turnstile"/g), 1, "one human check");
+  assert.equal(count(both, /name="password"/g), 1);
+  assert.match(both, /<input type="radio" name="step" value="password" checked>/, "password mode is the default");
+  assert.match(both, /<input type="radio" name="step" value="signin">/);
+  assert.equal(count(both, /name="choice" value="email"/g), 1, "link mode sends the email choice");
+  assert.equal(count(both, /class="or"/g), 1, "one separator, after the provider button");
+  const form = both.match(/<form[^>]*class="email-signin"[\s\S]*?<\/form>/)[0];
+  assert.equal(count(form, /<button/g), 1, "one submit button (Enter never lands on a hidden one)");
+  assert.match(form, /#\/signup[\s\S]*#\/reset-password/, "Create an account and Forgot password? links");
+  assert.doesNotMatch(form, /name="password"[^>]*required/, "the password can't be required: it is hidden in link mode");
+  // Either order in choices() gives one combined form.
+  assert.equal(count(W.cxStart("h1", [em, pw], SITE_KEY), /name="email"/g), 1);
+  for (const one of [[pw], [em], [google, em]]) {
+    const html = W.cxStart("h1", one, SITE_KEY, false, "https://app.example.test");
+    assert.doesNotMatch(html, /name="step" value="password" checked|class="seg modes"|email-signin/, `no switch for ${one.map((c) => c.id)}`);
+    assert.equal(count(html, /name="email"/g), 1);
+    assert.equal(count(html, /class="cf-turnstile"/g), 1);
+  }
+  assert.match(W.cxStart("h1", [pw], SITE_KEY), /name="step" value="password"/, "password alone still posts step=password");
+});
+
+test("consent page: the combined form posts step=password with the email choice, step=signin sends the link", async () => {
+  const { b, html, handle } = await consentPage();
+  assert.equal(count(html, /name="email"/g), 1);
+  assert.equal(count(html, /class="cf-turnstile"/g), 1);
+  const post = (fields) => b.go(`${MCP}/authorize`, form({ handle, decision: "approve", choice: "email", ...fields }));
+  // Empty password (the field isn't required, so this is reachable): a clear message, not a crash.
+  let r = await post({ step: "password", email: EMAIL, password: "", "cf-turnstile-response": HUMAN });
+  assert.equal(r.status, 400); assert.match(await r.text(), /Enter your password/);
+  r = await post({ step: "password", email: EMAIL, password: PASSWORD });
+  assert.equal(r.status, 400, "the human check still applies to passwords"); assert.match(await r.text(), /Complete the human check/);
+  r = await post({ step: "password", email: EMAIL, password: "wrong-" + PASSWORD, "cf-turnstile-response": HUMAN });
+  assert.equal(r.status, 401); assert.match(await r.text(), /don(&#39;|')t match an account/);
+  r = await post({ step: "signin", email: EMAIL });
+  assert.equal(r.status, 400, "the link needs the human check too"); assert.match(await r.text(), /Complete the human check/);
+  // Link mode: the magic link is sent (the fixture logs it) and the page says to check email.
+  const sent = () => count(readFileSync(s.logPath, "utf8"), /synthetic_link_sent/g);
+  const before = sent();
+  r = await post({ step: "signin", email: EMAIL, password: "", "cf-turnstile-response": HUMAN });
+  assert.equal(r.status, 302); assert.equal(r.headers.get("location"), `${MCP}/auth/check-email`);
+  for (let i = 0; i < 50 && sent() === before; i++) await new Promise((res) => setTimeout(res, 50));
+  assert.equal(sent(), before + 1);
+  // Password mode on a fresh consent: signed in, on to choosing projects.
+  const c2 = await consentPage();
+  r = await c2.b.go(`${MCP}/authorize`, form({ handle: c2.handle, decision: "approve", choice: "email", step: "password", email: EMAIL, password: PASSWORD, "cf-turnstile-response": HUMAN }));
+  const page = await r.text();
+  assert.equal(r.status, 200, page.slice(0, 300)); assert.match(page, /Choose what Synthetic Agent can use/); assert.match(page, /Signed in as ada@example\.test/);
+});
+
+/** A page with Cloudflare's widget script answered by the stand-in (and, optionally, /auth/methods rewritten). */
+async function chromePage(view, { methods } = {}) {
+  const ctx = await chrome.createBrowserContext();
+  const page = await ctx.newPage();
+  await page.setViewport(VIEW[view]);
+  await page.setBypassServiceWorker(true);
+  await page.setRequestInterception(true);
+  page.on("request", (req) => {
+    const u = new URL(req.url());
+    if (u.origin === "https://challenges.cloudflare.com") return req.respond({ status: 200, contentType: "application/javascript", body: TURNSTILE_STUB });
+    if (methods && u.pathname === "/auth/methods") return req.respond({ status: 200, contentType: "application/json", headers: { "cache-control": "no-store" }, body: JSON.stringify(methods) });
+    return req.continue();
+  });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => { if (/Content Security Policy/i.test(m.text())) errors.push(m.text()); });
+  return { page, errors, close: () => ctx.close() };
+}
+const visible = (page, sel) => page.$$eval(sel, (els) => els.filter((e) => e.offsetParent !== null || getComputedStyle(e).position === "fixed").length);
+const shot = (page, name) => page.screenshot({ path: join(EV, `signin-toggle-${name}.png`), fullPage: true });
+
+test("Chrome, consent page: one widget, the switch shows each mode's fields, and each mode submits to its step", { skip: !haveChrome && "Chrome/puppeteer not installed", timeout: 90000 }, async () => {
+  for (const view of ["desktop", "mobile"]) {
+    const { page, errors, close } = await chromePage(view);
+    await page.goto(await authorizeUrl());
+    await page.waitForSelector(".cf-turnstile input[name=cf-turnstile-response]");
+    assert.equal(await page.$$eval(".cf-turnstile", (els) => els.map((e) => e.dataset.stubRenders).join()), "1", "one widget, rendered once");
+    assert.equal(await page.$$eval("input[name=email]", (els) => els.length), 1);
+    // Password mode (default): password, Sign in, account links.
+    assert.equal(await visible(page, "#cx-pw"), 1);
+    assert.equal(await page.$eval("form.email-signin button.primary", (b) => b.innerText.trim()), "Sign in");
+    assert.equal(await visible(page, "form.email-signin a[href$='#/signup']"), 1);
+    await page.type("#cx-email", EMAIL);
+    await shot(page, `consent-password-${view}`);
+    // Link mode: no password, "Email me a sign-in link"; the typed email stays.
+    await page.click("form.email-signin .modes label:nth-child(2)");
+    assert.equal(await visible(page, "#cx-pw"), 0);
+    assert.equal(await visible(page, "form.email-signin a[href$='#/signup']"), 0);
+    assert.equal(await page.$eval("form.email-signin button.primary", (b) => b.innerText.trim()), "Email me a sign-in link");
+    assert.equal(await page.$eval("#cx-email", (e) => e.value), EMAIL);
+    await shot(page, `consent-link-${view}`);
+    if (view === "desktop") {
+      // Enter in the email field submits link mode: a link is sent.
+      await page.focus("#cx-email");
+      await Promise.all([page.waitForNavigation(), page.keyboard.press("Enter")]);
+      assert.equal(new URL(page.url()).pathname, "/auth/check-email");
+      // Back to password mode on a fresh consent page, then sign in.
+      await page.goto(await authorizeUrl());
+      await page.waitForSelector(".cf-turnstile input[name=cf-turnstile-response]");
+      await page.click("form.email-signin .modes label:nth-child(2)");
+      await page.click("form.email-signin .modes label:nth-child(1)");
+      assert.equal(await visible(page, "#cx-pw"), 1);
+      await page.type("#cx-email", EMAIL); await page.type("#cx-pw", PASSWORD);
+      await Promise.all([page.waitForNavigation(), page.click("form.email-signin button.primary")]);
+      assert.match(await page.content(), /Choose what Synthetic Agent can use/);
+    }
+    assert.deepEqual(errors, []);
+    await close();
+  }
+});
+
+test("Chrome, app sign-in card: one form with a Password / Email me a link switch; each mode posts to its endpoint", { skip: !haveChrome && "Chrome/puppeteer not installed", timeout: 90000 }, async () => {
+  for (const view of ["desktop", "mobile"]) {
+    const { page, errors, close } = await chromePage(view);
+    await page.goto(APP + "/");
+    await page.waitForSelector(".signin-human input[name=cf-turnstile-response]");
+    assert.equal(await page.$$eval(".signin-human", (els) => els.map((e) => e.dataset.stubRenders).join()), "1", "one widget, rendered once");
+    assert.equal(await page.$$eval("input[type=email]", (els) => els.length), 1);
+    assert.equal(await page.$$eval("form", (els) => els.length), 1);
+    const pressed = () => page.$$eval(".signin-modes button", (bs) => bs.map((b) => b.textContent + "=" + b.getAttribute("aria-pressed")));
+    assert.deepEqual(await pressed(), ["Password=true", "Email me a link=false"]);
+    assert.equal(await page.$eval("form.signin-email", (f) => f.getAttribute("action")), "/auth/password");
+    assert.equal(await visible(page, "#signin-pw"), 1);
+    assert.equal(await visible(page, ".signin-pw-links a"), 2, "Forgot password? and Create an account");
+    assert.equal(await page.$eval("form.signin-email button[type=submit]", (b) => b.textContent), "Sign in");
+    await page.type("#signin-email", EMAIL);
+    await shot(page, `app-password-${view}`);
+    await page.click(".signin-modes button:nth-child(2)");
+    assert.deepEqual(await pressed(), ["Password=false", "Email me a link=true"]);
+    assert.equal(await page.$eval("form.signin-email", (f) => f.getAttribute("action")), "/auth/signin");
+    assert.equal(await visible(page, "#signin-pw"), 0);
+    assert.equal(await visible(page, ".signin-pw-links a"), 0);
+    assert.equal(await page.$eval("form.signin-email button[type=submit]", (b) => b.textContent), "Email me a sign-in link");
+    assert.equal(await page.$eval("#signin-email", (e) => e.value), EMAIL, "the email typed stays");
+    // What link mode submits: the email choice, never the password or the password form's mode.
+    assert.deepEqual(await page.$eval("form.signin-email", (f) => [...new FormData(f).keys()].sort()), ["cf-turnstile-response", "choice", "email", "next"]);
+    await shot(page, `app-link-${view}`);
+    if (view === "desktop") {
+      await Promise.all([page.waitForNavigation(), page.click("form.signin-email button[type=submit]")]);
+      assert.equal(new URL(page.url()).pathname, "/auth/check-email");
+      await page.goto(APP + "/");
+      await page.waitForSelector(".signin-human input[name=cf-turnstile-response]");
+      await page.click(".signin-modes button:nth-child(2)");
+      await page.click(".signin-modes button:nth-child(1)");
+      assert.deepEqual(await page.$eval("form.signin-email", (f) => [...new FormData(f).keys()].sort()), ["cf-turnstile-response", "email", "mode", "next", "password"]);
+      await page.type("#signin-email", EMAIL); await page.type("#signin-pw", PASSWORD);
+      await Promise.all([page.waitForNavigation(), page.click("form.signin-email button[type=submit]")]);
+      await page.waitForFunction(() => !document.body.classList.contains("signed-out"), { timeout: 10000 });
+      assert.equal(await page.evaluate(async () => (await (await fetch("/api/me")).json()).principal.kind), "human", "signed in with the password");
+    }
+    assert.deepEqual(errors, []);
+    await close();
+  }
+});
+
+test("Chrome, app sign-in card: with one email method there is no switch", { skip: !haveChrome && "Chrome/puppeteer not installed", timeout: 60000 }, async () => {
+  const real = await (await fetch(`${APP}/auth/methods`)).json();
+  for (const keep of ["password", "email"]) {
+    const { page, errors, close } = await chromePage("desktop", { methods: { ...real, choices: real.choices.filter((c) => c.id === keep) } });
+    await page.goto(APP + "/");
+    await page.waitForSelector(".signin-human input[name=cf-turnstile-response]");
+    assert.equal(await page.$$eval(".signin-modes", (els) => els.length), 0, `no switch with only ${keep}`);
+    assert.equal(await page.$$eval("input[type=email]", (els) => els.length), 1);
+    assert.equal(await page.$$eval(".signin-human", (els) => els.length), 1);
+    assert.equal(await page.$eval("form.signin-email", (f) => f.getAttribute("action")), keep === "password" ? "/auth/password" : "/auth/signin");
+    assert.equal(await page.$$eval("input[type=password]", (els) => els.length), keep === "password" ? 1 : 0);
+    assert.deepEqual(errors, []);
+    await close();
+  }
+});

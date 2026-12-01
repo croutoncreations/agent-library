@@ -78,6 +78,7 @@
   "self-host.test.mjs": 1,
   "served-content-type.test.mjs": 1,
   "service-read-records.test.mjs": 1,
+  "signin-toggle.test.mjs": 12,
   "single-pass-uploads.test.mjs": 11,
   "smoke-setup.test.mjs": 10,
   "templates.test.mjs": 36,

@@ -30,6 +30,7 @@ export const SERVER_PORTS = range({
   "review-gating": 21083, "review-gating-restore": 21084, "review-ui": 21085,
   "app-files-binary": 21095, "nested-folders": 21096, "nested-folders-restore": 21097, "app-files-meta": 21098, "app-files-history": 21099,
   "artifact-cap": 21090, "artifact-cap-guards": 21091, "upgrade-v010": 21092, "upgrade-main": 21093, "agent-access": 21094,
+  "signin-toggle": 21075,
 });
 
 /** Plain node:http listeners that tests start next to a server. */
@@ -38,6 +39,7 @@ export const AUX_PORTS = range({
   chatgptOidc: 23104, chatgptCallback: 23105, hostedSessionJwks: 23106, hostedSessionAccess: 23107,
   hostedTurnstile: 23108, hostedStripe: 23109, hostedSendgrid: 23110,
   offlineShellProxy: 23111, offlineNetworkJwks: 23112, offlineNetworkAccess: 23113, offlineHostedProxy: 23114,
+  signinToggleVerify: 23115,
 });
 
 /** Every port bound during a run, for the uniqueness check. */

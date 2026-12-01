@@ -595,6 +595,43 @@ function passwordForm(c, mode, nextHash) {
     pw ? h("label", { for: "signin-pw", class: "small muted", text: mode === "signup" ? "Password (at least " + (AUTH.password_min || 12) + " characters)" : "Password" }) : null, pw,
     human, send);
 }
+function passwordLinks(c) {
+  var links = [];
+  if (c.reset) links.push(h("a", { href: "#/reset-password", text: "Forgot password?" }));
+  if (c.signup) { if (links.length) links.push(" \u00b7 "); links.push(h("a", { href: "#/signup", text: "Create an account" })); }
+  return links.length ? h("p", { class: "small signin-pw-links" }, links) : null;
+}
+// Password and email link both offered: one form with one email field and one human check, and a Password / Email me a
+// link switch. Password mode posts to /auth/password (mode=signin); link mode posts to /auth/signin with the email
+// choice and leaves the password field out of the submission (disabled). The email typed stays across switches.
+function emailSignInForm(pwc, emc, nextHash) {
+  var human = AUTH && AUTH.turnstile_site_key ? h("div", { class: "signin-human" }) : null;
+  var send = h("button", { type: "submit" });
+  if (human) renderTurnstile(human, AUTH.turnstile_site_key, send);
+  var em = h("input", { type: "email", id: "signin-email", name: "email", required: true, autocomplete: "username", placeholder: "you@example.com",
+    pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" });
+  var pw = h("input", { type: "password", id: "signin-pw", name: "password", required: true, maxlength: "128", autocomplete: "current-password" });
+  var pwLabel = h("label", { for: "signin-pw", class: "small muted", text: "Password" });
+  var modeIn = h("input", { type: "hidden", name: "mode", value: "signin" }), choiceIn = h("input", { type: "hidden", name: "choice", value: emc.id });
+  var links = passwordLinks(pwc), pwMode = true;
+  var usePw = h("button", { type: "button", onclick: function () { set(true); } }, "Password");
+  var useLink = h("button", { type: "button", onclick: function () { set(false); } }, "Email me a link");
+  var form = h("form", { method: "post", class: "row signin-email signin-password", onsubmit: function () { send.disabled = true; if (!pwMode) send.replaceChildren(icon("mail"), "Sending\u2026"); } },
+    h("div", { class: "tabs signin-modes", role: "group", "aria-label": "How to sign in with email" }, usePw, useLink),
+    modeIn, choiceIn, h("input", { type: "hidden", name: "next", value: nextHash }),
+    h("label", { for: "signin-email", class: "small muted", text: "Email" }), em, pwLabel, pw, human, send);
+  function set(password) {
+    pwMode = password;
+    usePw.setAttribute("aria-pressed", String(password)); useLink.setAttribute("aria-pressed", String(!password));
+    form.setAttribute("action", password ? "/auth/password" : "/auth/signin");
+    // Disabled fields are neither required nor submitted.
+    pw.disabled = !password; pw.hidden = !password; pwLabel.hidden = !password; modeIn.disabled = !password; choiceIn.disabled = password;
+    if (links) links.hidden = !password;
+    send.replaceChildren.apply(send, password ? [pwc.label] : [icon("mail"), emc.label]);
+  }
+  set(true);
+  return [form, links];
+}
 function viewLogin(note) {
   if (redirectSignIn()) {
     var choices = (AUTH && AUTH.choices) || [];
@@ -617,14 +654,16 @@ function viewLogin(note) {
     }
     var first = null, parts = [];
     if (!choices.length) { first = h("a", { class: "btn", href: signInHref() }, "Continue to sign in"); parts.push(first); }
+    var emc = choices.filter(function (c) { return c.email; })[0] || null, combined = false;
     choices.forEach(function (c) {
-      if (c.password) {
+      if (pwc && emc && (c === pwc || c === emc)) {
+        if (combined) return;
+        combined = true;
         if (parts.length) parts.push(h("div", { class: "signin-or", "aria-hidden": "true" }, "or"));
-        parts.push(passwordForm(c, "signin", nextHash));
-        var links = [];
-        if (c.reset) links.push(h("a", { href: "#/reset-password", text: "Forgot password?" }));
-        if (c.signup) { if (links.length) links.push(" \u00b7 "); links.push(h("a", { href: "#/signup", text: "Create an account" })); }
-        if (links.length) parts.push(h("p", { class: "small signin-pw-links" }, links));
+        parts.push(emailSignInForm(pwc, emc, nextHash));
+      } else if (c.password) {
+        if (parts.length) parts.push(h("div", { class: "signin-or", "aria-hidden": "true" }, "or"));
+        parts.push(passwordForm(c, "signin", nextHash), passwordLinks(c));
       } else if (c.email) {
         var em = h("input", { type: "email", id: "signin-email", name: "email", required: true, autocomplete: "email", placeholder: "you@example.com",
           pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" });
