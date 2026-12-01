@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Email sign-in is one form when an installation offers both a password and an email link: one email field, one human check and a **Password / Email me a link** switch (Password by default), on the app's sign-in card and on the connect page (which still runs no script). Each mode posts where it did before, and the server checks (human check, rate limits, same-origin, messages that don't reveal accounts) are unchanged. With only one email method there is no switch.
+
 - **App Files: history, versions, diff, restore and strict preconditions** ([docs/app-connect.md](docs/app-connect.md#history-versions-diff-and-restore)). An app can read the history of its own live files and bring back earlier versions, under the consent it already has (no new scope or grant):
   - `GET /v1/app/files/{path}/history` lists versions, newest first, 50 a page, with who, via, change note, author label and `restored_from`. The first page also has the details versions (title and trash; never the owner's folder names or tags). `GET {path}/meta-versions` pages through details versions on their own.
   - `GET`/`HEAD {path}?revision=N` returns that version's exact bytes with its own ETag. `If-None-Match`, `Range` and the safe-serving headers work as on a current read.
