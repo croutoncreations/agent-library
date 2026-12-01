@@ -94,7 +94,7 @@ async function handleOAuthMcp(req, env, ctx) {
         protocolVersion: SUPPORTED.includes(want) ? want : SUPPORTED[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "agent-library", title: "Agent Library", version: "0.3.0", icons: mcpIcons(new URL(req.url).origin) },
-        instructions: conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. list_projects shows the connected projects; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made."
+        instructions: conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. list_projects shows the connected projects, all in one workspace; this connection cannot reach other workspaces, so never claim to; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made."
       }));
     }
     case "ping":
@@ -195,7 +195,7 @@ RT_MAXB = { type: "integer", minimum: 4096, maximum: 524288, description: "Upper
 RW = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 RWD = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 TOOLS = [
-  { name: "connection_info", title: "Check connection access", description: "Show which connection this is and which projects it can currently read or edit. Reads no documents and changes nothing. The connection ID matches the one listed under Connections in Agent Library.", inputSchema: S({}, []), annotations: RO, write: false },
+  { name: "connection_info", title: "Check connection access", description: "Show which connection this is and which projects it can currently read or edit. Reads no documents and changes nothing. A connection covers one workspace only. The connection ID matches the one listed under Connections in Agent Library.", inputSchema: S({}, []), annotations: RO, write: false },
   ...tplTools(true),
   ...fdTools(true),
   ...rvTools(true, () => ({ ttlMs: FT_DOWNLOAD_TTL_MS, inlineBytes: FT_INLINE_IMAGE_BYTES, base64: ftBase64, blocksKey: FT_BLOCKS })),
@@ -204,7 +204,7 @@ TOOLS = [
   {
     name: "list_projects",
     title: "List projects",
-    description: "List the projects this connection can access, with whether each allows editing.",
+    description: "List the projects this connection can access, with whether each allows editing. A connection covers exactly one workspace and only the projects its owner shared; it cannot see or switch to any other workspace, project or account.",
     inputSchema: S({}, []),
     annotations: RO,
     write: false,
@@ -670,7 +670,7 @@ function ftToolsFor(env, conn) {
   }
   return out2;
 }
-var FT_INSTRUCTIONS = "Agent Library: documents (Markdown, HTML, JSON, CSV) and files (images, PDFs, video) in owner-approved projects. list_projects shows the connected projects; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. read_file returns images inline and a short-lived download_url for any file. Large text (up to 10 MiB) goes through upload_begin, an HTTP PUT of the raw UTF-8 bytes to put_url, then upload_finish. Binary files use the same flow, or binary-only upload_file for up to 2 MiB inline. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made.";
+var FT_INSTRUCTIONS = "Agent Library: documents (Markdown, HTML, JSON, CSV) and files (images, PDFs, video) in owner-approved projects. list_projects shows the connected projects, all in one workspace; this connection cannot reach other workspaces, so never claim to; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. read_file returns images inline and a short-lived download_url for any file. Large text (up to 10 MiB) goes through upload_begin, an HTTP PUT of the raw UTF-8 bytes to put_url, then upload_finish. Binary files use the same flow, or binary-only upload_file for up to 2 MiB inline. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made.";
 // GET/HEAD /files/d/<token> (download one revision) and PUT /files/u/<token> (bytes of one upload), on the MCP host.
 async function handleFileTransfer(req, env, url) {
   const requestId = randomId("req", 9);
