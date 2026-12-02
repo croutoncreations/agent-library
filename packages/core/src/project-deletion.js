@@ -159,6 +159,7 @@ const STEPS = [
   ["artifacts", "project_id = ?1"],
   ["folders", "project_id = ?1"],
   ["project_members", "project_id = ?1"],
+  ["favorites", "project_id = ?1"],
   ["project_change_state", "project_id = ?1"],
   ["change_scope_epochs", "project_id = ?1"]
 ];

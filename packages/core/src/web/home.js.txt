@@ -30,6 +30,75 @@ var HOME = (function () {
     write(uid, v); return has(v, pid, aid);
   }
   function prefs(uid, tab, sort, type) { var v = read(uid); v.tab = tab; v.sort = sort; if (type !== undefined) v.type = type; write(uid, v); }
+  // Favorites live on the server (/api/favorites), shared by every device and client of the person. This browser
+  // keeps the last list it saw (FAV.items) so stars draw at once; the server answer replaces it. Favorites saved only in
+  // this browser before the server kept them (the localStorage list above) move there once, then leave localStorage.
+  // gen counts toggles; inflight holds toggles not yet answered. A load waits for them and refetches when a toggle
+  // started during its GET, so an older snapshot never replaces a newer star.
+  var FAV = { uid: null, items: new Map(), loaded: false, pending: null, listeners: new Set(), gen: 0, inflight: new Set() };
+  function favKey(pid, aid) { return JSON.stringify([pid, aid]); }
+  function favNotify() { Array.from(FAV.listeners).forEach(function (f) { try { f(); } catch (e) {} }); }
+  function favReset(uid) { if (FAV.uid !== uid) { FAV.uid = uid; FAV.items = new Map(); FAV.loaded = false; FAV.pending = null; FAV.inflight = new Set(); } }
+  function favSettled() { return Promise.all(Array.from(FAV.inflight).map(function (t) { return t.catch(function () {}); })); }
+  function favLoad(call, uid, force) {
+    favReset(uid);
+    if (FAV.pending && !force) return FAV.pending;
+    var p = FAV.pending = (async function () {
+      var legacy = read(uid).favorites;
+      if (legacy.length) {
+        // Oldest first, so the server keeps their order. Final answers drop the entry: 404 (unreadable), 400 (a
+        // malformed stored id); 409 favorites_limit drops the rest. Network, 429 and 5xx keep the list for next time.
+        var moved = true;
+        for (var i = 0; i < legacy.length; i++) {
+          try { await call("PUT", "/api/favorites/" + encodeURIComponent(legacy[i].pid) + "/" + encodeURIComponent(legacy[i].aid)); }
+          catch (e) {
+            if (e.status === 409) break;
+            if (e.status !== 404 && e.status !== 400) { moved = false; break; }
+          }
+        }
+        if (moved) { try { var v = read(uid); v.favorites = []; write(uid, v); } catch (e) {} }
+      }
+      for (var tries = 0; ; tries++) {
+        await favSettled();
+        var gen = FAV.gen, r = await call("GET", "/api/favorites");
+        if (FAV.uid !== uid || FAV.pending !== p) return FAV.items;
+        if (FAV.gen !== gen && tries < 3) continue; // a star changed during the GET: read again once it is answered
+        FAV.items = new Map(r.favorites.map(function (f) { return [favKey(f.project_id, f.artifact_id), f]; }));
+        FAV.loaded = true; favNotify();
+        return FAV.items;
+      }
+    })();
+    // Done (either way): the next load asks the server again; only a load still running is shared.
+    p.then(function () { if (FAV.pending === p) FAV.pending = null; }, function () { if (FAV.pending === p) FAV.pending = null; });
+    return p;
+  }
+  function isFav(uid, pid, aid) { return FAV.uid === uid && FAV.items.has(favKey(pid, aid)); }
+  // Optimistic: the star changes at once and changes back if the server refuses. row: what Home needs to list it.
+  async function favToggle(call, uid, pid, aid, row) {
+    favReset(uid);
+    var k = favKey(pid, aid), was = FAV.items.get(k);
+    if (was) FAV.items.delete(k); else FAV.items.set(k, Object.assign({ project_id: pid, artifact_id: aid, favorited_at: new Date().toISOString() }, row || {}));
+    FAV.gen++; favNotify();
+    var path = "/api/favorites/" + encodeURIComponent(pid) + "/" + encodeURIComponent(aid);
+    var t = was ? call("DELETE", path) : call("PUT", path), set = FAV.inflight;
+    set.add(t);
+    try {
+      var item = await t;
+      if (!was && FAV.uid === uid && FAV.items.has(k)) FAV.items.set(k, item);
+      return !was;
+    } catch (e) {
+      if (FAV.uid === uid) { if (was) FAV.items.set(k, was); else FAV.items.delete(k); FAV.gen++; favNotify(); }
+      throw e;
+    } finally { set.delete(t); }
+  }
+  function favRows(uid) {
+    if (FAV.uid !== uid) return [];
+    return Array.from(FAV.items.values()).map(function (f) {
+      return { pid: f.project_id, id: f.artifact_id, title: f.title || "", kind: f.kind, mime: typeof f.mime === "string" ? f.mime : null, updated_at: f.updated_at, revision: f.revision, project_title: f.project_title };
+    }).filter(function (a) { return a.title; });
+  }
+  function favListen(f) { FAV.listeners.add(f); return function () { FAV.listeners.delete(f); }; }
+  function favClear() { FAV.uid = null; FAV.items = new Map(); FAV.loaded = false; FAV.pending = null; FAV.inflight = new Set(); }
   // File types (file types). One group per list item, in the order the Type sort uses.
   var TYPES = ["doc", "page", "image", "video", "pdf", "csv", "json", "file"];
   function typeOf(a) {
@@ -139,5 +208,6 @@ var HOME = (function () {
     var final = await call("GET", "/api/projects"); check();
     return collect(final.projects);
   }
-  return { typeOf: typeOf, TYPES: TYPES, read: read, has: has, toggle: toggle, prefs: prefs, order: order, load: load, EARLY: EARLY, cacheRead: cacheRead, cacheWrite: cacheWrite, cacheClear: cacheClear };
+  return { typeOf: typeOf, TYPES: TYPES, read: read, has: has, toggle: toggle, prefs: prefs, order: order, load: load, EARLY: EARLY, cacheRead: cacheRead, cacheWrite: cacheWrite, cacheClear: cacheClear,
+    favLoad: favLoad, isFav: isFav, favToggle: favToggle, favRows: favRows, favListen: favListen, favClear: favClear, favLoaded: function (uid) { return FAV.uid === uid && FAV.loaded; } };
 })();

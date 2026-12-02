@@ -206,6 +206,8 @@ async function verifyApiKey(env, authz) {
     lastActivityAt: row.last_used_at,
     credentialId: row.id,
     ownerId: row.owner_principal_id,
+    // The person the key acts for (its creator; keys from before created_by existed: the owner). Favorites are theirs.
+    creatorId: row.created_by ?? row.owner_principal_id,
     workspaceId: row.workspace_id ?? `wsp_${row.owner_principal_id}`,
     principalId: row.principal_id,
     label: row.label,

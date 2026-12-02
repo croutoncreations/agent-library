@@ -32,6 +32,7 @@
   "design-reader-connections.test.mjs": 13,
   "design-shell.test.mjs": 19,
   "diagnostic-smoke.test.mjs": 1,
+  "favorites.test.mjs": 12,
   "file-types.test.mjs": 12,
   "formats-csv-bounds.test.mjs": 1,
   "formats-csv-review.test.mjs": 1,

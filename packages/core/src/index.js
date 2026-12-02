@@ -32,6 +32,7 @@ import { IMAGE_TYPES, VIDEO_TYPES, addComment, appConnectEnabled, chQuery, clean
 import { APP_CSS, APP_HTML, APP_JS } from "./ui.js";
 import { applyReviewSettings, getReviewSettings, listProposals, listReviewGrants, readProposal, reviewProposal, reviewQueue, reviewRevision, serveProposalContent, setReviewGrant, setReviewMode, setReviewSettings, withdrawProposal } from "./review/service.js";
 import { serveContent, uploadBegin, uploadFinish, uploadPut } from "./uploads.js";
+import { addFavorite, listFavorites, removeFavorite } from "./favorites/service.js";
 import { HttpError, errorBody, errorLogFields, idemKey, json, nowIso, nowMs, randomId, readTextCapped, sha256Hex, str } from "./util.js";
 import { fdDelete, fdUpdate } from "./folders.js";
 
@@ -265,6 +266,14 @@ function legalLinks(env) {
     if (seg.length === 3 && seg[2] === "disable" && m === "POST") return json(await disableAppClient(ctx, str(seg[1], "app", 64)));
     if (seg.length === 2 && m === "PUT") return json(await updateAppClient(ctx, str(seg[1], "app", 64), await body(req)));
     throw new HttpError(404, "not_found", "Not found");
+  }
+  if (seg[0] === "favorites") {
+    // A person's favorites, shared by every client they use (favorites/service.js).
+    requireHuman(ctx);
+    if (seg.length === 1 && m === "GET") return json(await listFavorites(ctx), 200, { "cache-control": "no-store" });
+    if (seg.length === 3 && m === "PUT") return json(await addFavorite(ctx, seg[1], seg[2]));
+    if (seg.length === 3 && m === "DELETE") { await removeFavorite(ctx, seg[1], seg[2]); return new Response(null, { status: 204 }); }
+    throw new HttpError(seg.length === 1 || seg.length === 3 ? 405 : 404, seg.length === 1 || seg.length === 3 ? "method_not_allowed" : "not_found", seg.length === 1 || seg.length === 3 ? "Method not allowed" : "Not found");
   }
   if (seg[0] === "review-queue" && seg.length === 1 && m === "GET") return json(await reviewQueue(ctx));
   if (seg[0] === "review-grants" && seg.length === 1 && m === "GET") return json(await listReviewGrants(ctx));

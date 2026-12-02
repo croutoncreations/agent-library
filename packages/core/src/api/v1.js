@@ -7,6 +7,7 @@ import { addressLinksResponse, projectPaths, resolveProjectRef } from "../paths.
 import { __name } from "../runtime.js";
 import { RT_KINDS_ALL, RT_KINDS_DOCS, appConnectEnabled, chQuery, connectionInfo, createFile, createFolder, createFromTemplate, createMarkdown, diffRevisions, getArtifact, history, listArtifacts, listChanges, listFolders, listTemplates, metaHistory, readRecords, readTextChunk, requireAppConnect, restoreMetadata, restoreRevision, rsQuery, rtQuery, saveFile, saveMarkdown, searchArtifacts } from "../service.js";
 import { listProposals, readProposal, reviewProposal, reviewRevision, serveProposalContent, withdrawProposal } from "../review/service.js";
+import { addFavorite, listFavorites, removeFavorite } from "../favorites/service.js";
 import { serveContent, uploadBegin, uploadFinish, uploadPut } from "../uploads.js";
 import { HttpError, errorBody, idemKey, int, json, randomId } from "../util.js";
 
@@ -15,6 +16,8 @@ var SEG = "([A-Za-z0-9_-]{1,64})";
 var R2 = {
   connectionInfo: /^\/v1\/connection-info$/,
   search: /^\/v1\/search$/,
+  favorites: /^\/v1\/favorites$/,
+  favorite: new RegExp(`^/v1/favorites/${SEG}/${SEG}$`),
   projects: /^\/v1\/projects$/,
   changes: new RegExp(`^/v1/projects/${SEG}/changes$`),
   proposals: new RegExp(`^/v1/projects/${SEG}/proposals$`),
@@ -130,6 +133,17 @@ async function route2(req, env, url, requestId, seen = {}) {
   await rateLimit(env, `${write ? "w" : "r"}:${k.principalId}`, await agentRate(env, k.workspaceId, write));
   const origin = appOrigin(env.APP_HOST);
   let g;
+  // Favorites of the key's creator, limited to the key's projects (docs/agent-setup.md#favorites). Read access suffices.
+  if (R2.favorites.test(path)) {
+    if (m !== "GET") throw new HttpError(405, "method_not_allowed", "Method not allowed");
+    return json(await listFavorites({ env, requestId, apiKey: k, principal: { id: k.principalId, kind: "agent" } }), 200, { "cache-control": "no-store" });
+  }
+  if (g = R2.favorite.exec(path)) {
+    const fctx = { env, requestId, apiKey: k, principal: { id: k.principalId, kind: "agent" } };
+    if (m === "PUT") return json(await addFavorite(fctx, g[1], g[2]));
+    if (m === "DELETE") { await removeFavorite(fctx, g[1], g[2]); return new Response(null, { status: 204 }); }
+    throw new HttpError(405, "method_not_allowed", "Method not allowed");
+  }
   if (R2.search.test(path)) {
     if (m !== "GET") throw new HttpError(405,"method_not_allowed","Method not allowed");
     return json(await searchArtifacts({ env, requestId, apiCredential: true, principal: { id: k.principalId, kind: "agent" }, grant: { id: k.credentialId } }, rsQuery(url.searchParams)));
