@@ -541,7 +541,8 @@ test("legacy grants, owner cookies and spoofed Access headers do not authorize t
 });
 
 test("OAuth host exposes no owner/admin/REST routes; owner host rejects OAuth tokens; unknown hosts 404", async () => {
-  for (const p of ["/", "/app.js", "/api/projects", `/api/projects/${PA}/grants`, "/api/me", "/auth/dev-login", "/api/transfers/upl_x", "/api/restore", `/api/projects/${PA}/backup`]) {
+  // "/" is the MCP host's own static page (route allow-list test below), never the owner app.
+  for (const p of ["/app.js", "/api/projects", `/api/projects/${PA}/grants`, "/api/me", "/auth/dev-login", "/api/transfers/upl_x", "/api/restore", `/api/projects/${PA}/backup`]) {
     const r = await fetch(MCP + p, { headers: { authorization: `Bearer ${rwToken}`, cookie: owner.cookie } });
     assert.equal(r.status, 404, p);
   }
@@ -634,7 +635,7 @@ test("revocation is decided by D1 even while the KV grant still exists", async (
 });
 
 test("OAuth host route allow-list: every non-OAuth path and method is 404/405, never the owner app", async () => {
-  const paths = ["/", "/index.html", "/app.js", "/app.css", "/api", "/api/me", "/api/logout", "/api/projects", `/api/projects/${PA}/artifacts`,
+  const paths = ["/index.html", "/app.js", "/app.css", "/api", "/api/me", "/api/logout", "/api/projects", `/api/projects/${PA}/artifacts`,
     `/api/projects/${PA}/grants`, `/api/projects/${PA}/connections`, `/api/projects/${PA}/audit`, `/api/projects/${PA}/backup`,
     `/api/projects/${PA}/maintenance/reconcile-uploads`, "/api/restore", "/api/transfers/upl_x", "/auth/dev-login", "/auth/access-login",
     "/.well-known/oauth-protected-resource", "/mcp/../api/projects", "/MCP", "/oauth", "/oauth/other", "/callback/x", "/authorize/x",
@@ -644,7 +645,19 @@ test("OAuth host route allow-list: every non-OAuth path and method is 404/405, n
     const g = await fetch(MCP + p, { headers: { cookie: owner.cookie } });
     assert.deepEqual([g.status, g.headers.get("content-type"), g.headers.get("set-cookie")], [200, "image/png", null], p);
     assert.equal((await fetch(MCP + p, { method: "POST", body: "{}" })).status === 200, false, `POST ${p}`);
+    // Readable cross-origin (connector lists render it from their own origin), and HEAD answers like GET without a body.
+    assert.equal(g.headers.get("access-control-allow-origin"), "*", p);
+    const h = await fetch(MCP + p, { method: "HEAD" });
+    assert.deepEqual([h.status, h.headers.get("content-type"), (await h.arrayBuffer()).byteLength], [200, "image/png", 0], `HEAD ${p}`);
   }
+  // The root is a static page that links the icon (favicon crawlers read <link rel="icon">), with no owner content or cookie.
+  const root = await fetch(MCP + "/", { headers: { cookie: owner.cookie } });
+  const rootHtml = await root.text();
+  assert.deepEqual([root.status, root.headers.get("content-type"), root.headers.get("set-cookie")], [200, "text/html; charset=utf-8", null]);
+  assert.match(rootHtml, /<link rel="icon" type="image\/png" sizes="192x192" href="\/icons\/app-icon-192.png">/);
+  assert.match(root.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+  assert.doesNotMatch(rootHtml, /<script|projects":\[|"grants"|"token":"alt_|csrf/i);
+  assert.equal((await fetch(MCP + "/", { method: "POST", body: "{}" })).status === 200, false, "POST /");
   for (const p of paths) for (const m of ["GET", "POST"]) {
     const r = await fetch(MCP + p, { method: m, headers: { cookie: owner.cookie, "x-csrf-token": owner.csrf, "content-type": "application/json" }, body: m === "POST" ? "{}" : undefined });
     const body = await r.text();
