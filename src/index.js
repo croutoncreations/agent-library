@@ -7293,6 +7293,66 @@ function fdRestoreStatements(DB, backup, pid, ownerId) {
   return out2;
 }
 __name(fdRestoreStatements, "fdRestoreStatements");
+// ---------- Markdown flavor per project (docs/obsidian-markup.md) ----------
+// Owner-only setting: "standard" (default) or "obsidian". It changes only how Markdown is shown in the browser
+// preview (and offline copies made from it); stored text, the API, MCP and search are unchanged.
+var MF_FLAVORS = ["standard", "obsidian"];
+async function mfFlavor(ctx, projectId) {
+  try {
+    const r = await db(ctx).prepare("SELECT flavor FROM project_markdown_settings WHERE project_id = ?").bind(projectId).first();
+    return r && r.flavor === "obsidian" ? "obsidian" : "standard";
+  } catch (e) {
+    // Before migration 0019 is applied the table is missing: render as standard Markdown rather than fail.
+    if (/no such table/i.test(String(e && e.message))) return "standard";
+    throw e;
+  }
+}
+async function getMarkdownSettings(ctx, projectId) {
+  requireHuman(ctx);
+  await authorizeProject(ctx, projectId, false);
+  return { flavor: await mfFlavor(ctx, projectId) };
+}
+async function setMarkdownSettings(ctx, projectId, input) {
+  requireHuman(ctx);
+  await authorizeProject(ctx, projectId, true);
+  const flavor = input && input.flavor;
+  if (!MF_FLAVORS.includes(flavor)) throw new HttpError(400, "invalid_input", "flavor must be standard or obsidian");
+  await db(ctx).batch([
+    db(ctx).prepare(`INSERT INTO project_markdown_settings (project_id, flavor, updated_at) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM projects WHERE id = ? AND owner_id = ?)
+      ON CONFLICT (project_id) DO UPDATE SET flavor = excluded.flavor, updated_at = excluded.updated_at`).bind(projectId, flavor, nowIso(), projectId, ctx.principal.id),
+    audit(ctx, projectId, "project.markdown_flavor", projectId, null, flavor, "EXISTS (SELECT 1 FROM projects WHERE id = ? AND owner_id = ?)", [projectId, ctx.principal.id]),
+  ]);
+  return getMarkdownSettings(ctx, projectId);
+}
+// Resolve wikilink/embed targets of one document with two bounded queries: documents by title (case-insensitive,
+// with or without ".md"), media by title. Same project, live (not trashed, published) items only. D1 allows 100 bound
+// parameters per statement, so at most MF_MAX_KEYS titles are looked up; later targets show as unresolved.
+var MF_MAX_KEYS = 80;
+async function mfObsidianResolver(env, projectId, src) {
+  const refs = obsidianRefs(src);
+  const docs = new Map(), media = new Map();
+  if (refs.length) {
+    const keys = [...new Set(refs.flatMap((t) => { const k = t.toLowerCase(); return k.endsWith(".md") ? [k, k.slice(0, -3)] : [k]; }))].slice(0, MF_MAX_KEYS);
+    const marks = keys.map(() => "?").join(",");
+    const d = await env.DB.prepare(
+      `SELECT id, lower(title) AS k FROM artifacts WHERE project_id = ? AND kind = 'markdown' AND trashed_at IS NULL AND head_rev > 0 AND lower(title) IN (${marks}) ORDER BY updated_at DESC`
+    ).bind(projectId, ...keys).all();
+    for (const r of d.results) if (!docs.has(r.k)) docs.set(r.k, r.id);
+    const types = [...IMAGE_TYPES, ...VIDEO_TYPES];
+    const m = await env.DB.prepare(
+      `SELECT a.id, lower(a.title) AS k FROM artifacts a JOIN revisions v ON v.id = a.head_revision_id
+       WHERE a.project_id = ? AND a.trashed_at IS NULL AND v.mime IN (${types.map(() => "?").join(",")}) AND lower(a.title) IN (${marks}) ORDER BY a.updated_at DESC`
+    ).bind(projectId, ...types, ...keys).all();
+    for (const r of m.results) if (!media.has(r.k)) media.set(r.k, r.id);
+  }
+  const find = (map, t) => { const k = t.toLowerCase(); return map.get(k) ?? (k.endsWith(".md") ? map.get(k.slice(0, -3)) : void 0); };
+  return {
+    obsidian: true,
+    mediaRefs: [...media.values()],
+    link: (t) => { const id = find(docs, t); return id ? `#/p/${encodeURIComponent(projectId)}/a/${encodeURIComponent(id)}` : null; },
+    media: (t) => { const id = find(media, t); return id ? { ref: id } : null; },
+  };
+}
 function requireAppConnect(ctx) {
   if (!appConnectEnabled(ctx.env)) throw new HttpError(404, "not_found", "Not found");
 }
@@ -12761,10 +12821,16 @@ function imageRefs(src) {
   return [...new Set([...src.matchAll(/!\[[^\]]*\]\((art_[A-Za-z0-9_-]{1,64})\)/g)].map((m) => m[1]))].slice(0, 50);
 }
 __name(imageRefs, "imageRefs");
-function inline(raw, image) {
+function inline(raw, image, ob) {
   const codes = [];
   let s = raw.replace(/`([^`]+)`/g, (_, c) => {
     codes.push(`<code>${esc2(c)}</code>`);
+    return `\0${codes.length - 1}\0`;
+  });
+  // Obsidian syntax (only when the project turns it on): wikilinks and embeds become placeholders before escaping,
+  // so their targets are looked up as written and their HTML is built here, escape-first, like everything else.
+  if (ob) s = s.replace(OB_WIKILINK, (_, bang, inner) => {
+    codes.push(obWikilink(!!bang, inner, ob, image));
     return `\0${codes.length - 1}\0`;
   });
   s = esc2(s);
@@ -12781,9 +12847,94 @@ function inline(raw, image) {
     return `<a href="${esc2(u)}" rel="noopener noreferrer nofollow" target="_blank">${text}</a>`;
   });
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  if (ob) s = s.replace(/==([^=\n]+)==/g, "<mark>$1</mark>");
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => codes[Number(i)]);
 }
 __name(inline, "inline");
+// ---------- Obsidian syntax (optional, per project) ----------
+// [[Target]], [[Target|label]], [[Target#Heading]], ![[image.png]], ![[Note]]. Targets are at most 200 characters with
+// no brackets or newlines. Resolution is the caller's: ob.link(target) returns an in-app href or null, and
+// ob.media(target) returns { ref } for an image or video in the same project (then rendered through image(ref)).
+var OB_WIKILINK = /(!?)\[\[([^\[\]\n]{1,200})\]\]/g;
+var OB_MAX_REFS = 100;
+function obParse(inner) {
+  const bar = inner.indexOf("|");
+  const left = bar < 0 ? inner : inner.slice(0, bar), alias = bar < 0 ? "" : inner.slice(bar + 1).trim();
+  const hash = left.indexOf("#");
+  const target = (hash < 0 ? left : left.slice(0, hash)).trim(), heading = hash < 0 ? "" : left.slice(hash + 1).trim();
+  return { target, heading, alias };
+}
+__name(obParse, "obParse");
+function obWikilink(embed, inner, ob, image) {
+  const { target, heading, alias } = obParse(inner);
+  // Embed sizes ("![[a.png|300]]") are not labels.
+  const label = esc2(embed ? (alias && !/^\d+(x\d+)?$/.test(alias) ? alias : target) : alias || (heading ? (target ? target + " > " : "") + heading : target));
+  if (embed && target) {
+    const m = ob.media ? ob.media(target) : null;
+    // Only a real artifact id goes on to the media lookup and into attributes.
+    const media = m && image && /^art_[A-Za-z0-9_-]{1,64}$/.test(m.ref) ? image(m.ref) : null;
+    if (media) {
+      if (media.mime.startsWith("video/"))
+        return `<video src="${esc2(media.url)}" controls playsinline preload="metadata" title="${label}" data-artifact="${esc2(m.ref)}"></video>`;
+      return `<img src="${esc2(media.url)}" alt="${label}" loading="lazy" data-artifact="${esc2(m.ref)}">`;
+    }
+  }
+  const href = target && ob.link ? ob.link(target) : null;
+  // In-app routes only (the resolver builds "#/p/<project>/a/<id>"); anything else is shown unresolved.
+  if (!href || !/^#\/p\/[^\s"'<>]+$/.test(href)) return `<span class="wikilink unresolved" title="Not in this project">${label}</span>`;
+  return `<a class="wikilink" href="${esc2(href)}">${label}</a>`;
+}
+__name(obWikilink, "obWikilink");
+// Frontmatter at the very top is not shown; %%comments%% are removed (outside fenced code). Line count is kept for
+// comments so nothing else moves.
+function obPrepare(src) {
+  // NUL is the renderer's placeholder delimiter; it never belongs in a document.
+  let s = src.replace(/\r\n?/g, "\n").replace(/\u0000/g, "");
+  const fm = /^---\n(?:[^\n]*\n){0,200}?(?:---|\.\.\.)(?:\n|$)/.exec(s);
+  if (fm) s = s.slice(fm[0].length);
+  const lines = s.split("\n"), out = [];
+  let fence = false, inComment = false;
+  for (const line of lines) {
+    if (!inComment && /^```/.test(line)) { fence = !fence; out.push(line); continue; }
+    if (fence) { out.push(line); continue; }
+    let rest = line, kept = "";
+    for (;;) {
+      const i = rest.indexOf("%%");
+      if (i < 0) { if (!inComment) kept += rest; break; }
+      if (!inComment) kept += rest.slice(0, i);
+      inComment = !inComment;
+      rest = rest.slice(i + 2);
+    }
+    out.push(kept);
+  }
+  return out.join("\n");
+}
+__name(obPrepare, "obPrepare");
+/** Every wikilink/embed target in an Obsidian-flavored document, for the caller to resolve in one query. */
+function obsidianRefs(src) {
+  const seen = new Set();
+  for (const m of obPrepare(src).matchAll(OB_WIKILINK)) {
+    const t = obParse(m[2]).target;
+    if (t) seen.add(t);
+    if (seen.size >= OB_MAX_REFS) break;
+  }
+  return [...seen];
+}
+__name(obsidianRefs, "obsidianRefs");
+// > [!note] Title  /  > [!warning]- Folded title, then "> body" lines. The type becomes a class from a fixed shape.
+var OB_CALLOUT = /^>\s?\[!([A-Za-z][A-Za-z-]{0,19})\][+-]?[ \t]*(.*)$/;
+function obCallout(lines, i, inline_) {
+  const m = OB_CALLOUT.exec(lines[i]);
+  const type = m[1].toLowerCase();
+  const title = m[2].trim() || type.charAt(0).toUpperCase() + type.slice(1);
+  const body = [];
+  let j = i + 1;
+  for (; j < lines.length && /^>/.test(lines[j]); j++) body.push(lines[j].replace(/^>\s?/, ""));
+  const paras = body.join("\n").split(/\n[ \t]*\n/).map((p) => p.trim()).filter(Boolean);
+  const html = `<div class="md-callout md-callout-${type}"><p class="md-callout-title">${inline_(title)}</p>${paras.map((p) => `<p>${inline_(p.replace(/\n/g, " "))}</p>`).join("")}</div>`;
+  return { html, next: j };
+}
+__name(obCallout, "obCallout");
 // GFM pipe tables. A table is a header row, a delimiter row (---, :--, --:, :-:) with the same number of
 // cells, then body rows until a blank or non-pipe line. Cells split on unescaped "|" outside inline code;
 // "\|" renders a literal pipe. Every cell goes through the same escape-first inline renderer as paragraphs,
@@ -12887,8 +13038,11 @@ function renderTable(lines, i, inline_, budget) {
   return { html: out.join(""), next: j };
 }
 __name(renderTable, "renderTable");
-function renderMarkdown(src, image) {
-  const inline_ = /* @__PURE__ */ __name((s) => inline(s, image), "inline_");
+function renderMarkdown(src, image, opts) {
+  // opts.obsidian: render Obsidian syntax (per-project setting). Without it the output is exactly as before.
+  const ob = opts && opts.obsidian ? opts : null;
+  if (ob) src = obPrepare(src);
+  const inline_ = /* @__PURE__ */ __name((s) => inline(s, image, ob), "inline_");
   const tableBudget = { cells: TABLE_MAX_CELLS };
   const lines = src.replace(/\r\n?/g, "\n").split("\n");
   const out2 = [];
@@ -12918,6 +13072,14 @@ function renderMarkdown(src, image) {
       const t = renderTable(lines, i, inline_, tableBudget);
       out2.push(t.html);
       i = t.next - 1;
+      continue;
+    }
+    if (ob && OB_CALLOUT.test(line)) {
+      flush();
+      closeList();
+      const c = obCallout(lines, i, inline_);
+      out2.push(c.html);
+      i = c.next - 1;
       continue;
     }
     let m;
@@ -13284,7 +13446,17 @@ var APP_HTML = `<!doctype html>
 </body>
 </html>
 `;
-var APP_CSS = `/* nested folders (src/folders/browser.js) */
+var APP_CSS = `.preview mark{background:rgba(250,204,21,.35);color:inherit;padding:0 2px;border-radius:3px}
+.preview .wikilink.unresolved{color:var(--muted);border-bottom:1px dashed var(--line2);cursor:help}
+.preview .md-callout{margin:0 0 1em;padding:10px 14px;border:1px solid var(--accent-line);border-left-width:4px;border-radius:var(--r2);background:var(--accent-soft)}
+.preview .md-callout>p{margin:0 0 .5em}.preview .md-callout>p:last-child{margin-bottom:0}
+.preview .md-callout-title{font-weight:600}
+.preview .md-callout-warning,.preview .md-callout-caution,.preview .md-callout-attention{border-color:var(--warn);background:rgba(234,179,8,.10)}
+.preview .md-callout-danger,.preview .md-callout-error,.preview .md-callout-bug,.preview .md-callout-failure,.preview .md-callout-fail{border-color:var(--bad);background:var(--err-bg)}
+.preview .md-callout-success,.preview .md-callout-check,.preview .md-callout-done,.preview .md-callout-tip,.preview .md-callout-hint{border-color:var(--ok);background:var(--ok-bg)}
+.preview .md-callout-quote,.preview .md-callout-cite,.preview .md-callout-example{border-color:var(--line2);background:transparent}
+.md-flavor{display:inline-flex;align-items:center;gap:6px}
+/* nested folders (src/folders/browser.js) */
 .fd-panel{margin:0 0 12px}
 .fd-actions{position:relative;margin:0 0 8px}
 .fd-group{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 6px 6px 12px;border:1px solid var(--line2);border-radius:var(--r3);background:var(--card)}
@@ -15283,6 +15455,28 @@ function fdArtifactCrumbs(pid, meta) {
     if (f && location.hash.indexOf(enc(meta.id)) >= 0) setCrumbs(fdCrumbs(pid, all, f.id, [{ t: meta.title }]));
   }, function () {});
 }
+// ---------- Markdown flavor per project (docs/obsidian-markup.md) ----------
+// A toggle among the project's actions: "Obsidian syntax" on/off. Owner only; the server checks too.
+function mfToggle(pid, msg) {
+  var box = h("input", { type: "checkbox", "aria-describedby": "mf-help-" + pid });
+  var label = h("label", { class: "ghost md-flavor", title: "Show [[wikilinks]], ![[embeds]], callouts, ==highlights== and %%comments%% the way Obsidian does, and hide frontmatter. Only the preview changes; the text stays as written." },
+    box, h("span", { id: "mf-help-" + pid, text: "Obsidian syntax" }));
+  label.hidden = true;
+  api("GET", "/api/projects/" + enc(pid) + "/markdown-settings", undefined, { noAuthRedirect: true })
+    .then(function (s) { box.checked = s.flavor === "obsidian"; label.hidden = false; })
+    .catch(function () {}); // older server, or offline: no toggle
+  box.addEventListener("change", async function () {
+    var want = box.checked ? "obsidian" : "standard";
+    box.disabled = true;
+    try {
+      var s = await api("PUT", "/api/projects/" + enc(pid) + "/markdown-settings", { flavor: want });
+      box.checked = s.flavor === "obsidian";
+      showMsg(msg, box.checked ? "Documents in this project now show Obsidian syntax." : "Documents in this project now show standard Markdown.", true);
+    } catch (e) { box.checked = !box.checked; showErr(msg, e); }
+    box.disabled = false;
+  });
+  return label;
+}
 // ---------- home: authorized recents and browser-local personal favorites ----------
 function favoriteButton(pid, aid, changed, title) {
   var uid = S.me && S.me.id;
@@ -15771,7 +15965,7 @@ async function viewList(pid, trash, fid) {
     });
     newDocBtn = h("button", { type: "button", "aria-expanded": "false", onclick: function () { upload.hidden = true; uploadBtn.setAttribute("aria-expanded", "false"); newDoc.hidden = !newDoc.hidden; newDocBtn.setAttribute("aria-expanded", String(!newDoc.hidden)); if (!newDoc.hidden) dtitle.focus(); } }, icon("plus"), "New document");
     uploadBtn = h("button", { type: "button", class: "secondary", "aria-expanded": "false", onclick: function () { newDoc.hidden = true; newDocBtn.setAttribute("aria-expanded", "false"); upload.hidden = !upload.hidden; uploadBtn.setAttribute("aria-expanded", String(!upload.hidden)); } }, icon("upload"), "Upload file");
-    actions = [newDocBtn, uploadBtn, keepBtn];
+    actions = [newDocBtn, uploadBtn, keepBtn, mfToggle(pid, msg)];
     panel = [newDoc, upload];
   }
   var titleH1 = h("h1", { text: trash ? "Trash" : (projectTitles[pid] || "Documents"), dataset: { projectTitle: pid } });
@@ -19305,6 +19499,8 @@ async function route3(req, env, url, requestId) {
   if (rest[0] === "proposals" && rest.length === 3 && rest[2] === "content" && (m === "GET" || m === "HEAD")) return serveProposalContent(ctx, req, pid, rest[1]);
   if (rest[0] === "proposals" && rest.length === 3 && rest[2] === "withdraw" && m === "POST") return out(await withdrawProposal(ctx, pid, rest[1], key()));
   if (rest[0] === "proposals" && rest.length === 3 && rest[2] === "review" && m === "POST") return out(await reviewProposal(ctx, pid, rest[1], await body(req), key()));
+  if (rest[0] === "markdown-settings" && rest.length === 1 && m === "GET") return json(await getMarkdownSettings(ctx, pid));
+  if (rest[0] === "markdown-settings" && rest.length === 1 && m === "PUT") return json(await setMarkdownSettings(ctx, pid, await body(req)));
   if (rest[0] === "review-settings" && rest.length === 1 && m === "GET") return json(await getReviewSettings(ctx, pid));
   if (rest[0] === "review-settings" && rest.length === 1 && m === "PUT") return json(await setReviewSettings(ctx, pid, await body(req)));
   if (rest[0] === "review-settings" && rest[1] === "apply" && rest.length === 2 && m === "POST") return json(await applyReviewSettings(ctx, pid, await body(req)));
@@ -19348,8 +19544,9 @@ async function route3(req, env, url, requestId) {
       const r = await getArtifact(ctx, pid, aid, revQ ? Number(revQ) : void 0);
       if (r.artifact.kind !== "markdown") throw new HttpError(400, "invalid_input", "Not Markdown");
       const src = r.body;
-      const media = await projectMedia(env, pid, imageRefs(src));
-      const html = renderMarkdown(src, (ref) => media(ref));
+      const ob = await mfFlavor(ctx, pid) === "obsidian" ? await mfObsidianResolver(env, pid, src) : null;
+      const media = await projectMedia(env, pid, ob ? [...new Set([...imageRefs(src), ...ob.mediaRefs])] : imageRefs(src));
+      const html = renderMarkdown(src, (ref) => media(ref), ob);
       return json({ revision: r.revision.rev, html });
     }
     if (sub === "render" && m === "GET") {

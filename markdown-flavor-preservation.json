@@ -1,0 +1,43 @@
+{
+  "base_html_page_fixes_sha256": "156c52250bb286ac9b932156572cc4f772bf3f4e6e9566279f06707406e81c57",
+  "integrated_sha256": "05597dcce33c243cb055fb6637cbb8f4b94eb81ea275a09c7127add115f60d45",
+  "preserved_outside_patches_sha256": "f71500bb20768c89c761c7f86c781a07b3b2ac45ae30f22bc6b61064f9b42954",
+  "sources_sha256": {
+    "src/markdown-flavor/service.js": "b24479f0b326634e19e64b0a6eec4f75a6e26c1ebf4eef185406bab973bb3e47",
+    "src/markdown-flavor/browser.js": "c1c00e11217522ee4598541db166fc84ece2196c8d58c415c5c6c87d594da4f2",
+    "src/markdown-flavor/browser.css": "df23430bcbc49c77fb29a6551ef15099127b0fd9f30b8f40413d017188f29c62"
+  },
+  "patches": [
+    {
+      "name": "markdown flavor service",
+      "find_sha256": "990995796303ae28bc68934e504c2b6e7f0f96c0f983ddbb77909c58bbaead9f",
+      "replace_sha256": "d945cb7bfc31b29d5e248b75930b30379a0711b57cd4a701197a90c11f9dd2dc"
+    },
+    {
+      "name": "ui: styles",
+      "find_sha256": "dbf4cdd569563992bd40313f20a86bcb55703a554eed9585301382dce9e6ee4e",
+      "replace_sha256": "7dafc0a2ec3652147ae6c4b3cd0c3f9113354ac0f0f25ae8b9d42e332e47ed92"
+    },
+    {
+      "name": "ui: flavor toggle helper",
+      "find_sha256": "81bcf3ea5954073fece07463dbbe3470c23d9bf7692c635606fabb17e44ff27a",
+      "replace_sha256": "32e5bb7b00e4ca792210c1ba58f4973997e3c08f76d0ee37a10b3fc7698a9768"
+    },
+    {
+      "name": "ui: project actions include the toggle",
+      "find_sha256": "f01863034cecb123894cc7104029b23f000229d5b895b2c511b5ef95d0164180",
+      "replace_sha256": "01bfd067f21bb58e7db206d67692c26e7c21cedc4ca3417131ac5b52525b81d7"
+    },
+    {
+      "name": "routes: markdown settings (owner)",
+      "find_sha256": "fdabc0b06655677355aaa691a0bc8198810cdd542748f3451c78fc007f25a3eb",
+      "replace_sha256": "59e107e61768fd509a9abc1c2ffdbdc255a9c7a49a2fb2f98020ba1e2dadde13"
+    },
+    {
+      "name": "preview: Obsidian syntax when the project uses it",
+      "find_sha256": "8484c65589a3ec6e7796e65ab7adde7b9ec637e748b55bd71ccf5b197f42e6c5",
+      "replace_sha256": "b36a581d9a2050458de37c629361f8427623a846fbad0aeab04d76bc7af8a845"
+    }
+  ],
+  "requires_migration": "0019_markdown_flavor.sql"
+}
