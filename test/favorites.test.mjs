@@ -197,3 +197,37 @@ test("Home: favorites saved in this browser move to the server once, then follow
     assert.deepEqual(pressed, ["true", "true"]);
   } finally { await b2.close(); }
 });
+
+test("a star toggled while the favorites list is still loading is kept (an older list doesn't undo it)", { skip: !haveChrome && "Chrome/puppeteer not installed" }, async () => {
+  const puppeteer = require(PUPPETEER);
+  const erin = await s.loginAt(APP, "erin");
+  const pid = ok(await erin.req("POST", "/api/projects", { title: "Erin notes" }), 201).id;
+  const doc = ok(await erin.req("POST", `/api/projects/${pid}/artifacts`, { title: "Starred mid-load", body: "# x" }), 201).artifact_id;
+  const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-first-run"] });
+  try {
+    const page = await browser.newPage();
+    await page.goto(APP + "/");
+    await page.evaluate(async (passphrase) => fetch("/auth/dev-login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ passphrase, user: "erin" }) }), s.passphrase());
+    // The first GET /api/favorites read the list before the star: answer it, late, with that older (empty) snapshot.
+    await page.setRequestInterception(true);
+    let release, held = 0;
+    const gate = new Promise((r) => { release = r; });
+    page.on("request", async (req) => {
+      if (req.method() === "GET" && new URL(req.url()).pathname === "/api/favorites" && held++ === 0) {
+        await gate;
+        return req.respond({ status: 200, contentType: "application/json", body: JSON.stringify({ favorites: [] }) });
+      }
+      req.continue();
+    });
+    await page.goto(`${APP}/#/p/${pid}/a/${doc}`); await page.reload();
+    await page.waitForSelector("button.favorite");
+    await page.click("button.favorite");
+    for (let i = 0; i < 50 && ids(ok(await erin.req("GET", "/api/favorites"))).length < 1; i += 1) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(ids(ok(await erin.req("GET", "/api/favorites"))), [doc], "the PUT went through");
+    const heldAnswered = page.waitForResponse((res) => res.request().method() === "GET" && new URL(res.url()).pathname === "/api/favorites");
+    release();
+    await heldAnswered;
+    await new Promise((r) => setTimeout(r, 500)); // the app applies the list (or reads it again)
+    assert.equal(await page.$eval("button.favorite", (b) => b.getAttribute("aria-pressed")), "true", "the held, older list didn't undo the star");
+  } finally { await browser.close(); }
+});

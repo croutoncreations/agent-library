@@ -2180,9 +2180,12 @@ function favoriteButton(pid, aid, changed, title, row) {
     b.disabled = !!S.offline;
   }
   draw();
-  var stop = HOME.favListen(draw);
-  S.cleanups.push(stop);
-  if (uid && !HOME.favLoaded(uid)) HOME.favLoad(api, uid).catch(function () {});
+  // With `changed` (Home rows), the list's own favorites listener redraws the rows, so the button doesn't listen:
+  // rows are rebuilt on every draw and per-row listeners would pile up until navigation.
+  if (!changed) {
+    S.cleanups.push(HOME.favListen(draw));
+    if (uid && !HOME.favLoaded(uid)) HOME.favLoad(api, uid).catch(function () {});
+  }
   b.addEventListener("click", function (e) {
     e.stopPropagation();
     if (!uid || !S.me || S.me.id !== uid || S.offline) return;
@@ -2291,7 +2294,7 @@ async function viewHome() {
   // Returning to the tab refreshes in place at most once a minute, and retries a load that never completed.
   function foreground() { if (!document.hidden && !refresh.disabled && (!loadedAt || Date.now() - loadedAt > 60000)) load(rows.length > 0 && !partial); }
   window.addEventListener("storage", changed); document.addEventListener("visibilitychange", foreground);
-  S.cleanups.push(HOME.favListen(function () { if (tab === "favorites") draw(); }));
+  S.cleanups.push(HOME.favListen(function () { draw(); }));
   S.cleanups.push(function () { alive = false; ++seq; window.removeEventListener("storage", changed); document.removeEventListener("visibilitychange", foreground); });
   shell([{ t: "Home" }], pageHead("Home", { sub: "Recently edited documents across your projects. Favorites follow you to every device.",
       actions: [searchEntry(), h("a", { class: "btn secondary", href: "#/projects" }, icon("folder"), "All projects")] }),
