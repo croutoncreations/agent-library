@@ -319,7 +319,7 @@ function clearAllDrafts() {
 
 // Drop drafts that belong to any principal other than the one now signed in (identity isolation).
 function purgeForeignDrafts(principalId) {
-  HOME.cacheClear(principalId); thumbClear();
+  HOME.cacheClear(principalId); HOME.favClear(); thumbClear();
   var mine = "al:draft:" + principalId + ":";
   try { for (var i = localStorage.length - 1; i >= 0; i--) { var k = localStorage.key(i); if (k && k.indexOf("al:draft:") === 0 && k.indexOf(mine) !== 0) localStorage.removeItem(k); } } catch (e) {}
 }
@@ -328,7 +328,7 @@ function purgeForeignDrafts(principalId) {
 // logout still clears all drafts; a different principal signing in purges them.
 function onUnauthenticated() {
   var wasIn = !!S.me;
-  HOME.cacheClear(null); thumbClear();
+  HOME.cacheClear(null); HOME.favClear(); thumbClear();
   S.me = null; S.csrf = null;
   runCleanups(true);
   if (wasIn && hostedApp() && !redirectSignIn() && !signingOut && reloadForSignIn()) return;
@@ -558,7 +558,7 @@ async function logout() {
     }
   }
   clearAllDrafts();
-  HOME.cacheClear(null); thumbClear();
+  HOME.cacheClear(null); HOME.favClear(); thumbClear();
   resumeClear();
   await OFF.clear();
   S.me = null; S.csrf = null;
@@ -2167,22 +2167,28 @@ function fdArtifactCrumbs(pid, meta) {
     if (f && location.hash.indexOf(enc(meta.id)) >= 0) setCrumbs(fdCrumbs(pid, all, f.id, [{ t: meta.title }]));
   }, function () {});
 }
-// ---------- home: authorized recents and browser-local personal favorites ----------
-function favoriteButton(pid, aid, changed, title) {
+// ---------- home: authorized recents and personal favorites (kept on the server, shared by every client) ----------
+// row: the document's title/kind/mime/updated_at/revision/project_title, so a new favorite lists at once.
+function favoriteButton(pid, aid, changed, title, row) {
   var uid = S.me && S.me.id;
   var b = h("button", { type: "button", class: "icon favorite", "aria-label": "Add to favorites", "aria-pressed": "false" });
   function draw() {
-    var on = HOME.has(HOME.read(uid), pid, aid);
+    var on = HOME.isFav(uid, pid, aid);
     b.textContent = on ? "★" : "☆"; b.setAttribute("aria-pressed", String(on));
     b.setAttribute("aria-label", (on ? "Remove from favorites" : "Add to favorites") + (title ? ": " + title : ""));
     b.title = on ? "Remove from favorites" : "Add to favorites";
+    b.disabled = !!S.offline;
   }
   draw();
+  var stop = HOME.favListen(draw);
+  S.cleanups.push(stop);
+  if (uid && !HOME.favLoaded(uid)) HOME.favLoad(api, uid).catch(function () {});
   b.addEventListener("click", function (e) {
     e.stopPropagation();
-    if (!uid || !S.me || S.me.id !== uid) return;
-    try { HOME.toggle(uid, pid, aid); draw(); if (changed) changed(); }
-    catch (err) { toast("Favorites could not be saved in this browser. Check browser storage and try again."); }
+    if (!uid || !S.me || S.me.id !== uid || S.offline) return;
+    HOME.favToggle(api, uid, pid, aid, Object.assign({ title: title }, row || {})).then(function () { if (changed) changed(); },
+      function (err) { toast(err && err.code === "favorites_limit" ? err.message : "Favorites couldn't be saved. Check your connection and try again."); if (changed) changed(); });
+    if (changed) changed();
   });
   return b;
 }
@@ -2200,13 +2206,27 @@ async function viewHome() {
   var refresh = h("button", { type: "button", class: "ghost" }, icon("refresh"), "Refresh");
   var sorting = h("select", { "aria-label": "Sort documents" }, [["newest", "Newest edit first"], ["oldest", "Oldest edit first"], ["title", "Title A–Z"], ["type", "Type"]].map(function (x) { return h("option", { value: x[0], selected: mode === x[0], text: x[1] }); }));
   function current(my) { return alive && !!S.me && S.me.id === uid && my === seq; }
+  var favFailed = false;
+  // Favorites come from the server list; a loaded row (fresher) replaces its entry, and projects Home knows to be gone drop out.
+  function favPool() {
+    var byKey = new Map(rows.map(function (a) { return [JSON.stringify([a.pid, a.id]), a]; }));
+    return HOME.favRows(uid).map(function (f) { return byKey.get(JSON.stringify([f.pid, f.id])) || f; });
+  }
+  function loadFavorites(force) {
+    return HOME.favLoad(api, uid, force).then(function () { favFailed = false; draw(); }, function (e) {
+      if (e && e.status === 401) return;
+      favFailed = true; draw(); if (tab === "favorites") showMsg(msg, "Favorites couldn't load. Refresh to retry.");
+    });
+  }
   function draw() {
     if (!alive || !S.me || S.me.id !== uid) return;
     markFilter();
     // First pages are exact only for the newest documents; other views wait for the full list.
-    if (partial && (tab === "favorites" || mode !== "newest" || ftype !== "all")) { list.hidden = false; empty.hidden = true; more.hidden = true; skeletonRows(list, 4); return; }
+    if (tab === "favorites" && !HOME.favLoaded(uid) && !favFailed) { list.hidden = false; empty.hidden = true; more.hidden = true; skeletonRows(list, 4); return; }
+    if (partial && tab !== "favorites" && (mode !== "newest" || ftype !== "all")) { list.hidden = false; empty.hidden = true; more.hidden = true; skeletonRows(list, 4); return; }
     doneLoading(list);
-    var fav = HOME.read(uid), selected = rows.filter(function (a) { return (tab !== "favorites" || HOME.has(fav, a.pid, a.id)) && (ftype === "all" || HOME.typeOf(a) === ftype); });
+    var pool = tab === "favorites" ? favPool() : rows;
+    var selected = pool.filter(function (a) { return ftype === "all" || HOME.typeOf(a) === ftype; });
     selected = HOME.order(selected, mode); list.replaceChildren();
     selected.slice(0, visible).forEach(function (a) {
       var href = "#/p/" + enc(a.pid) + "/a/" + enc(a.id);
@@ -2215,12 +2235,12 @@ async function viewHome() {
       list.append(h("li", { class: "link", dataset: { projectId: a.pid, artifactId: a.id } },
         fileThumb(a, a.pid),
         h("div", { class: "grow" }, rowLink(href, a.title), details),
-        h("span", { class: "badge", text: kindLabel(a) }), favoriteButton(a.pid, a.id, draw, a.title)));
+        h("span", { class: "badge", text: kindLabel(a) }), favoriteButton(a.pid, a.id, draw, a.title, { kind: a.kind, mime: a.mime, updated_at: a.updated_at, revision: a.revision, project_title: a.project_title })));
     });
     list.hidden = !selected.length; empty.replaceChildren(); empty.hidden = !!selected.length;
     if (!selected.length) empty.append(failed ? stateBox("error", "alert", "Nothing could be loaded", "Some projects didn't respond. Nothing was changed. Try again.", h("button", { type: "button", class: "secondary", onclick: function () { load(); } }, icon("refresh"), "Try again"))
-      : ftype !== "all" && rows.some(function (a) { return tab !== "favorites" || HOME.has(fav, a.pid, a.id); }) ? stateBox("", "search", "No " + fileTypeName(ftype) + " here", "Nothing in this view matches the type filter.", h("button", { type: "button", class: "secondary", onclick: function () { ftype = "all"; typing.value = "all"; visible = HOME.EARLY; remember(); draw(); } }, "Show all types"))
-      : tab === "favorites" ? stateBox("", "home", "No favorites yet", "Star a document from its page or from Recently edited to keep it here. Favorites are saved on this device.")
+      : ftype !== "all" && pool.length ? stateBox("", "search", "No " + fileTypeName(ftype) + " here", "Nothing in this view matches the type filter.", h("button", { type: "button", class: "secondary", onclick: function () { ftype = "all"; typing.value = "all"; visible = HOME.EARLY; remember(); draw(); } }, "Show all types"))
+      : tab === "favorites" ? stateBox("", "home", "No favorites yet", "Star a document from its page or from Recently edited to keep it here. Favorites follow you to every device and app you sign in with.")
       : stateBox("", "doc", "No documents yet", "Open a project to write your first document, or connect an app to publish into one.", h("a", { class: "btn", href: "#/projects" }, icon("folder"), "Open projects")));
     more.hidden = partial || selected.length <= visible;
   }
@@ -2230,6 +2250,7 @@ async function viewHome() {
     quiet = quiet === true;
     var my = ++seq; refresh.disabled = true; showMsg(msg, ""); markFilter();
     if (seq > 1) rvHome.refresh();
+    if (!S.offline) loadFavorites(seq > 1);
     if (!quiet) { rows = []; failed = 0; partial = false; visible = HOME.EARLY; list.hidden = false; empty.hidden = true; more.hidden = true; skeletonRows(list, 4); }
     try {
       var result = await HOME.load(api, function () { return current(my); }, function (early) {
@@ -2270,8 +2291,9 @@ async function viewHome() {
   // Returning to the tab refreshes in place at most once a minute, and retries a load that never completed.
   function foreground() { if (!document.hidden && !refresh.disabled && (!loadedAt || Date.now() - loadedAt > 60000)) load(rows.length > 0 && !partial); }
   window.addEventListener("storage", changed); document.addEventListener("visibilitychange", foreground);
+  S.cleanups.push(HOME.favListen(function () { if (tab === "favorites") draw(); }));
   S.cleanups.push(function () { alive = false; ++seq; window.removeEventListener("storage", changed); document.removeEventListener("visibilitychange", foreground); });
-  shell([{ t: "Home" }], pageHead("Home", { sub: "Recently edited documents across your projects. Favorites are saved for your account on this device.",
+  shell([{ t: "Home" }], pageHead("Home", { sub: "Recently edited documents across your projects. Favorites follow you to every device.",
       actions: [searchEntry(), h("a", { class: "btn secondary", href: "#/projects" }, icon("folder"), "All projects")] }),
     rvHome,
     h("div", { class: "toolbar" }, homeTabs, h("span", { class: "spacer" }),
@@ -3235,7 +3257,7 @@ function copyBar(A, getContents, extra) {
   return h("span", { class: "icons" },
     copyIcon("link", "Copy link", function () { return docUrl(A.pid, A.aid) + (isTextDoc(A.meta.kind) && A.tab === "preview" ? "/preview" : ""); }),
     copyIcon("type", "Copy title", function () { return A.meta.title; }),
-    getContents ? copyIcon("copy", "Copy contents", getContents) : null, favoriteButton(A.pid, A.aid), extra || null);
+    getContents ? copyIcon("copy", "Copy contents", getContents) : null, favoriteButton(A.pid, A.aid, null, null, { title: A.meta.title, kind: A.meta.kind, mime: A.mime || null, updated_at: A.meta.updated_at, revision: A.meta.revision, project_title: projectTitles[A.pid] }), extra || null);
 }
 
 // ---------- artifact view (Markdown editor or binary preview) ----------

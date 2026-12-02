@@ -49,10 +49,15 @@ Routes (all under `https://YOUR_MCP_HOST`):
 | `/v1/projects/{project}/uploads` | POST | start a text upload (Markdown, HTML, JSON or CSV, up to 10 MiB of UTF-8) |
 | `/v1/projects/{project}/uploads/{upload}/content` | PUT | the raw bytes, with the same API key |
 | `/v1/projects/{project}/uploads/{upload}/finish` | POST | validate and publish one version |
+| `/v1/favorites`, `/v1/favorites/{project}/{file}` | GET; PUT, DELETE | the key creator's [favorites](#favorites) in the key's projects |
 
 An upload sends a document as raw bytes rather than inside JSON, so escaping can't push a valid document over the request limit. Begin takes `mime`, exact `size`, lowercase `sha256`, and either `title` (new document) or `artifact_id` + `expected_revision` (new version), and returns a relative `put_url`. API keys can't upload binary files.
 
 Writes need an `Idempotency-Key` header, except the upload PUT of raw bytes (begin and finish need one). Request and response shapes are in `packages/core/src/api/v1.js`, and `test/api-v1.test.mjs` has working examples. Don't log request headers.
+
+### Favorites
+
+Favorites belong to the person who created the key and are the same favorites they see on Home in any browser. `GET /v1/favorites` lists those in the key's projects that the key can read right now, newest favorited first: `{"favorites":[{project_id, project_title, artifact_id, title, kind, mime, revision, updated_at, favorited_at, web_url, preview_url?}]}`. `PUT /v1/favorites/{project}/{file}` adds one and returns it (adding it again keeps the first `favorited_at`). `DELETE` removes one and answers `204`, also when it wasn't a favorite. Read access is enough, because favorites are personal. A document the key can't read answers the same `404 not_found` as an unknown one. A person keeps at most 500 favorites (`409 favorites_limit`). Favorites are not audited. Older servers answer `404` for `/v1/favorites` itself; clients can keep favorites locally until the server has them.
 
 ## Security and conflicts
 
