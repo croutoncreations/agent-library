@@ -30,6 +30,8 @@ Connections approved before files were offered (including a consent page opened 
 
 ## HTTP API
 
+For Obsidian, the [Agent Library plugin](../integrations/obsidian/README.md) uses an API key to mirror projects into a vault and to send notes back.
+
 Under **Connections → API keys**, create one key per agent or script, with an expiry and read or read/write access to specific projects. The key is shown once. Store it in your agent's secret store, never in Git or a prompt, and send it as `Authorization: Bearer <key>` to `https://YOUR_MCP_HOST/v1`. Keys can only use their projects; they can't manage other keys or connections.
 
 Routes (all under `https://YOUR_MCP_HOST`):
