@@ -105,7 +105,8 @@ async function handleOAuthMcp(req, env, ctx) {
         title,
         description: WEB_URL_OUTPUT_SCHEMAS[name] ? description + WEB_URL_TOOL_NOTE : description,
         inputSchema,
-        annotations,
+        // annotations.title too: the Claude directory reads the display name there (MCP ToolAnnotations).
+        annotations: { title, ...annotations },
         ...WEB_URL_OUTPUT_SCHEMAS[name] ? { outputSchema: WEB_URL_OUTPUT_SCHEMAS[name] } : {}
       })) }));
     case "tools/call": {

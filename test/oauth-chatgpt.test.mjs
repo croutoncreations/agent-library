@@ -298,6 +298,8 @@ test("read+write connection: real MCP SDK client initializes, lists tools, creat
   // boolean read-only, destructive and open-world hints; writes that replace or cancel are destructive.
   for (const t of tools) {
     assert.ok(t.title, t.name);
+    // The Claude directory portal reads the title from annotations.title (MCP ToolAnnotations), so it is sent there too.
+    assert.equal(t.annotations?.title, t.title, `${t.name} annotations.title`);
     for (const h of ["readOnlyHint", "destructiveHint", "openWorldHint"]) assert.equal(typeof t.annotations?.[h], "boolean", `${t.name} ${h}`);
     assert.ok(t.name.length <= 64, t.name);
     if (t.annotations.readOnlyHint) assert.equal(t.annotations.destructiveHint, false, t.name);
