@@ -68,6 +68,23 @@ function withCookies(res, cookies) {
   for (const c of cookies) res.headers.append("set-cookie", c);
   return res;
 }
+var htmlEscape = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+/** The MCP host's root page: static, no cookies or owner content; it names the server, links its icons and the app. */
+function mcpHostPage(env, origin, head) {
+  const app = env.APP_HOST ? originFor(env.APP_HOST) : null;
+  const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Library MCP server</title>
+<link rel="icon" type="image/png" sizes="192x192" href="/icons/app-icon-192.png">
+<link rel="icon" type="image/png" sizes="512x512" href="/icons/app-icon-512.png">
+<link rel="apple-touch-icon" href="/icons/app-apple-180.png">
+</head><body>
+<h1>Agent Library</h1>
+<p>This is the Agent Library MCP server. Connect an MCP client to <code>${htmlEscape(origin)}/mcp</code>.</p>
+${app ? `<p><a href="${htmlEscape(app)}/">Open Agent Library</a></p>\n` : ""}</body></html>
+`;
+  return new Response(head ? null : html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=3600" } });
+}
 function withSec(res) {
   const r = new Response(res.body, res);
   for (const [k, v] of Object.entries(SEC_HEADERS)) if (!r.headers.has(k)) r.headers.set(k, v);
@@ -443,8 +460,12 @@ var coreWorker = {
       const publisherRoute = env.APP_CONNECT_ENABLED === "1" && /^\/v1\/(publisher|app)(\/|$)/.test(url.pathname);
       if (url.pathname.startsWith("/files/")) return withSec(await handleFileTransfer(req, env, url));
       // The app icon, so connector lists that show a favicon (or serverInfo.icons) find the Agent Library mark here too.
-      const icon = req.method === "GET" && (url.pathname === "/favicon.ico" || url.pathname.startsWith("/icons/")) ? serveIcon(url.pathname) : null;
-      if (icon) return withSec(icon);
+      // HEAD too: favicon fetchers often probe with HEAD before they GET.
+      const readOnly = req.method === "GET" || req.method === "HEAD";
+      const icon = readOnly && (url.pathname === "/favicon.ico" || url.pathname.startsWith("/icons/")) ? serveIcon(url.pathname) : null;
+      if (icon) return withSec(req.method === "HEAD" ? new Response(null, icon) : icon);
+      // A static page at the root that names the server and links the icon, for crawlers that read a site's <link rel="icon">.
+      if (readOnly && url.pathname === "/") return withSec(mcpHostPage(env, url.origin, req.method === "HEAD"));
       if (isV1Path(url.pathname) && !publisherRoute) return withSec(await handleV1(req, env));
       return withSec(await handleOAuthHost(req, e2, ctx, host));
     }

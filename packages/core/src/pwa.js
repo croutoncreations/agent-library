@@ -78,7 +78,10 @@ function servePwaFile(path) {
 function serveIcon(path) {
   const m = path === "/favicon.ico" ? [null, "app-icon-192.png"] : /^\/icons\/([a-z0-9-]+\.png)$/.exec(path);
   if (m && ICON_BYTES.has(m[1]))
-    return new Response(ICON_BYTES.get(m[1]), { headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" } });
+    return new Response(ICON_BYTES.get(m[1]), {
+      // Readable from any site (connector lists render it from their own origin), like any public logo.
+      headers: { "content-type": "image/png", "cache-control": "public, max-age=86400", "access-control-allow-origin": "*", "cross-origin-resource-policy": "cross-origin" }
+    });
   return null;
 }
 // MCP icons (Implementation.icons, spec 2025-11-25) for serverInfo and the server card: absolute URLs on the given origin.
