@@ -129,7 +129,12 @@ test("content and MCP hosts never serve the shell, the worker or the shell versi
   assert.match((await own.json()).version, /^[0-9a-z]+$/);
   for (const host of [CONTENT_HOST, MCP_HOST]) for (const path of ["/sw.js", "/shell-version", "/app.js", "/app.css", "/", "/manifest.webmanifest"]) {
     const r = await asHost(host, path);
-    assert.notEqual(r.status, 200, `${host}${path}`);
+    if (host === MCP_HOST && path === "/") {
+      // The MCP host's root is its own static page (it links the icon for favicon lookups), never the app shell.
+      const html = await r.text();
+      assert.doesNotMatch(html, /<script|app\.js|app\.css|manifest\.webmanifest|serviceWorker/, `${host}${path} is not the shell`);
+      assert.match(html, /Agent Library MCP server/, `${host}${path}`);
+    } else assert.notEqual(r.status, 200, `${host}${path}`);
     assert.equal(r.headers.get("x-shell-version"), null, `${host}${path} carries no shell version`);
     assert.notEqual(r.headers.get("service-worker-allowed"), "/", `${host}${path} is no service worker`);
   }
