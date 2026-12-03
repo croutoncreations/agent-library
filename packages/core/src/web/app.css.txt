@@ -575,6 +575,11 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 /* Email forms: 16px between groups, 6px from a label to its field (gap minus the field's pull-up), one 10px radius. */
 .card.signin .signin-email button{min-height:44px;border-radius:10px}
 .card.signin .signin-email > label{font-weight:500}.card.signin .signin-email > label + input{margin-top:-10px}
+/* The human check keeps one height from the first render (Turnstile's widget is 65px in normal and flexible size), so
+   the loading note, the widget and the couldn't-load note all fit and nothing below them moves. line-height:0 stops the
+   widget's inline iframe from adding a text line's descent (it measured 71.25px); the notes set their own. */
+.card.signin .signin-human{display:flex;flex-direction:column;justify-content:center;gap:10px;min-height:65px;line-height:0}
+.card.signin .signin-human p{margin:0;line-height:1.45}
 /* The Password / Email me a link switch: a soft track with the picked mode raised. */
 .card.signin .signin-modes{--seg-on:var(--card);width:100%;margin:0;padding:4px;gap:4px;border-radius:12px}
 .card.signin .signin-modes button{flex:1;justify-content:center;min-height:36px;border-radius:8px}

@@ -1385,6 +1385,7 @@ a.btnlink.primary{border-color:var(--accent);background:var(--accent);color:var(
 .note+.callout{margin-top:14px}
 /* Sign-in forms: one column, 16px between groups, 6px from a label to its field, one 10px radius for fields and buttons. */
 .cx-signin,.email-signin{display:flex;flex-direction:column;gap:16px}
+.cf-turnstile{min-height:65px;line-height:0}
 .cx-signin+.cx-signin{margin-top:8px}
 .fld{display:flex;flex-direction:column;gap:6px}.fld label{color:var(--muted);font-weight:550}
 .cx-signin :is(input[type=email],input[type=password]),.email-signin :is(input[type=email],input[type=password]){min-height:44px;border-radius:10px}

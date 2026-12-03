@@ -273,8 +273,10 @@ function renderTurnstile(el, siteKey, submit) {
   });
   turnstileLoading.then(function () {
     note.remove();
+    // Turnstile retries after an error and calls error-callback each time: say it once.
+    var failed = null;
     window.turnstile.render(el, { sitekey: siteKey, size: "flexible",
-      "error-callback": function () { el.appendChild(h("p", { class: "small msg", role: "alert", text: "The human check couldn't load. Use a sign-in button above, or reload the page." })); } });
+      "error-callback": function () { failed = failed || el.appendChild(h("p", { class: "small msg", role: "alert", text: "The human check couldn't load. Use a sign-in button above, or reload the page." })); } });
   }).catch(function () { note.textContent = "The human check couldn't load. Use a sign-in button above, or reload the page."; note.setAttribute("role", "alert"); });
 }
 function signInHref() { var n = location.hash && location.hash !== "#/" ? location.hash : ""; return "/auth/signin" + (n ? "?next=" + encodeURIComponent(n) : ""); }
