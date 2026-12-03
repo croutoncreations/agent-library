@@ -252,7 +252,7 @@ test("/v1 uploads: unsupported MIME and request fields cannot override supported
     const r = await call("POST", uploads(PA), { token: k.secret, idem: key(), body: { title: "Synthetic image", mime: "application/x-unsupported", size: png.length, sha256: sha256(png), ...extra } });
     assert.equal(r.status, 415); assert.equal(r.json.error.code, "unsupported_type"); assert.match(r.json.error.message, /Allowed:/);
   }
-  assert.equal(sql("SELECT COUNT(*) AS n FROM uploads WHERE mime = 'image/png'")[0].n, 0);
+  assert.equal(sql("SELECT COUNT(*) AS n FROM uploads WHERE mime = 'application/x-unsupported'")[0].n, 0);
 });
 
 test("/v1 uploads: size, checksum, length, UTF-8 and document errors match the app API", async () => {

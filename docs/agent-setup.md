@@ -44,7 +44,7 @@ Routes (all under `https://YOUR_MCP_HOST`):
 |---|---|---|
 | `/v1/projects` | GET | projects this key can use |
 | `/v1/projects/{project}/files` | GET, POST | list or search; create a document |
-| `/v1/projects/{project}/files/{file}` | GET, PUT, PATCH | read; update metadata with `expected_meta_version`; save a new revision (send `expected_revision`) |
+| `/v1/projects/{project}/files/{file}` | GET, PUT, PATCH | read; update metadata/trash with `expected_meta_version` (untrash is human-only); save a new revision (send `expected_revision`) |
 | `/v1/projects/{project}/files/{file}/content` | GET | raw bytes or text of a revision |
 | `/v1/projects/{project}/files/{file}/text` | GET | a long text document in revision-pinned chunks ([chunked reads](chunked-reads.md)) |
 | `…/files/{file}/revisions`, `…/diff`, `…/revisions/{n}/restore` | GET, GET, POST | version history |

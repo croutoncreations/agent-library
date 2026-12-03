@@ -560,7 +560,7 @@ async function updateMetadata(ctx, projectId, artifactId, input, key, internal) 
   const a = await loadArtifact(ctx, projectId, artifactId, { allowTrashed: true, pendingOk: rvGatedActor(ctx) });
   // Agents can't restore a trashed document's details (the trash takes it away from them). Checked after the
   // idempotency lookup, so a same-key retry of a restore that already succeeded still replays.
-  if (restoredFrom && ctx.principal.kind !== "human" && a.trashed_at) throw new HttpError(404, "not_found", "Artifact not found");
+  if (ctx.principal.kind !== "human" && a.trashed_at) throw new HttpError(404, "not_found", "Artifact not found");
   assertWritable(ctx, a, "meta");
   const title = input.title !== void 0 ? str(input.title, "title", 200, { min: 1 }) : a.title;
   // Moving a document is a details change: folder (a path, created on save) or folder_id. An app's file stays where

@@ -154,6 +154,7 @@ async function route2(req, env, url, requestId, seen = {}) {
   if (R2.me.test(path)) {
     if (m !== "GET") throw new HttpError(405, "method_not_allowed", "Method not allowed");
     if (url.search) throw new HttpError(400, "invalid_input", "This identity endpoint accepts no parameters");
+    if (!k.deviceLogin) throw new HttpError(403, "identity_not_shared", "This key does not share account identity; use browser login to verify an account email");
     return json({ account: { email: k.creatorEmail }, connection: { id: k.credentialId, label: k.label } }, 200, { "cache-control": "no-store" });
   }
   if (R2.connectionInfo.test(path)) {

@@ -19,7 +19,7 @@ export async function handleDevicePublic(req, env, path) {
   if (req.method !== 'POST') throw new HttpError(405,'method_not_allowed','Use POST');
   if (req.headers.has('cookie') || req.headers.has('origin')) throw new HttpError(400,'invalid_request','Use the CLI, not a browser, for this endpoint');
   const ip=req.headers.get('cf-connecting-ip') ?? 'local';
-  await rateLimit(env,'cli-device:'+ip,path.endsWith('/poll') ? 120 : (/^[1-9][0-9]{0,3}$/.test(env.RATE_CLI_STARTS_PER_MIN ?? '') ? Number(env.RATE_CLI_STARTS_PER_MIN) : 10));
+  await rateLimit(env,'cli-device:'+(path.endsWith('/poll')?'poll:':'start:')+ip,path.endsWith('/poll') ? 120 : (/^[1-9][0-9]{0,3}$/.test(env.RATE_CLI_STARTS_PER_MIN ?? '') ? Number(env.RATE_CLI_STARTS_PER_MIN) : 10));
   const b=await input(req);
   if (path.endsWith('/poll')) {
     if (typeof b.device_code!=='string' || !/^dvc_[A-Za-z0-9_-]{43}$/.test(b.device_code)) throw new HttpError(400,'invalid_input','Invalid device code');
@@ -45,7 +45,7 @@ export async function handleDevicePublic(req, env, path) {
   const bytes=crypto.getRandomValues(new Uint8Array(8)), alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code=Array.from(bytes,x=>alphabet[x%32]).join(''); code=code.slice(0,4)+'-'+code.slice(4);
   const device=randomId('dvc',32), at=nowMs();
-  await env.DB.prepare(`INSERT INTO cli_device_requests(id,device_hash,user_hash,token_hash,expected_email,created_at,expires_at) VALUES(?,?,?,?,?,?,?)`).bind(randomId('dreq'),await sha256Hex(device),await sha256Hex(code),b.token_hash,email,at,at+TTL*1000).run();
+  await env.DB.prepare(`INSERT INTO cli_device_requests(id,device_hash,user_hash,token_hash,expected_email,created_ip,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)`).bind(randomId('dreq'),await sha256Hex(device),await sha256Hex(code),b.token_hash,email,ip.slice(0,64),at,at+TTL*1000).run();
   const uri=originFor(env.APP_HOST)+'/#/cli';
   return json({device_code:device,user_code:code,verification_uri:uri,verification_uri_complete:uri+'/'+code,expires_in:TTL,interval:5},201,{'cache-control':'no-store'});
 }
@@ -58,7 +58,7 @@ export async function deviceAction(ctx, codeRaw, action, body={}) {
   if (d.status!=='pending') throw new HttpError(409,'request_consumed','This sign-in was already decided');
   const email=await ctx.env.DB.prepare('SELECT email FROM principals WHERE id=?').bind(ctx.principal.id).first('email');
   if (d.expected_email && d.expected_email!==String(email).toLowerCase()) throw new HttpError(409,'wrong_account','Sign in to the account requested by your CLI');
-  if (action==='read') return {status:d.status,code,account:{email},expires_at:new Date(d.expires_at).toISOString()};
+  if (action==='read') return {status:d.status,code,account:{email},requester:{ip:d.created_ip,created_at:new Date(d.created_at).toISOString()},expires_at:new Date(d.expires_at).toISOString()};
   if (action==='deny') {
     await ctx.env.DB.prepare(`UPDATE cli_device_requests SET status='denied' WHERE id=? AND status='pending'`).bind(d.id).run();
     return {status:'denied'};
@@ -67,5 +67,6 @@ export async function deviceAction(ctx, codeRaw, action, body={}) {
   return createDeviceKey(ctx,body,d);
 }
 export async function cleanupDeviceRequests(env, limit=5000) {
-  return env.DB.prepare('DELETE FROM cli_device_requests WHERE rowid IN (SELECT rowid FROM cli_device_requests WHERE expires_at < ? ORDER BY expires_at LIMIT ?)').bind(nowMs(),limit).run();
+  try { return await env.DB.prepare('DELETE FROM cli_device_requests WHERE rowid IN (SELECT rowid FROM cli_device_requests WHERE expires_at < ? ORDER BY expires_at LIMIT ?)').bind(nowMs(),limit).run(); }
+  catch { console.error(JSON.stringify({event:'cli_device_cleanup_failed'})); }
 }

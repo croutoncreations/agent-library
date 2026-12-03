@@ -71,8 +71,8 @@ async function insertKey(ctx, label, days, scope, replacesId, device = null) {
   const [prin] = await env.DB.batch([
     // The agent principal is written only while the limit has room; the key row needs it (principal_id).
     env.DB.prepare(`INSERT INTO principals (id, kind, issuer, subject, label, created_at) SELECT ?, 'agent', 'agent-library-api', ?, ?, ? WHERE ${lg.sql} AND ${dg.sql}`).bind(principalId, principalId, label, nowIso(), ...lg.params, ...dg.params),
-    env.DB.prepare(`INSERT INTO api_credentials (id, owner_principal_id, principal_id, label, token_hash, created_at, expires_at, replaces_id, workspace_id, created_by)
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM principals WHERE id = ?)`).bind(id, ctx.principal.id, principalId, label, device ? device.token_hash : await sha256Hex(secret), nowIso(), expires, replacesId, scope.workspaceId, ctx.principal.id, principalId),
+    env.DB.prepare(`INSERT INTO api_credentials (id, owner_principal_id, principal_id, label, token_hash, created_at, expires_at, replaces_id, workspace_id, created_by, device_login)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM principals WHERE id = ?)`).bind(id, ctx.principal.id, principalId, label, device ? device.token_hash : await sha256Hex(secret), nowIso(), expires, replacesId, scope.workspaceId, ctx.principal.id, device ? 1 : 0, principalId),
     ...scope.map((s) => env.DB.prepare(`INSERT INTO api_credential_projects (credential_id, project_id, can_write) SELECT ?, ?, ? WHERE ${exists}`).bind(id, s.project_id, s.can_write ? 1 : 0, id)),
     ...scope.map((s) => auditStmt(env, ctx, s.project_id, replacesId ? "apikey.replace" : "apikey.create", id, s.can_write ? "ok:read_write" : "ok:read", exists, [id])),
     ...device ? [env.DB.prepare("UPDATE cli_device_requests SET status = 'approved', credential_id = ?, approved_by = ? WHERE id = ? AND status = 'pending' AND " + exists).bind(id, ctx.principal.id, device.id, id)] : []
@@ -223,6 +223,7 @@ async function verifyApiKey(env, authz) {
     // The person the key acts for (its creator; keys from before created_by existed: the owner). Favorites are theirs.
     creatorId: row.created_by ?? row.owner_principal_id,
     creatorEmail: row.creator_email,
+    deviceLogin: row.device_login === 1,
     workspaceId: row.workspace_id ?? `wsp_${row.owner_principal_id}`,
     principalId: row.principal_id,
     label: row.label,

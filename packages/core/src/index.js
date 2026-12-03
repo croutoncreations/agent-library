@@ -462,8 +462,9 @@ var coreWorker = {
     // Search index bootstrap and repair: re-indexes what the completeness probe reports missing (migration 0031 empties the index).
     ctx.waitUntil(rebuildSearchIndex(env).then((r) => { if (r.processed) console.log("search_rebuild", JSON.stringify(r)); },
       (e) => console.error(JSON.stringify({ event: "search_rebuild_failed", message: String(e?.message ?? e).slice(0, 200) }))));
-    // Database size: one log line per run, optional warning at DB_SIZE_WARN_BYTES (cleanup.js recordDbSize never throws).
+    // CLI sign-in requests expire independently of the long-lived credentials they approved.
     ctx.waitUntil(cleanupDeviceRequests(env));
+    // Database size: one log line per run, optional warning at DB_SIZE_WARN_BYTES (cleanup.js recordDbSize never throws).
     ctx.waitUntil(recordDbSize(env));
   },
   async fetch(req, env, ctx) {
