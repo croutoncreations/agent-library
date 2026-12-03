@@ -30,14 +30,16 @@ const SITE_KEY = "0x4AAAAAAAsyntheticKey";
 const EMAIL = "ada@example.test", PASSWORD = "synthetic-pass-phrase-1";
 // The token the Turnstile stand-ins hand out; the siteverify stand-in accepts only it.
 const HUMAN = "synthetic-human-token";
-const VIEW = { desktop: { width: 1280, height: 900 }, mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } };
+const VIEW = { desktop: { width: 1280, height: 900 }, wide: { width: 1440, height: 900 }, mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } };
 // Replaces https://challenges.cloudflare.com/turnstile/v0/api.js in Chrome: renders a visible box and the hidden
-// cf-turnstile-response field, for explicit (app) and implicit (.cf-turnstile on the consent page) rendering.
+// cf-turnstile-response field, for explicit (app) and implicit (.cf-turnstile on the consent page) rendering. The box
+// is shaped like the real flexible widget: 65px tall, full width, inline (an iframe), so it sits on a text line the way
+// the real one does.
 const TURNSTILE_STUB = `(function () {
   function put(el) {
     el.dataset.stubRenders = String(Number(el.dataset.stubRenders || 0) + 1);
     var box = document.createElement("div"); box.textContent = "Human check (test stand-in)";
-    box.style.cssText = "height:65px;border:1px solid #8888;border-radius:6px;display:flex;align-items:center;justify-content:center;font:13px system-ui";
+    box.style.cssText = "height:65px;width:100%;box-sizing:border-box;border:1px solid #8888;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font:13px system-ui;vertical-align:baseline";
     var i = document.createElement("input"); i.type = "hidden"; i.name = "cf-turnstile-response"; i.value = ${JSON.stringify(HUMAN)};
     el.append(box, i);
   }
@@ -142,7 +144,7 @@ test("consent page: the combined form posts step=password with the email choice,
 });
 
 /** A page with Cloudflare's widget script answered by the stand-in (and, optionally, /auth/methods rewritten). */
-async function chromePage(view, { methods } = {}) {
+async function chromePage(view, { methods, holdWidget = false, blockWidget = false } = {}) {
   const ctx = await chrome.createBrowserContext();
   const page = await ctx.newPage();
   await page.setViewport(VIEW[view]);
@@ -150,16 +152,25 @@ async function chromePage(view, { methods } = {}) {
   await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
   await page.setBypassServiceWorker(true);
   await page.setRequestInterception(true);
-  page.on("request", (req) => {
+  // holdWidget: the widget script is answered only when the test calls releaseWidget(), so the loading state can be
+  // measured before the widget renders (the consent page's deferred script then holds its load event: goto with
+  // waitUntil "domcontentloaded"). blockWidget: the script fails to load, as when Cloudflare is unreachable.
+  let releaseWidget = () => {};
+  const held = holdWidget ? new Promise((res) => { releaseWidget = res; }) : null;
+  page.on("request", async (req) => {
     const u = new URL(req.url());
-    if (u.origin === "https://challenges.cloudflare.com") return req.respond({ status: 200, contentType: "application/javascript", body: TURNSTILE_STUB });
+    if (u.origin === "https://challenges.cloudflare.com") {
+      if (blockWidget) return req.abort();
+      if (held) await held;
+      return req.respond({ status: 200, contentType: "application/javascript", body: TURNSTILE_STUB });
+    }
     if (methods && u.pathname === "/auth/methods") return req.respond({ status: 200, contentType: "application/json", headers: { "cache-control": "no-store" }, body: JSON.stringify(methods) });
     return req.continue();
   });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => { if (/Content Security Policy/i.test(m.text())) errors.push(m.text()); });
-  return { page, errors, close: () => ctx.close() };
+  return { page, errors, releaseWidget: () => releaseWidget(), close: () => ctx.close() };
 }
 const visible = (page, sel) => page.$$eval(sel, (els) => els.filter((e) => e.offsetParent !== null || getComputedStyle(e).position === "fixed").length);
 const shot = (page, name) => page.screenshot({ path: join(EV, `signin-toggle-${name}.png`), fullPage: true });
@@ -315,4 +326,89 @@ test("Chrome, app sign-up page: offers the installation's providers above the em
   await shot(page, "app-signup-only-password-desktop");
   assert.deepEqual(errors, []);
   await close();
+});
+
+/** Card height, human-check box height and the footer link's top, after the card's entrance animations settle
+ *  (infinite ones, such as the consent page's pulse, never do and don't move layout). */
+const settled = () => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getComputedTiming().endTime === Infinity);
+async function layout(page, { card, box, link }) {
+  await page.waitForFunction(settled);
+  return page.evaluate((card, box, link) => {
+    const r = (el) => el.getBoundingClientRect();
+    const l = [...document.querySelectorAll(link.sel)].find((a) => a.textContent === link.text);
+    return { card: r(document.querySelector(card)).height, box: r(document.querySelector(box)).height, linkTop: r(l).top + scrollY };
+  }, card, box, link);
+}
+const APP_CARD = { card: ".card.signin", box: ".signin-human" };
+// Like production: provider buttons above the email form (core #59), which puts the footer near the fold at 1440x900.
+const withProviders = async () => {
+  const real = await (await fetch(`${APP}/auth/methods`)).json();
+  return { ...real, choices: [{ id: "google", label: "Continue with Google" }, { id: "github", label: "Continue with GitHub" }, ...real.choices] };
+};
+
+test("Chrome: the human check keeps one height from first render, so nothing below it moves (sign-in, sign-up, couldn't load)", { skip: !haveChrome && "Chrome/puppeteer not installed", timeout: 120000 }, async () => {
+  const methods = await withProviders();
+  const pages = [["#/", { sel: ".signin-foot a", text: "Create an account" }], ["#/signup", { sel: ".signin-foot a", text: "Sign in" }]];
+  for (const view of ["wide", "mobile"]) for (const [hash, link] of pages) {
+    const at = `${hash} ${view}`;
+    // Loading: the widget script is held, so the "Checking that you're human…" note is what's showing.
+    const { page, errors, releaseWidget, close } = await chromePage(view, { methods, holdWidget: true });
+    await page.goto(APP + "/" + hash, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => /Checking that you're human/.test(document.querySelector(".signin-human [role=status]")?.textContent ?? ""));
+    const loading = await layout(page, { ...APP_CARD, link });
+    assert.equal(loading.box, 65, `${at}: the box is the widget's height while loading`);
+    // Rendered: the 65px stand-in, inline like the real widget's iframe.
+    releaseWidget();
+    await page.waitForSelector(".signin-human input[name=cf-turnstile-response]");
+    assert.equal(await page.$$eval(".signin-human [role=status]", (els) => els.length), 0, "the loading note is gone");
+    assert.deepEqual(await layout(page, { ...APP_CARD, link }), loading, `${at}: card height and ${link.text} position unchanged after the widget renders`);
+    if (hash === "#/" && view === "wide") await shot(page, "human-check-steady-wide");
+    assert.deepEqual(errors, []);
+    await close();
+    // Couldn't load (script blocked): the message replaces the note in the same box, still announced, nothing moves.
+    const failed = await chromePage(view, { methods, blockWidget: true });
+    await failed.page.goto(APP + "/" + hash);
+    await failed.page.waitForFunction(() => document.querySelector(".signin-human [role=alert]")?.textContent.startsWith("The human check couldn't load."));
+    assert.deepEqual(await layout(failed.page, { ...APP_CARD, link }), loading, `${at}: the couldn't-load message fits the same box`);
+    assert.equal(await failed.page.$eval("form.signin-email button[type=submit]", (b) => b.disabled), false, "submit stays enabled; the server decides");
+    if (view === "mobile" && hash === "#/") await shot(failed.page, "human-check-failed-mobile");
+    await failed.close();
+  }
+});
+
+test("Chrome: Create an account is clicked where it was before the widget rendered (no shift under the pointer)", { skip: !haveChrome && "Chrome/puppeteer not installed", timeout: 60000 }, async () => {
+  const { page, errors, releaseWidget, close } = await chromePage("wide", { methods: await withProviders(), holdWidget: true });
+  await page.goto(APP + "/#/", { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => /Checking that you're human/.test(document.querySelector(".signin-human")?.textContent ?? ""));
+  // Where an automated scroll-and-click (or a person) aims while the page is still loading.
+  const link = await page.waitForSelector("::-p-aria([name=\"Create an account\"][role=\"link\"])");
+  await link.scrollIntoView();
+  await page.waitForFunction(settled);
+  const aim = await link.evaluate((a) => { const r = a.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+  releaseWidget();
+  await page.waitForSelector(".signin-human input[name=cf-turnstile-response]");
+  await page.mouse.click(aim.x, aim.y);
+  await page.waitForFunction(() => document.querySelector("h1")?.textContent === "Create your account", { timeout: 5000 });
+  // And by role, as the brief's automation does.
+  await page.goto(APP + "/#/"); await page.waitForSelector(".signin-human input[name=cf-turnstile-response]");
+  await page.locator("::-p-aria([name=\"Create an account\"][role=\"link\"])").click();
+  await page.waitForFunction(() => document.querySelector("h1")?.textContent === "Create your account", { timeout: 5000 });
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+test("Chrome, consent page: the human check keeps its height, so the form below it doesn't move", { skip: !haveChrome && "Chrome/puppeteer not installed", timeout: 90000 }, async () => {
+  for (const view of ["wide", "mobile"]) {
+    const { page, errors, releaseWidget, close } = await chromePage(view, { holdWidget: true });
+    await page.goto(await authorizeUrl(), { waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".cf-turnstile");
+    const link = { sel: "form.email-signin a", text: "Create an account" };
+    const before = await layout(page, { card: "main", box: ".cf-turnstile", link });
+    assert.equal(before.box, 65, `${view}: room for the widget before it renders`);
+    releaseWidget();
+    await page.waitForSelector(".cf-turnstile input[name=cf-turnstile-response]");
+    assert.deepEqual(await layout(page, { card: "main", box: ".cf-turnstile", link }), before, `${view}: nothing moves when the widget renders`);
+    assert.deepEqual(errors, []);
+    await close();
+  }
 });
