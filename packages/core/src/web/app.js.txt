@@ -630,6 +630,10 @@ function emailSignInForm(pwc, emc, nextHash) {
   set(true);
   return [form, links];
 }
+// A provider choice (Google, GitHub, an OIDC gateway): a plain link to /auth/signin, which redirects to the provider.
+function providerButton(c, nextHash) {
+  return h("a", { class: "btn secondary signin-choice", href: "/auth/signin?choice=" + encodeURIComponent(c.id) + (nextHash ? "&next=" + encodeURIComponent(nextHash) : "") }, providerMark(c.id), h("span", { text: c.label }));
+}
 function viewLogin(note) {
   if (redirectSignIn()) {
     var choices = (AUTH && AUTH.choices) || [];
@@ -639,12 +643,20 @@ function viewLogin(note) {
     var nextHash = location.hash && location.hash !== "#/" && !PW_MODES[location.hash] ? location.hash : "";
     if (mode) {
       var t2 = h("h1", { text: mode === "signup" ? "Create your account" : "Reset your password", tabindex: "-1" });
+      // Sign-up offers the installation's providers too (a first provider sign-in creates the account where sign-up is
+      // open), above the email form. The confirmation email is only about that form, so it says so there.
+      var providers = mode === "signup" ? choices.filter(function (c) { return !c.password && !c.email; }) : [];
+      var body = providers.length
+        ? providers.map(function (c) { return providerButton(c, ""); }).concat([h("div", { class: "signin-or", "aria-hidden": "true" }, "or"),
+          passwordForm(pwc, mode, ""), h("p", { class: "small muted signin-email-note", text: "We'll email you a link to confirm your address." })])
+        : [passwordForm(pwc, mode, "")];
+      var sub = mode === "reset" ? "We'll email you a link to set a new password."
+        : providers.length ? "One home for everything your agents make." : "We'll email you a link to confirm your address.";
       shell([], h("div", { class: "signin-wrap" },
         note ? h("p", { class: "banner", role: "status", text: note }) : null,
         h("div", { class: "card signin" },
-          h("div", { class: "signin-head" }, brandLogo(52), t2, h("p", { class: "signin-sub", text: mode === "signup"
-            ? "We'll email you a link to confirm your address." : "We'll email you a link to set a new password." })),
-          h("div", { class: "signin-body" }, passwordForm(pwc, mode, "")),
+          h("div", { class: "signin-head" }, brandLogo(52), t2, h("p", { class: "signin-sub", text: sub })),
+          h("div", { class: "signin-body" }, body),
           h("p", { class: "signin-foot" }, mode === "signup" ? "Already have an account? " : "Remembered it? ", h("a", { href: "#/", text: "Sign in" })),
           legalFoot())));
       t2.focus({ preventScroll: true });
@@ -675,7 +687,7 @@ function viewLogin(note) {
           h("input", { type: "hidden", name: "choice", value: c.id }), h("input", { type: "hidden", name: "next", value: nextHash }),
           h("label", { for: "signin-email", class: "small muted", text: "Email" }), em, human, send));
       } else {
-        var b = h("a", { class: "btn secondary signin-choice", href: "/auth/signin?choice=" + encodeURIComponent(c.id) + (nextHash ? "&next=" + encodeURIComponent(nextHash) : "") }, providerMark(c.id), h("span", { text: c.label }));
+        var b = providerButton(c, nextHash);
         parts.push(b); if (!first) first = b;
       }
     });

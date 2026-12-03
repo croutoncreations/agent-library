@@ -276,3 +276,43 @@ test("Chrome, app sign-in card: with one email method there is no switch", { ski
     await close();
   }
 });
+
+test("Chrome, app sign-up page: offers the installation's providers above the email form, and none when it has none", { skip: !haveChrome && "Chrome/puppeteer not installed", timeout: 60000 }, async () => {
+  const real = await (await fetch(`${APP}/auth/methods`)).json();
+  const withProviders = { ...real, choices: [{ id: "google", label: "Continue with Google" }, { id: "github", label: "Continue with GitHub" }, ...real.choices] };
+  for (const view of ["desktop", "mobile"]) {
+    const { page, errors, close } = await chromePage(view, { methods: withProviders });
+    await page.goto(APP + "/#/signup");
+    await page.waitForSelector(".signin-human input[name=cf-turnstile-response]");
+    assert.equal(await page.$eval("h1", (e) => e.textContent), "Create your account");
+    // Provider buttons first, in the installation's order, each a plain link to /auth/signin with no next.
+    assert.deepEqual(await page.$$eval(".signin-body > a.signin-choice", (as) => as.map((a) => [a.textContent, a.getAttribute("href")])),
+      [["Continue with Google", "/auth/signin?choice=google"], ["Continue with GitHub", "/auth/signin?choice=github"]]);
+    assert.equal(await page.$$eval(".signin-body > *", (els) => els.map((e) => e.className).join("|")),
+      "btn secondary signin-choice|btn secondary signin-choice|signin-or|row signin-email signin-password|small muted signin-email-note");
+    // The email form is unchanged: sign-up mode with the password minimum; the confirmation note is about it.
+    assert.equal(await page.$eval("form.signin-email input[name=mode]", (e) => e.value), "signup");
+    assert.equal(await page.$eval("#signin-pw", (e) => e.getAttribute("minlength")), "12");
+    assert.equal(await page.$eval("form.signin-email button[type=submit]", (b) => b.textContent), "Create account");
+    assert.equal(await page.$eval(".signin-email-note", (e) => e.textContent), "We'll email you a link to confirm your address.");
+    assert.doesNotMatch(await page.$eval(".signin-sub", (e) => e.textContent), /email/);
+    await shot(page, `app-signup-providers-${view}`);
+    if (view === "desktop") await shotLight(page, `app-signup-providers-${view}`);
+    // Reset stays a single form: no providers.
+    await page.goto(APP + "/#/reset-password");
+    await page.waitForFunction(() => document.querySelector("h1")?.textContent === "Reset your password");
+    assert.equal(await page.$$eval("a.signin-choice", (as) => as.length), 0);
+    assert.deepEqual(errors, []);
+    await close();
+  }
+  // An installation with no providers: the page is as before.
+  const { page, errors, close } = await chromePage("desktop");
+  await page.goto(APP + "/#/signup");
+  await page.waitForSelector(".signin-human input[name=cf-turnstile-response]");
+  assert.equal(await page.$$eval("a.signin-choice, .signin-or", (els) => els.length), 0);
+  assert.equal(await page.$eval(".signin-sub", (e) => e.textContent), "We'll email you a link to confirm your address.");
+  assert.equal(await page.$$eval(".signin-body > *", (els) => els.length), 1);
+  await shot(page, "app-signup-only-password-desktop");
+  assert.deepEqual(errors, []);
+  await close();
+});
