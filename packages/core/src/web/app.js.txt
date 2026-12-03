@@ -648,7 +648,7 @@ function viewLogin(note) {
       var providers = mode === "signup" ? choices.filter(function (c) { return !c.password && !c.email; }) : [];
       var body = providers.length
         ? providers.map(function (c) { return providerButton(c, ""); }).concat([h("div", { class: "signin-or", "aria-hidden": "true" }, "or"),
-          passwordForm(pwc, mode, ""), h("p", { class: "small muted signin-pw-links", text: "We'll email you a link to confirm your address." })])
+          passwordForm(pwc, mode, ""), h("p", { class: "small muted signin-email-note", text: "We'll email you a link to confirm your address." })])
         : [passwordForm(pwc, mode, "")];
       var sub = mode === "reset" ? "We'll email you a link to set a new password."
         : providers.length ? "One home for everything your agents make." : "We'll email you a link to confirm your address.";

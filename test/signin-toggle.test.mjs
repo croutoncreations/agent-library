@@ -289,12 +289,12 @@ test("Chrome, app sign-up page: offers the installation's providers above the em
     assert.deepEqual(await page.$$eval(".signin-body > a.signin-choice", (as) => as.map((a) => [a.textContent, a.getAttribute("href")])),
       [["Continue with Google", "/auth/signin?choice=google"], ["Continue with GitHub", "/auth/signin?choice=github"]]);
     assert.equal(await page.$$eval(".signin-body > *", (els) => els.map((e) => e.className).join("|")),
-      "btn secondary signin-choice|btn secondary signin-choice|signin-or|row signin-email signin-password|small muted signin-pw-links");
+      "btn secondary signin-choice|btn secondary signin-choice|signin-or|row signin-email signin-password|small muted signin-email-note");
     // The email form is unchanged: sign-up mode with the password minimum; the confirmation note is about it.
     assert.equal(await page.$eval("form.signin-email input[name=mode]", (e) => e.value), "signup");
     assert.equal(await page.$eval("#signin-pw", (e) => e.getAttribute("minlength")), "12");
     assert.equal(await page.$eval("form.signin-email button[type=submit]", (b) => b.textContent), "Create account");
-    assert.equal(await page.$eval(".signin-pw-links", (e) => e.textContent), "We'll email you a link to confirm your address.");
+    assert.equal(await page.$eval(".signin-email-note", (e) => e.textContent), "We'll email you a link to confirm your address.");
     assert.doesNotMatch(await page.$eval(".signin-sub", (e) => e.textContent), /email/);
     await shot(page, `app-signup-providers-${view}`);
     if (view === "desktop") await shotLight(page, `app-signup-providers-${view}`);
