@@ -62,7 +62,15 @@ export const noLifecycle = {
    * An invitation was created; acceptUrl is the one-time link. Hosted returns { emailed: true } if it was sent, or
    * { emailed: false, failed: true } if sending was expected but didn't happen (the page then says so).
    */
-  async inviteCreated() {}
+  async inviteCreated() {},
+  /**
+   * A first sign-in created a person (identity/signup-source.js), after its signup_sources row was written:
+   * { principal_id, email, created_at, method, surface ("app" | "assistant" | "app_connect"), client_name, client_host,
+   * invited (0/1), utm_source, utm_medium, utm_campaign, utm_term, utm_content, referrer_host, landing_path }.
+   * Every value but principal_id and created_at may be null, and all of them are untrusted: treat as plain text.
+   * `stored` says whether the signup_sources row was written (best effort). Runs after the response (waitUntil).
+   */
+  async accountCreated() {}
 };
 
 export const logMailer = { async send(m) { console.log("mail_not_sent", JSON.stringify({ to_domain: String(m?.to ?? "").split("@")[1] ?? null, subject: m?.subject ?? null })); } };
@@ -83,6 +91,17 @@ export function resolveAdapters(a = {}) {
 }
 const RESOLVED_DEFAULTS = resolveAdapters();
 
+// The request's ExecutionContext.waitUntil, so work the response doesn't need (a notification) can finish after it.
+const WAIT_UNTIL = Symbol("waitUntil");
+export function withWaitUntil(env, ctx) {
+  return typeof ctx?.waitUntil === "function" ? { ...env, [WAIT_UNTIL]: (p) => ctx.waitUntil(p) } : env;
+}
+/** Run a lifecycle hook after the response when the runtime allows (waitUntil), else now. Never throws. */
+export async function notifyLater(env, hook, ...args) {
+  const p = notify(env, hook, ...args);
+  if (typeof env?.[WAIT_UNTIL] === "function") { env[WAIT_UNTIL](p); return null; }
+  return p;
+}
 export function withAdapters(env, adapters) {
   return env && env[ADAPTERS] === adapters ? env : { ...env, [ADAPTERS]: adapters };
 }

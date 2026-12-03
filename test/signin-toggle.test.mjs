@@ -297,8 +297,10 @@ test("Chrome, app sign-up page: offers the installation's providers above the em
     await page.waitForSelector(".signin-human input[name=cf-turnstile-response]");
     assert.equal(await page.$eval("h1", (e) => e.textContent), "Create your account");
     // Provider buttons first, in the installation's order, each a plain link to /auth/signin with no next.
+    // Each link carries the visit's sign-up source (here only the first route: no campaign tags or referrer).
+    const src = "&src=" + encodeURIComponent(JSON.stringify({ landing: "#/signup" }));
     assert.deepEqual(await page.$$eval(".signin-body > a.signin-choice", (as) => as.map((a) => [a.textContent, a.getAttribute("href")])),
-      [["Continue with Google", "/auth/signin?choice=google"], ["Continue with GitHub", "/auth/signin?choice=github"]]);
+      [["Continue with Google", "/auth/signin?choice=google" + src], ["Continue with GitHub", "/auth/signin?choice=github" + src]]);
     assert.equal(await page.$$eval(".signin-body > *", (els) => els.map((e) => e.className).join("|")),
       "btn secondary signin-choice|btn secondary signin-choice|signin-or|row signin-email signin-password|small muted signin-email-note");
     // The email form is unchanged: sign-up mode with the password minimum; the confirmation note is about it.
