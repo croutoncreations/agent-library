@@ -495,6 +495,7 @@ function route() {
   var p = location.hash.replace(/^#\/?/, "").replace(/\?.*$/, "").split("/").filter(Boolean).map(decodeURIComponent);
   if (S.offline) return offlineRoute();
   if (!S.me) { var n = S.note || ""; S.note = ""; return viewLogin(n); }
+  if (p[0] === "cli") return viewCliLogin(p[1]);
   if (p[0] === "settings" && p[1] === "publishing") return viewPublishingApps();
   if (p[0] === "settings" && p[1] === "device") return viewDevice();
   if (p[0] === "apps" || (p[0] === "settings" && p[1] === "apps")) return viewApps();
@@ -3067,6 +3068,44 @@ async function viewTokens() {
     h("details", null, h("summary", { text: "Create a token" }), h("div", { class: "card" }, form)), tokenBox,
     h("details", null, h("summary", { text: "Backup" }), h("div", { class: "card" }, h("p", { class: "muted small", text: "Download a JSON backup of a project's documents and history." }), h("div", { class: "row" }, bproj, backupBtn), bmsg)));
   load().then(function () { projects.filter(function (p) { return !p.role || p.role === "owner" || p.role === "admin"; }).forEach(function (p) { bproj.append(h("option", { value: p.id, text: p.title })); }); });
+}
+
+// ---------- CLI device sign-in (browser approval; never receives the CLI bearer key) ----------
+async function viewCliLogin(code) {
+  if (!code) {
+    var entry = h("input", { "aria-label": "CLI code", placeholder: "ABCD-2345", maxLength: 9, required: true });
+    shell([{t:"Connect CLI"}], h("h1", null, "Connect Agent Library CLI"), h("p", null, "Enter the code shown in your terminal. Only continue if you started this sign-in."),
+      h("form", {onsubmit:function(e){e.preventDefault();location.hash="#/cli/"+enc(entry.value.trim().toUpperCase());}}, h("label",null,"Sign-in code",entry), h("button",{type:"submit"},"Continue")));
+    return;
+  }
+  var box=h("div", {class:"card"}, h("p",null,"Loading sign-in request…"));
+  shell([{t:"Connect CLI"}], h("h1",null,"Connect Agent Library CLI"), box);
+  try {
+    var result=await Promise.all([api("GET","/api/cli/device/"+enc(code)),api("GET","/api/projects"),api("GET","/api/workspaces")]);
+    var request=result[0], projects=result[1].projects || [], ws=h("select",{"aria-label":"Workspace"}), host=h("div"), picker;
+    var groups=[];projects.forEach(function(p){if(!groups.some(function(w){return w.id===p.workspace_id;}))groups.push({id:p.workspace_id,name:((result[2].workspaces||[]).find(function(w){return w.id===p.workspace_id;})||{}).name||p.workspace_id});});
+    groups.forEach(function(w){ws.appendChild(h("option",{value:w.id,text:w.name}));});
+    function fill(){picker=scopePicker(projects.filter(function(p){return p.workspace_id===ws.value;}),[]);host.replaceChildren(picker.el);}
+    ws.onchange=function(){fill();loadLife();};fill();
+    async function loadLife(){var selected=ws.value;try{var usage=await api("GET","/api/workspaces/"+enc(selected)+"/usage");if(ws.value!==selected)return;var max=usage.max_key_lifetime_days?usage.max_key_lifetime_days.limit:null;var keep=life.value;life.replaceChildren.apply(life,[1,7,30,90,365,"never"].filter(function(d){return max==null||(d!=="never"&&d<=max);}).map(function(d){return h("option",{value:String(d),text:d==="never"?"Never expires":d+" days"});}));life.value=keep;if(!life.value)life.value="1";}catch(err){/* approval still validates the plan */}}
+
+    var confirmed=h("input",{type:"checkbox",required:true,"aria-label":"Code matches my CLI"});
+    var life=h("select",{"aria-label":"Connection lifetime"},[1,7,30,90,365,"never"].map(function(d){return h("option",{value:String(d),text:d==="never"?"Never expires":d+" days"});}));life.value="7";loadLife();
+    var msg=h("p",{class:"msg",role:"status"}), approve=h("button",{type:"submit"},"Connect CLI");
+    var form=h("form",{onsubmit:async function(e){e.preventDefault();if(!confirmed.checked)return;approve.disabled=true;try{
+      var scope=picker.value();if(!scope.length)throw new Error("Select at least one project.");
+      await api("POST","/api/cli/device/"+enc(code)+"/approve",{confirm_code:true,projects:scope,lifetime_days:life.value==="never"?"never":Number(life.value)});
+      box.replaceChildren(h("h2",null,"CLI connected"),h("p",null,"Return to your terminal. You can manage this connection under Connections → API keys."));
+    }catch(err){msg.textContent=err.message;approve.disabled=false;}}},
+      h("p",null,"Signed in as ",h("strong",{text:request.account.email})),
+      h("p",null,"Requested from ",h("strong",{text:request.requester.ip})," at ",h("span",{text:new Date(request.requester.created_at).toLocaleString()})),
+      h("p",null,"Only continue if you started this sign-in. Match this code with the code in your terminal:"),h("pre",{class:"token",text:request.code}),
+      h("label",{class:"check"},confirmed,h("span",null,"This code matches my CLI")),
+      h("label",null,"Workspace",ws),host,h("label",null,"Connection lifetime",life),
+      h("p",{class:"muted"},"Your account email will be shared with this CLI. The CLI gets only the project access you select. Review permission is separate and can be granted in Connections."),msg,
+      h("div",{class:"row"},approve,h("button",{type:"button",class:"secondary",onclick:async function(){try{await api("POST","/api/cli/device/"+enc(code)+"/deny",{});box.replaceChildren(h("h2",null,"Sign-in cancelled"));}catch(err){msg.textContent=err.message;}}},"Cancel")));
+    box.replaceChildren(form);
+  } catch(err) {box.replaceChildren(stateBox("error","alert","Can't connect the CLI",err.message));}
 }
 
 // ---------- settings: API keys (alk_ credentials for REST clients such as Muse) ----------

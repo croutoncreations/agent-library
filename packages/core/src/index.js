@@ -1,3 +1,4 @@
+import { cleanupDeviceRequests, deviceAction } from "./cli/device.js";
 import { TEXT_WRITE_BODY_BYTES } from "./text-limits.js";
 import { adapters, notify, resolveAdapters, withAdapters } from "./adapters.js";
 import { PASSWORD_MIN } from "./identity/password.js";
@@ -211,6 +212,13 @@ function legalLinks(env) {
   await enforceRate(ctx, m !== "GET" && m !== "HEAD");
   const key = () => idemKey(req.headers.get("idempotency-key"));
   const seg = path.split("/").slice(2);
+  if (seg[0] === "cli" && seg[1] === "device" && seg[2] && seg.length <= 4) {
+    requireHuman(ctx);
+    if (seg.length === 3 && m === "GET") return json(await deviceAction(ctx, seg[2], "read"));
+    if (seg.length === 4 && m === "POST" && ["approve", "deny"].includes(seg[3]))
+      return json(await deviceAction(ctx, seg[2], seg[3], await body(req, 4096)), seg[3] === "approve" ? 201 : 200);
+    throw new HttpError(405, "method_not_allowed", "Method not allowed");
+  }
   if (seg[0] === "search" && seg[1] === "status" && seg.length === 2 && m === "GET") { requireHuman(ctx); return json({ready: await rsReady(env)}); }
   if (seg[0] === "search" && seg.length === 1 && m === "GET") { requireHuman(ctx); return json(await searchArtifacts(ctx, rsQuery(url.searchParams))); }
   if (seg[0] === "me" && m === "GET") return json({ principal: ctx.principal, csrf: ctx.csrf ?? null, api_base: ctx.env.MCP_HOST ? originFor(ctx.env.MCP_HOST) + "/v1" : null, multi_user: multiUser(ctx.env) });
@@ -454,6 +462,8 @@ var coreWorker = {
     // Search index bootstrap and repair: re-indexes what the completeness probe reports missing (migration 0031 empties the index).
     ctx.waitUntil(rebuildSearchIndex(env).then((r) => { if (r.processed) console.log("search_rebuild", JSON.stringify(r)); },
       (e) => console.error(JSON.stringify({ event: "search_rebuild_failed", message: String(e?.message ?? e).slice(0, 200) }))));
+    // CLI sign-in requests expire independently of the long-lived credentials they approved.
+    ctx.waitUntil(cleanupDeviceRequests(env));
     // Database size: one log line per run, optional warning at DB_SIZE_WARN_BYTES (cleanup.js recordDbSize never throws).
     ctx.waitUntil(recordDbSize(env));
   },

@@ -75,7 +75,7 @@ for (const kind of Object.keys(kinds)) test(`/v1 ${kind}: create and save by upl
   const { b, f } = await v1Upload(k.secret, kind, source[kind]);
   // put_url is same-origin, relative, under /v1, and worked as returned with the same bearer.
   assert.equal(b.json.put_url, `/v1/projects/${PA}/uploads/${b.json.upload_id}/content`);
-  assert.equal(b.json.instructions, `PUT the raw bytes to put_url with the same API key, then POST to /v1/projects/${PA}/uploads/${b.json.upload_id}/finish with an Idempotency-Key header. Text must be UTF-8.`);
+  assert.equal(b.json.instructions, `PUT the raw bytes to put_url with the same API key, then POST to /v1/projects/${PA}/uploads/${b.json.upload_id}/finish with an Idempotency-Key header. Text must be UTF-8; binaries must match their declared type.`);
   assert.equal(f.status, 200, JSON.stringify(f.json));
   assert.equal(f.json.revision, 1); assert.equal(f.json.size, Buffer.byteLength(source[kind]));
   const id = f.json.artifact_id, file = `/v1/projects/${PA}/files/${id}`;
@@ -245,14 +245,14 @@ test("/v1 uploads: begin, PUT and finish each cost one write-rate unit", async (
   assert.equal(writes() - w2, 1, "finish");
 });
 
-test("/v1 uploads: binary types and request fields cannot open binary uploads", async () => {
+test("/v1 uploads: unsupported MIME and request fields cannot override supported upload types", async () => {
   const k = await rw();
   const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
   for (const extra of [{}, { allowText: true, allowBinary: true }]) {
-    const r = await call("POST", uploads(PA), { token: k.secret, idem: key(), body: { title: "Synthetic image", mime: "image/png", size: png.length, sha256: sha256(png), ...extra } });
-    assert.equal(r.status, 415); assert.equal(r.json.error.code, "unsupported_type"); assert.equal(r.json.error.message, TEXT_ALLOWED);
+    const r = await call("POST", uploads(PA), { token: k.secret, idem: key(), body: { title: "Synthetic image", mime: "application/x-unsupported", size: png.length, sha256: sha256(png), ...extra } });
+    assert.equal(r.status, 415); assert.equal(r.json.error.code, "unsupported_type"); assert.match(r.json.error.message, /Allowed:/);
   }
-  assert.equal(sql("SELECT COUNT(*) AS n FROM uploads WHERE mime = 'image/png'")[0].n, 0);
+  assert.equal(sql("SELECT COUNT(*) AS n FROM uploads WHERE mime = 'application/x-unsupported'")[0].n, 0);
 });
 
 test("/v1 uploads: size, checksum, length, UTF-8 and document errors match the app API", async () => {

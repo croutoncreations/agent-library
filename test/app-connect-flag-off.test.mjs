@@ -101,12 +101,12 @@ const ALLOWED_OFF = `Allowed: ${BINARIES}, text/markdown, text/html`;
 const NOT_FOUND = { status: 404, code: "not_found", message: "Not found" };
 const LEGACY_INSTRUCTIONS_OFF = "Agent Library: project-scoped Markdown and HTML documents, plus binary artifacts. Saves require expected_revision; mutations require idempotency_key. When saving, creating or restoring a document (tools with a change_note field), always set change_note to one line on why; the owner reads it in History. Large text uses upload_begin \u2192 HTTP PUT raw UTF-8 \u2192 upload_finish; this needs an HTTP-capable client.";
 
-test("app API and /v1 with the flag off: the 415 list names Markdown and HTML only; JSON/CSV begin is 404 whatever its size; nothing written", async () => {
+test("app API and /v1 with the flag off: the 415 list includes binaries plus Markdown and HTML; JSON/CSV begin is 404 whatever its size; nothing written", async () => {
   const before = rowCounts();
   const a = await owner.req("POST", "/api/projects/off-test/uploads", { title: "x", mime: "text/plain", size: 1, sha256: sha256("x") });
   assert.deepEqual([a.status, a.body.error.code, a.body.error.message], [415, "unsupported_type", ALLOWED_OFF]);
   const v = await v1("POST", "/projects/off-test/uploads", { body: { title: "x", mime: "text/plain", size: 1, sha256: sha256("x") } });
-  assert.deepEqual([v.status, v.json.error.code, v.json.error.message], [415, "unsupported_type", "Allowed: text/markdown, text/html"]);
+  assert.deepEqual([v.status, v.json.error.code, v.json.error.message], [415, "unsupported_type", ALLOWED_OFF]);
   for (const mime of ["application/json", "text/csv"]) for (const size of [2, 10 * 1024 * 1024 + 1]) {
     const r = await owner.req("POST", "/api/projects/off-test/uploads", { title: "x", mime, size, sha256: sha256("{}") });
     assert.deepEqual([r.status, r.body.error], [404, { code: "not_found", message: "Not found" }], `app ${mime} ${size}`);
