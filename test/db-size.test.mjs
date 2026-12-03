@@ -135,7 +135,7 @@ test("cron: the database-size step runs alongside the other steps, and its failu
     const DB = { prepare: (q) => q === "SELECT 1" ? w.DB.prepare(q) : ({ bind: () => ({ run: fail, all: fail, first: fail }), run: fail, all: fail, first: fail }), batch: fail };
     await worker.scheduled({}, { DB, DB_SIZE_WARN_BYTES: String(5 * GB) }, { waitUntil: (p) => waits.push(p) });
     const settled = await Promise.allSettled(waits);
-    assert.equal(waits.length, 7, "cleanup, reconcile, retention, project purge, workspace purge, search rebuild, db size");
+    assert.equal(waits.length, 8, "cleanup, reconcile, retention, project purge, workspace purge, search rebuild, CLI device expiry, db size");
     assert.ok(logs.some((l) => /"event":"db_size"/.test(l) && /"size_bytes":7516192768/.test(l)), logs.join("\n"));
     assert.ok(logs.some((l) => /"event":"db_size_warning"/.test(l)), logs.join("\n"));
     assert.ok(errors.some((e) => /"event":"retention_failed"/.test(e)), "retention ran and reported its own failure");

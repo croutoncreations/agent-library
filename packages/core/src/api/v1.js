@@ -1,3 +1,4 @@
+import { handleDevicePublic } from "../cli/device.js";
 import { TEXT_WRITE_BODY_BYTES } from "../text-limits.js";
 import { readOnlyError } from "../tenancy.js";
 import { verifyApiKey } from "./credentials.js";
@@ -5,7 +6,7 @@ import { agentRate, limitsFor, rateLimit } from "../auth.js";
 import { appOrigin, artifactWebUrl, previewWebUrl, projectWebUrl } from "../links.js";
 import { addressLinksResponse, projectPaths, resolveProjectRef } from "../paths.js";
 import { __name } from "../runtime.js";
-import { RT_KINDS_ALL, RT_KINDS_DOCS, appConnectEnabled, chQuery, connectionInfo, createFile, createFolder, createFromTemplate, createMarkdown, diffRevisions, getArtifact, history, listArtifacts, listChanges, listFolders, listTemplates, metaHistory, readRecords, readTextChunk, requireAppConnect, restoreMetadata, restoreRevision, rsQuery, rtQuery, saveFile, saveMarkdown, searchArtifacts } from "../service.js";
+import { RT_KINDS_ALL, RT_KINDS_DOCS, appConnectEnabled, chQuery, connectionInfo, createFile, createFolder, createFromTemplate, createMarkdown, diffRevisions, getArtifact, history, listArtifacts, listChanges, listFolders, listTemplates, metaHistory, readRecords, readTextChunk, requireAppConnect, restoreMetadata, restoreRevision, rsQuery, rtQuery, saveFile, saveMarkdown, searchArtifacts, updateMetadata } from "../service.js";
 import { listProposals, readProposal, reviewProposal, reviewRevision, serveProposalContent, withdrawProposal } from "../review/service.js";
 import { addFavorite, listFavorites, removeFavorite } from "../favorites/service.js";
 import { serveContent, uploadBegin, uploadFinish, uploadPut } from "../uploads.js";
@@ -15,6 +16,7 @@ var MAX_BODY2 = 65e5;
 var SEG = "([A-Za-z0-9_-]{1,64})";
 var R2 = {
   connectionInfo: /^\/v1\/connection-info$/,
+  me: /^\/v1\/me$/,
   search: /^\/v1\/search$/,
   favorites: /^\/v1\/favorites$/,
   favorite: new RegExp(`^/v1/favorites/${SEG}/${SEG}$`),
@@ -117,6 +119,7 @@ async function route2(req, env, url, requestId, seen = {}) {
     if (![301, 302, 307, 308].includes(code)) throw new HttpError(400, "invalid_input", "code must be 301, 302, 307 or 308");
     return new Response(null, { status: code, headers: { location: "https://redirect-probe.invalid/v1/projects", "cache-control": "no-store" } });
   }
+  if (path === "/v1/auth/device" || path === "/v1/auth/device/poll") return handleDevicePublic(req, env, path);
   const ac = appConnectEnabled(env);
   const known = Object.entries(R2).some(([name, re]) => (ac || name !== "records") && re.test(path));
   if (!known) throw new HttpError(404, "not_found", "Not found");
@@ -147,6 +150,11 @@ async function route2(req, env, url, requestId, seen = {}) {
   if (R2.search.test(path)) {
     if (m !== "GET") throw new HttpError(405,"method_not_allowed","Method not allowed");
     return json(await searchArtifacts({ env, requestId, apiCredential: true, principal: { id: k.principalId, kind: "agent" }, grant: { id: k.credentialId } }, rsQuery(url.searchParams)));
+  }
+  if (R2.me.test(path)) {
+    if (m !== "GET") throw new HttpError(405, "method_not_allowed", "Method not allowed");
+    if (url.search) throw new HttpError(400, "invalid_input", "This identity endpoint accepts no parameters");
+    return json({ account: { email: k.creatorEmail }, connection: { id: k.credentialId, label: k.label } }, 200, { "cache-control": "no-store" });
   }
   if (R2.connectionInfo.test(path)) {
     if (m !== "GET") throw new HttpError(405, "method_not_allowed", "Method not allowed");
@@ -243,6 +251,11 @@ async function route2(req, env, url, requestId, seen = {}) {
         content_path: `/v1/projects/${pid}/files/${fid}/content?revision=${r.revision.rev}`
       }, 200, { etag: `"${r.revision.sha256}"` });
     }
+    if (m === "PATCH") {
+      writeAllowed(k, pid);
+      const r = await updateMetadata(projectCtx(env, k, requestId, pid), pid, fid, await readJson(req), idemKey(req.headers.get("idempotency-key")));
+      return json(r.body, r.status);
+    }
     if (m === "PUT") {
       writeAllowed(k, pid);
       const key = idemKey(req.headers.get("idempotency-key"));
@@ -287,7 +300,7 @@ async function route2(req, env, url, requestId, seen = {}) {
     throw new HttpError(405, "method_not_allowed", "Method not allowed");
   }
   // Text uploads (begin, raw PUT, finish). The shared handlers get the server-built API-key context; text is enabled
-  // here, binary is not (API keys have no binary write). The PUT was charged to the write rate limit above.
+  // here, binary uses the same authorization, review and quota gates. The PUT was charged to the write rate limit above.
   if (g = R2.uploads.exec(path)) {
     const pid = g[1];
     if (m !== "POST") throw new HttpError(405, "method_not_allowed", "Method not allowed");
@@ -295,9 +308,9 @@ async function route2(req, env, url, requestId, seen = {}) {
     const key = idemKey(req.headers.get("idempotency-key"));
     const transfer = (uploadId) => ({
       put_url: `/v1/projects/${pid}/uploads/${uploadId}/content`,
-      instructions: `PUT the raw bytes to put_url with the same API key, then POST to /v1/projects/${pid}/uploads/${uploadId}/finish with an Idempotency-Key header. Text must be UTF-8.`
+      instructions: `PUT the raw bytes to put_url with the same API key, then POST to /v1/projects/${pid}/uploads/${uploadId}/finish with an Idempotency-Key header. Text must be UTF-8; binaries must match their declared type.`
     });
-    const r = await uploadBegin(projectCtx(env, k, requestId, pid), pid, await readJson(req), key, { allowText: true, allowBinary: false, transfer });
+    const r = await uploadBegin(projectCtx(env, k, requestId, pid), pid, await readJson(req), key, { allowText: true, allowBinary: true, transfer });
     return json(r.body, r.status);
   }
   if (g = R2.uploadContent.exec(path)) {

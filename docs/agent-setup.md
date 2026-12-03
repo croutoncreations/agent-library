@@ -30,6 +30,10 @@ Connections see files (images, PDFs, videos and other uploads), not just documen
 
 Connections approved before files were offered (including a consent page opened before the upgrade and submitted after it) keep documents only, as their consent page said: files are absent for every tool, including history, diff and restore. Settings → Connections marks them **Documents only**. Reconnect the app to include files.
 
+## Command-line client
+
+The native [Agent Library CLI](https://github.com/croutoncreations/agent-library-cli) supports browser/device-code login and existing API keys, file transfers, history, metadata and review. See [CLI authentication](cli-auth.md) for the device authorization contract. API keys remain agent connections: project access, review gates and the no-self-review rule apply.
+
 ## HTTP API
 
 Under **Connections → API keys**, create one key per agent or script, with an expiry and read or read/write access to specific projects. The key is shown once. Store it in your agent's secret store, never in Git or a prompt, and send it as `Authorization: Bearer <key>` to `https://YOUR_MCP_HOST/v1`. Keys can only use their projects; they can't manage other keys or connections.
@@ -40,18 +44,18 @@ Routes (all under `https://YOUR_MCP_HOST`):
 |---|---|---|
 | `/v1/projects` | GET | projects this key can use |
 | `/v1/projects/{project}/files` | GET, POST | list or search; create a document |
-| `/v1/projects/{project}/files/{file}` | GET, PUT | read; save a new revision (send `expected_revision`) |
+| `/v1/projects/{project}/files/{file}` | GET, PUT, PATCH | read; update metadata with `expected_meta_version`; save a new revision (send `expected_revision`) |
 | `/v1/projects/{project}/files/{file}/content` | GET | raw bytes or text of a revision |
 | `/v1/projects/{project}/files/{file}/text` | GET | a long text document in revision-pinned chunks ([chunked reads](chunked-reads.md)) |
 | `…/files/{file}/revisions`, `…/diff`, `…/revisions/{n}/restore` | GET, GET, POST | version history |
 | `…/files/{file}/meta-versions`, `…/meta-versions/{n}/restore` | GET, POST | title, folder and tag history |
 | `/v1/projects/{project}/folders`, `…/files/{file}/records` | GET (+POST folders) | folders and data records (with App Connect enabled) |
-| `/v1/projects/{project}/uploads` | POST | start a text upload (Markdown, HTML, JSON or CSV, up to 10 MiB of UTF-8) |
+| `/v1/projects/{project}/uploads` | POST | start a text or binary upload (text up to 10 MiB; binary plan limit) |
 | `/v1/projects/{project}/uploads/{upload}/content` | PUT | the raw bytes, with the same API key |
 | `/v1/projects/{project}/uploads/{upload}/finish` | POST | validate and publish one version |
 | `/v1/favorites`, `/v1/favorites/{project}/{file}` | GET; PUT, DELETE | the key creator's [favorites](#favorites) in the key's projects |
 
-An upload sends a document as raw bytes rather than inside JSON, so escaping can't push a valid document over the request limit. Begin takes `mime`, exact `size`, lowercase `sha256`, and either `title` (new document) or `artifact_id` + `expected_revision` (new version), and returns a relative `put_url`. API keys can't upload binary files.
+An upload sends a document as raw bytes rather than inside JSON, so escaping can't push a valid document over the request limit. Begin takes `mime`, exact `size`, lowercase `sha256`, and either `title` (new document) or `artifact_id` + `expected_revision` (new version), and returns a relative `put_url`. API keys can upload binary files using the same flow; binaries follow the plan file limit and signature validation.
 
 Writes need an `Idempotency-Key` header, except the upload PUT of raw bytes (begin and finish need one). Request and response shapes are in `packages/core/src/api/v1.js`, and `test/api-v1.test.mjs` has working examples. Don't log request headers.
 

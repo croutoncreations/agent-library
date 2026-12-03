@@ -52,9 +52,9 @@ function auditStmt(env, ctx, projectId, action, objectId, result, gate, gatePara
   if (gate) return env.DB.prepare(`INSERT INTO audits (at, actor_id, project_id, action, object_id, result, request_id) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${gate}`).bind(nowIso(), ctx.principal.id, projectId, action, objectId, result, ctx.requestId, ...gateParams);
   return env.DB.prepare("INSERT INTO audits (at, actor_id, project_id, action, object_id, result, request_id) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(nowIso(), ctx.principal.id, projectId, action, objectId, result, ctx.requestId);
 }
-async function insertKey(ctx, label, days, scope, replacesId) {
+async function insertKey(ctx, label, days, scope, replacesId, device = null) {
   const env = ctx.env;
-  const secret = randomId("alk", 32);
+  const secret = device ? null : randomId("alk", 32);
   const id = randomId("akey", 12);
   const principalId = randomId("agt");
   await checkLifetime(env, scope.workspaceId, days);
@@ -62,19 +62,27 @@ async function insertKey(ctx, label, days, scope, replacesId) {
   // Connected-agents limit (Phase 4), checked in the INSERT; the rows after it are gated on the key existing.
   const lg = await limitGuard(env, scope.workspaceId, { agents: 1 });
   const exists = "EXISTS (SELECT 1 FROM api_credentials WHERE id = ?)";
+  // A device may be approved exactly once, by the signed-in person, before expiry.
+  // Recheck project roles inside the same transaction that inserts the key.
+  const dg = device ? { sql: `EXISTS (SELECT 1 FROM cli_device_requests d WHERE d.id = ? AND d.token_hash = ? AND d.status = 'pending' AND d.expires_at > ?
+    AND (d.expected_email IS NULL OR d.expected_email = (SELECT lower(email) FROM principals WHERE id = ?)))
+    AND ${scope.map((s) => memberRoleSql("?", s.can_write ? "member" : "viewer", "?", false)).join(" AND ")}`,
+    params: [device.id, device.token_hash, nowMs(), ctx.principal.id, ...scope.flatMap((s) => [ctx.principal.id, s.project_id])] } : {sql: "1", params: []};
   const [prin] = await env.DB.batch([
     // The agent principal is written only while the limit has room; the key row needs it (principal_id).
-    env.DB.prepare(`INSERT INTO principals (id, kind, issuer, subject, label, created_at) SELECT ?, 'agent', 'agent-library-api', ?, ?, ? WHERE ${lg.sql}`).bind(principalId, principalId, label, nowIso(), ...lg.params),
+    env.DB.prepare(`INSERT INTO principals (id, kind, issuer, subject, label, created_at) SELECT ?, 'agent', 'agent-library-api', ?, ?, ? WHERE ${lg.sql} AND ${dg.sql}`).bind(principalId, principalId, label, nowIso(), ...lg.params, ...dg.params),
     env.DB.prepare(`INSERT INTO api_credentials (id, owner_principal_id, principal_id, label, token_hash, created_at, expires_at, replaces_id, workspace_id, created_by)
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM principals WHERE id = ?)`).bind(id, ctx.principal.id, principalId, label, await sha256Hex(secret), nowIso(), expires, replacesId, scope.workspaceId, ctx.principal.id, principalId),
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM principals WHERE id = ?)`).bind(id, ctx.principal.id, principalId, label, device ? device.token_hash : await sha256Hex(secret), nowIso(), expires, replacesId, scope.workspaceId, ctx.principal.id, principalId),
     ...scope.map((s) => env.DB.prepare(`INSERT INTO api_credential_projects (credential_id, project_id, can_write) SELECT ?, ?, ? WHERE ${exists}`).bind(id, s.project_id, s.can_write ? 1 : 0, id)),
-    ...scope.map((s) => auditStmt(env, ctx, s.project_id, replacesId ? "apikey.replace" : "apikey.create", id, s.can_write ? "ok:read_write" : "ok:read", exists, [id]))
+    ...scope.map((s) => auditStmt(env, ctx, s.project_id, replacesId ? "apikey.replace" : "apikey.create", id, s.can_write ? "ok:read_write" : "ok:read", exists, [id])),
+    ...device ? [env.DB.prepare("UPDATE cli_device_requests SET status = 'approved', credential_id = ?, approved_by = ? WHERE id = ? AND status = 'pending' AND " + exists).bind(id, ctx.principal.id, device.id, id)] : []
   ]);
   if (!prin.meta.changes) {
+    if (device && !await env.DB.prepare(`SELECT 1 FROM cli_device_requests WHERE id = ? AND status = 'pending' AND expires_at > ?`).bind(device.id, nowMs()).first()) throw new HttpError(409, "request_consumed", "This sign-in request expired or was already decided");
     await explainLimit(env, scope.workspaceId, { agents: 1 }, lg.limits);
     throw new HttpError(409, "conflict", "The key couldn't be created; try again");
   }
-  return { id, label, expires_at: new Date(expires).toISOString(), projects: scope.map((s) => ({ project_id: s.project_id, access: s.can_write ? "read_write" : "read" })), secret };
+  return { id, label, expires_at: new Date(expires).toISOString(), projects: scope.map((s) => ({ project_id: s.project_id, access: s.can_write ? "read_write" : "read" })), ...secret ? {secret} : {} };
 }
 async function createApiKey(ctx, input) {
   requireHuman(ctx);
@@ -82,6 +90,12 @@ async function createApiKey(ctx, input) {
   const days = lifetime(input?.lifetime_days);
   const scope = await validateScope(ctx.env, ctx.principal.id, input?.projects);
   return insertKey(ctx, label, days, scope, null);
+}
+async function createDeviceKey(ctx, input, device) {
+  requireHuman(ctx);
+  const days = lifetime(input?.lifetime_days);
+  const scope = await validateScope(ctx.env, ctx.principal.id, input?.projects);
+  return insertKey(ctx, "Agent Library CLI", days, scope, null, device);
 }
 async function ownKey(ctx, id) {
   // The creator, or an admin of the key's workspace, manages a key. Anyone else gets 404.
@@ -181,7 +195,7 @@ async function verifyApiKey(env, authz) {
     "Malformed or unknown credential",
     { reason: m[1].startsWith("alk_") ? "alk_wrong_length_or_chars" : "not_alk_shape" }
   );
-  const row = await env.DB.prepare("SELECT * FROM api_credentials WHERE token_hash = ?").bind(await sha256Hex(m[1])).first();
+  const row = await env.DB.prepare("SELECT k.*, (SELECT email FROM principals WHERE id = COALESCE(k.created_by, k.owner_principal_id)) AS creator_email FROM api_credentials k WHERE token_hash = ?").bind(await sha256Hex(m[1])).first();
   if (!row) throw new HttpError(401, "unauthenticated", "Malformed or unknown credential", { reason: "unknown_key" });
   if (row.revoked_at !== null) throw new HttpError(401, "credential_revoked", "Credential revoked", { reason: "revoked", key_id: row.id });
   if (row.expires_at <= nowMs()) throw new HttpError(401, "credential_expired", "Credential expired", { reason: "expired", key_id: row.id });
@@ -208,6 +222,7 @@ async function verifyApiKey(env, authz) {
     ownerId: row.owner_principal_id,
     // The person the key acts for (its creator; keys from before created_by existed: the owner). Favorites are theirs.
     creatorId: row.created_by ?? row.owner_principal_id,
+    creatorEmail: row.creator_email,
     workspaceId: row.workspace_id ?? `wsp_${row.owner_principal_id}`,
     principalId: row.principal_id,
     label: row.label,
@@ -215,4 +230,4 @@ async function verifyApiKey(env, authz) {
   };
 }
 
-export { API_KEYS_LIST_MAX, createApiKey, listApiKeys, replaceApiKey, revokeApiKey, setApiKeyScope, verifyApiKey };
+export { API_KEYS_LIST_MAX, createDeviceKey, createApiKey, listApiKeys, replaceApiKey, revokeApiKey, setApiKeyScope, verifyApiKey };

@@ -245,12 +245,12 @@ test("/v1 uploads: begin, PUT and finish each cost one write-rate unit", async (
   assert.equal(writes() - w2, 1, "finish");
 });
 
-test("/v1 uploads: binary types and request fields cannot open binary uploads", async () => {
+test("/v1 uploads: unsupported MIME and request fields cannot override supported upload types", async () => {
   const k = await rw();
   const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
   for (const extra of [{}, { allowText: true, allowBinary: true }]) {
-    const r = await call("POST", uploads(PA), { token: k.secret, idem: key(), body: { title: "Synthetic image", mime: "image/png", size: png.length, sha256: sha256(png), ...extra } });
-    assert.equal(r.status, 415); assert.equal(r.json.error.code, "unsupported_type"); assert.equal(r.json.error.message, TEXT_ALLOWED);
+    const r = await call("POST", uploads(PA), { token: k.secret, idem: key(), body: { title: "Synthetic image", mime: "application/x-unsupported", size: png.length, sha256: sha256(png), ...extra } });
+    assert.equal(r.status, 415); assert.equal(r.json.error.code, "unsupported_type"); assert.match(r.json.error.message, /Allowed:/);
   }
   assert.equal(sql("SELECT COUNT(*) AS n FROM uploads WHERE mime = 'image/png'")[0].n, 0);
 });
