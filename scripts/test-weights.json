@@ -82,6 +82,7 @@
   "served-content-type.test.mjs": 1,
   "service-read-records.test.mjs": 1,
   "signin-toggle.test.mjs": 12,
+  "signup-source.test.mjs": 14,
   "single-pass-uploads.test.mjs": 11,
   "smoke-setup.test.mjs": 10,
   "templates.test.mjs": 36,

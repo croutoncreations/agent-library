@@ -1,6 +1,6 @@
 import { cleanupDeviceRequests, deviceAction } from "./cli/device.js";
 import { TEXT_WRITE_BODY_BYTES } from "./text-limits.js";
-import { adapters, notify, resolveAdapters, withAdapters } from "./adapters.js";
+import { adapters, notify, resolveAdapters, withAdapters, withWaitUntil } from "./adapters.js";
 import { PASSWORD_MIN } from "./identity/password.js";
 import { browserSignInEnabled, checkEmailPage, passwordStart, signinCallback, signinChoices, signinStart } from "./identity/browser.js";
 import { TURNSTILE_ORIGIN, turnstileSiteKey } from "./identity/turnstile.js";
@@ -443,7 +443,7 @@ function createWorker(adapterConfig = {}) {
     scheduled: (ev, env, ctx) => coreWorker.scheduled(ev, withAdapters(env, A), ctx),
     fetch: async (req, env, ctx) => {
       if (misconfigured(env)) return refuse();
-      return coreWorker.fetch(req, withRequestMemo(withAdapters(env, A)), ctx);
+      return coreWorker.fetch(req, withWaitUntil(withRequestMemo(withAdapters(env, A)), ctx), ctx);
     }
   };
 }

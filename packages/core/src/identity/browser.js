@@ -11,6 +11,7 @@ import { rateLimit, sessionCookie } from "../auth.js";
 import { setPasswordPage, statusPage } from "../oauth/server.js";
 import { HttpError, nowMs, randomId, sha256Hex } from "../util.js";
 import { mayCreateAccount, principalForIdentity } from "./accounts.js";
+import { parseSignupSource, recordSignup } from "./signup-source.js";
 import { randomToken } from "./jwt.js";
 import { requireHuman } from "./turnstile.js";
 import { EMAIL_RE, PASSWORD_MAX, PASSWORD_MIN, limitPassword, limitPasswordAddress, passwordFailure, readCredentials } from "./password.js";
@@ -63,6 +64,17 @@ export function signinChoices(env) {
       : { id: x.id, label: x.label.slice(0, 60), email: !!x.email });
 }
 
+/**
+ * Map a sign-in to a person (identity/accounts.js); when that created the account, record where it came from.
+ * method: the sign-in choice ("google", "github", "email", "password", or null for a single redirect provider);
+ * source: the transaction's parsed `src` (signup-source.js).
+ */
+async function personFor(env, ident, method, source) {
+  const who = await principalForIdentity(env, ident);
+  if (who.created) await recordSignup(env, who.principalId, ident.email, { method, surface: "app", source });
+  return who;
+}
+
 /** New app session for a person: the redirect that sets its cookies (shared by the callback and password sign-in). */
 async function sessionRedirect(env, url, principalId, next) {
   const sid = randomId("ses", 32), csrf = randomId("csrf", 18);
@@ -98,6 +110,7 @@ export async function passwordStart(req, env, url) {
   const up = adapters(env).identity.upstream(env);
   const params = await sameOriginForm(req, url);
   const next = safeNext(params.get("next"));
+  const source = parseSignupSource(params.get("src"));
   const mode = params.get("mode");
   if (!(mode === "signin" || (mode === "signup" && choice.signup) || ((mode === "reset" || mode === "set") && choice.reset)))
     return page(400, "Can't continue", "Choose sign in, create an account or reset your password.", url, { next });
@@ -108,19 +121,19 @@ export async function passwordStart(req, env, url) {
       if (!EMAIL_RE.test(email) || email.length > 254) throw new HttpError(400, "invalid_email", "That doesn't look like an email address, for example you@example.com.");
       await requireHuman(env, params.get("cf-turnstile-response"), req.headers.get("cf-connecting-ip"), url.hostname, email);
       await limitSigninStart(env, req, email);
-      const tx = await emailTransaction(env, url, next, "recovery");
+      const tx = await emailTransaction(env, url, next, "recovery", { method: choice.id, source });
       await up.passwordResetStart({ email, redirectUri: `${url.origin}/auth/callback`, state: tx.state, verifier: tx.verifier });
       return tx.respond(`${url.origin}/auth/check-email?reset=1`);
     }
     const { email, password } = readCredentials(params, mode);
     await limitPassword(env, req, url.hostname, email, params.get("cf-turnstile-response"));
     if (mode === "signup") {
-      const tx = await emailTransaction(env, url, next, "signup");
+      const tx = await emailTransaction(env, url, next, "signup", { method: choice.id, source });
       await up.passwordSignUp({ email, password, redirectUri: `${url.origin}/auth/callback`, state: tx.state, verifier: tx.verifier, mayCreateAccount: (e) => mayCreateAccount(env, e) });
       return tx.respond(`${url.origin}/auth/check-email?signup=1`);
     }
     const ident = await up.passwordSignIn({ email, password });
-    const who = await principalForIdentity(env, ident);
+    const who = await personFor(env, ident, choice.id, source);
     return await sessionRedirect(env, url, who.principalId, next);
   } catch (e) {
     if (e instanceof HttpError && (e.code === "signup_closed" || e.code === "no_account")) return page(403, "No account for this sign-in", e.message, url, { next });
@@ -134,9 +147,9 @@ export async function passwordStart(req, env, url) {
  * A sign-in transaction for a link sent by email (sign-up confirmation, password recovery): like a magic link's, bound to
  * this browser by the al_signin cookie, kept an hour because such emails can be opened later.
  */
-async function emailTransaction(env, url, next, kind) {
+async function emailTransaction(env, url, next, kind, { method = null, source = null } = {}) {
   const state = randomToken(32), bind = randomToken(32), verifier = randomToken(64), nonce = randomToken(32);
-  await env.OAUTH_KV.put(`signin:${await sha256Hex(state)}`, JSON.stringify({ bind: await sha256Hex(bind), verifier, nonce, next, kind }), { expirationTtl: EMAIL_TX_TTL });
+  await env.OAUTH_KV.put(`signin:${await sha256Hex(state)}`, JSON.stringify({ bind: await sha256Hex(bind), verifier, nonce, next, kind, method, source }), { expirationTtl: EMAIL_TX_TTL });
   return { state, verifier, respond: (location) => new Response(null, { status: 302, headers: { location, "cache-control": "no-store", "referrer-policy": "no-referrer",
     "set-cookie": `${TX_COOKIE}=${bind}; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=${EMAIL_TX_TTL}${secure(url)}` } }) };
 }
@@ -145,7 +158,7 @@ async function emailTransaction(env, url, next, kind) {
 async function recoveryLanded(env, url, up, tx) {
   const rec = await up.passwordRecoveryFinish({ url, verifier: tx.verifier });   // { ident, token }
   const handle = randomToken(32), bind = randomToken(32);
-  await env.OAUTH_KV.put(`pwset:${await sha256Hex(handle)}`, JSON.stringify({ bind: await sha256Hex(bind), token: rec.token, ident: rec.ident, next: tx.next }), { expirationTtl: SET_TTL });
+  await env.OAUTH_KV.put(`pwset:${await sha256Hex(handle)}`, JSON.stringify({ bind: await sha256Hex(bind), token: rec.token, ident: rec.ident, next: tx.next, method: tx.method ?? null, source: tx.source ?? null }), { expirationTtl: SET_TTL });
   const h = new Headers({ "cache-control": "no-store", "referrer-policy": "no-referrer" });
   h.append("set-cookie", `${TX_COOKIE}=${bind}; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=${SET_TTL}${secure(url)}`);
   return setPasswordPage({ handle, email: rec.ident.email, min: PASSWORD_MIN, headers: h });
@@ -171,7 +184,7 @@ async function passwordSet(req, env, url, up, params) {
     throw e;
   }
   await env.OAUTH_KV.delete(key);
-  const who = await principalForIdentity(env, rec.ident);
+  const who = await personFor(env, rec.ident, rec.method ?? null, rec.source ?? null);
   return sessionRedirect(env, url, who.principalId, rec.next);
 }
 
@@ -211,6 +224,7 @@ export async function signinStart(req, env, url) {
     params = await sameOriginForm(req, url);
   }
   const next = safeNext(params.get("next"));
+  const source = parseSignupSource(params.get("src"));
   const choices = signinChoices(env);
   const choice = params.get("choice") ?? (choices.length === 1 ? choices[0].id : null);
   // The password choice signs in at POST /auth/password, never by redirect.
@@ -228,7 +242,7 @@ export async function signinStart(req, env, url) {
     // Email links only: the human check runs before anything is counted, stored or sent.
     if (email) await requireHuman(env, params.get("cf-turnstile-response"), req.headers.get("cf-connecting-ip"), url.hostname, email);
     await limitSigninStart(env, req, email);
-    await env.OAUTH_KV.put(`signin:${await sha256Hex(state)}`, JSON.stringify({ bind: await sha256Hex(bind), verifier, nonce, next }), { expirationTtl: TX_TTL });
+    await env.OAUTH_KV.put(`signin:${await sha256Hex(state)}`, JSON.stringify({ bind: await sha256Hex(bind), verifier, nonce, next, method: picked?.id ?? null, source }), { expirationTtl: TX_TTL });
     target = await up.start({ redirectUri: `${url.origin}/auth/callback`, state, verifier, nonce, choice: picked?.id ?? null, email, mayCreateAccount: (e) => mayCreateAccount(env, e) });
   } catch (e) {
     const f = startFailure(e);
@@ -279,7 +293,7 @@ export async function signinCallback(req, env, url) {
   try {
     if (tx.kind === "recovery") return await recoveryLanded(env, url, adapters(env).identity.upstream(env), tx);
     ident = await adapters(env).identity.upstream(env).finish({ url, redirectUri: `${url.origin}/auth/callback`, verifier: tx.verifier, nonce: tx.nonce });
-    who = await principalForIdentity(env, ident);
+    who = await personFor(env, ident, tx.method ?? null, tx.source ?? null);
   } catch (e) {
     if (e instanceof HttpError && e.status < 500) {
       console.log("browser_signin_refused", e.code);

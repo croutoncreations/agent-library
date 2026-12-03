@@ -279,7 +279,12 @@ function renderTurnstile(el, siteKey, submit) {
       "error-callback": function () { failed = failed || el.appendChild(h("p", { class: "small msg", role: "alert", text: "The human check couldn't load. Use a sign-in button above, or reload the page." })); } });
   }).catch(function () { note.textContent = "The human check couldn't load. Use a sign-in button above, or reload the page."; note.setAttribute("role", "alert"); });
 }
-function signInHref() { var n = location.hash && location.hash !== "#/" ? location.hash : ""; return "/auth/signin" + (n ? "?next=" + encodeURIComponent(n) : ""); }
+function signInHref() {
+  var n = location.hash && location.hash !== "#/" ? location.hash : "", s = signupSource(), q = [];
+  if (n) q.push("next=" + encodeURIComponent(n));
+  if (s) q.push("src=" + encodeURIComponent(s));
+  return "/auth/signin" + (q.length ? "?" + q.join("&") : "");
+}
 var renewing = null, signingOut = false;
 // The app session ended but Access may still be signed in: get a new app session for the same user.
 function renewSession() {
@@ -593,7 +598,7 @@ function passwordForm(c, mode, nextHash) {
     autocomplete: mode === "signup" ? "new-password" : "current-password" });
   if (pw && mode === "signup") pw.setAttribute("minlength", String(AUTH.password_min || 12));
   return h("form", { method: "post", action: "/auth/password", class: "row signin-email signin-password", onsubmit: function () { send.disabled = true; } },
-    h("input", { type: "hidden", name: "mode", value: mode }), h("input", { type: "hidden", name: "next", value: nextHash }),
+    h("input", { type: "hidden", name: "mode", value: mode }), h("input", { type: "hidden", name: "next", value: nextHash }), srcInput(),
     h("label", { for: "signin-pw-email", class: "small muted", text: "Email" }), em,
     pw ? h("label", { for: "signin-pw", class: "small muted", text: mode === "signup" ? "Password (at least " + (AUTH.password_min || 12) + " characters)" : "Password" }) : null, pw,
     human, send);
@@ -619,7 +624,7 @@ function emailSignInForm(pwc, emc, nextHash) {
   var useLink = h("button", { type: "button", onclick: function () { set(false); } }, "Email me a link");
   var form = h("form", { method: "post", class: "row signin-email signin-password", onsubmit: function () { send.disabled = true; if (!pwMode) send.replaceChildren(icon("mail"), "Sending\u2026"); } },
     h("div", { class: "tabs signin-modes", role: "group", "aria-label": "How to sign in with email" }, usePw, useLink),
-    modeIn, choiceIn, h("input", { type: "hidden", name: "next", value: nextHash }),
+    modeIn, choiceIn, h("input", { type: "hidden", name: "next", value: nextHash }), srcInput(),
     h("label", { for: "signin-email", class: "small muted", text: "Email" }), em, pwLabel, pw, human, send);
   function set(password) {
     pwMode = password;
@@ -633,9 +638,44 @@ function emailSignInForm(pwc, emc, nextHash) {
   set(true);
   return [form, links];
 }
+// Sign-up source (docs/architecture.md#sign-up-source): the campaign tags (utm_*) and referring site this visit arrived
+// with, kept for the tab's session only (first touch wins) and sent with sign-in as one `src` field. The server
+// records it only if that sign-in creates an account. Only the referrer's host is kept, never its path. The whole value
+// stays under SIGNUP_SRC_MAX encoded bytes, so it can never push a sign-in form past the server's 4 KB body limit.
+var SIGNUP_SRC_MAX = 900;
+(function captureSignupSource() {
+  try {
+    if (sessionStorage.getItem("al:signup-src")) return;
+    var q = new URLSearchParams(location.search), o = {};
+    // Each tag: at most 80 code points and 120 encoded bytes (cut whole characters, never half of one).
+    var bounded = function (v) {
+      var out = "";
+      for (var ch of Array.from(v).slice(0, 80)) { if (encodeURIComponent(out + ch).length > 120) break; out += ch; }
+      return out;
+    };
+    ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"].forEach(function (k) { var v = q.get(k); if (v) o[k] = bounded(v); });
+    var ref = "";
+    try { ref = document.referrer ? new URL(document.referrer).hostname : ""; } catch (e) {}
+    if (ref && ref !== location.hostname && ref.length <= 120) o.ref = ref;
+    var route = /^#\/[a-z-]{0,30}/.exec(location.hash || "");
+    if (route) o.landing = route[0];
+    sessionStorage.setItem("al:signup-src", JSON.stringify(o));
+    // The tags have done their job once kept: take them out of the address bar so links people copy stay clean.
+    if (Object.keys(o).some(function (k) { return k.indexOf("utm_") === 0; })) {
+      ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"].forEach(function (k) { q.delete(k); });
+      var rest = q.toString();
+      history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
+    }
+  } catch (e) {}
+})();
+function signupSource() {
+  try { var s = sessionStorage.getItem("al:signup-src"); return s && s !== "{}" && new URLSearchParams({ src: s }).toString().length <= SIGNUP_SRC_MAX ? s : ""; } catch (e) { return ""; }
+}
+function srcInput() { var s = signupSource(); return s ? h("input", { type: "hidden", name: "src", value: s }) : null; }
 // A provider choice (Google, GitHub, an OIDC gateway): a plain link to /auth/signin, which redirects to the provider.
 function providerButton(c, nextHash) {
-  return h("a", { class: "btn secondary signin-choice", href: "/auth/signin?choice=" + encodeURIComponent(c.id) + (nextHash ? "&next=" + encodeURIComponent(nextHash) : "") }, providerMark(c.id), h("span", { text: c.label }));
+  var s = signupSource();
+  return h("a", { class: "btn secondary signin-choice", href: "/auth/signin?choice=" + encodeURIComponent(c.id) + (nextHash ? "&next=" + encodeURIComponent(nextHash) : "") + (s ? "&src=" + encodeURIComponent(s) : "") }, providerMark(c.id), h("span", { text: c.label }));
 }
 function viewLogin(note) {
   if (redirectSignIn()) {
@@ -687,7 +727,7 @@ function viewLogin(note) {
         // A plain form POST (same origin): the server answers with a redirect, like the provider buttons. One submit only.
         if (parts.length) parts.push(h("div", { class: "signin-or", "aria-hidden": "true" }, "or"));
         parts.push(h("form", { method: "post", action: "/auth/signin", class: "row signin-email", onsubmit: function () { send.disabled = true; send.replaceChildren(icon("mail"), "Sending\u2026"); } },
-          h("input", { type: "hidden", name: "choice", value: c.id }), h("input", { type: "hidden", name: "next", value: nextHash }),
+          h("input", { type: "hidden", name: "choice", value: c.id }), h("input", { type: "hidden", name: "next", value: nextHash }), srcInput(),
           h("label", { for: "signin-email", class: "small muted", text: "Email" }), em, human, send));
       } else {
         var b = providerButton(c, nextHash);
@@ -5414,6 +5454,8 @@ async function accessWantsSignIn(attempt) {
 // reached, the same as no network.
 function bootMe(me) {
   if (!me || !me.principal) throw new ApiError(0, { error: { code: "network", message: "The library could not be reached" } });
+  // Signed in: the sign-up source has done its job (it only counts for a sign-in that creates an account).
+  try { sessionStorage.setItem("al:signup-src", "{}"); } catch (e) {}
   return me;
 }
 // attempt: the AbortSignal of this sign-in attempt. Aborting it cancels every request of the attempt, so a superseded

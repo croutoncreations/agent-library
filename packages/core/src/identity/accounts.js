@@ -20,7 +20,7 @@ export async function mayCreateAccount(env, email) {
   if (!adapters(env).identity.createAccounts?.(env)) return await invitedEmail(env, email);
   return signupAllowed(env, email) || await invitedEmail(env, email);
 }
-async function invitedEmail(env, email) {
+export async function invitedEmail(env, email) {
   return !!await env.DB.prepare("SELECT 1 FROM workspace_invites WHERE email = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?").bind(email, Date.now()).first();
 }
 

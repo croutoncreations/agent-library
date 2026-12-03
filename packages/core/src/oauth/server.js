@@ -4,6 +4,7 @@ import { rateLimit } from "../auth.js";
 import { handleOAuthMcp } from "./mcp.js";
 import { adapters } from "../adapters.js";
 import { mayCreateAccount, principalForIdentity } from "../identity/accounts.js";
+import { callbackHost, recordSignup } from "../identity/signup-source.js";
 import { randomToken } from "../identity/jwt.js";
 import { EMAIL_RE, checkEmailPage, limitSigninStart, startFailure } from "../identity/browser.js";
 import { TURNSTILE_ORIGIN, requireHuman, turnstileSiteKey } from "../identity/turnstile.js";
@@ -638,7 +639,7 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
     }
     catch (e) { const f = startFailure(e); return errorPage(`${f.title}. ${f.msg}`, f.status); }
     const approved = await oauth.approveConsent(req, handle, { scope: [SCOPES.read] });
-    const secrets = { verifier: randomToken(64), nonce: randomToken(32), risk_accepted: risk.state === "accepted" };
+    const secrets = { verifier: randomToken(64), nonce: randomToken(32), risk_accepted: risk.state === "accepted", method: picked?.id ?? null };
     const { state, headers } = await oauth.beginUpstream(approved.request, { data: secrets, headers: approved.headers });
     let target;
     try { target = await upstreamFor(env).start({ redirectUri: `${origin}/callback`, state, nonce: secrets.nonce, verifier: secrets.verifier, choice: picked?.id ?? null, email, mayCreateAccount: (e) => mayCreateAccount(env, e) }); }
@@ -663,7 +664,8 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
       const f = passwordFailure(e); return errorPage(`${f.title}. ${f.msg} Go back to try again.`, f.status);
     }
     const approved = await oauth.approveConsent(req, handle, { scope: [SCOPES.read] });
-    return signedInConsent(env, oauth, { request: approved.request, data: { risk_accepted: risk.state === "accepted" }, headers: approved.headers }, ident, origin);
+    const pwc = cxChoices(env).find((c) => c.password);
+    return signedInConsent(env, oauth, { request: approved.request, data: { risk_accepted: risk.state === "accepted", method: pwc?.id ?? "password" }, headers: approved.headers }, ident, origin);
   }
   if (step === "publish") return publishConsentPost(req, env, oauth, form, handle, origin);
   if (step === "grant") {
@@ -916,19 +918,24 @@ async function callback(req, env, as, origin) {
 async function signedInConsent(env, oauth, resumed, ident, origin) {
   // The same account rules as browser sign-in (identity/accounts.js): an existing link, the single-user fallback, or
   // (hosted) a new account. Messages are fixable by the person; no account details are revealed.
-  let principalId;
-  try { principalId = (await principalForIdentity(env, ident)).principalId; }
+  let principalId, created;
+  try { ({ principalId, created } = await principalForIdentity(env, ident)); }
   catch (e) {
     if (e instanceof HttpError && e.status === 403) return errorPage(e.message, 403);
     throw e;
   }
-  const projects = { results: await consentProjects(env, principalId) };
   const pubApp = await appClientFor(env, resumed.request.clientId);
-  if (pubApp && resumed.request.resource === `${origin}/v1`) {
+  const isPub = !!pubApp && resumed.request.resource === `${origin}/v1`;
+  let details = null;
+  if (!isPub) details = await cxDescribe(oauth, resumed.request);
+  // A new account made while connecting an assistant or an App Connect app: record which one (sign-up source), first.
+  if (created) await recordSignup(env, principalId, ident.email, { method: resumed.data?.method ?? null, surface: isPub ? "app_connect" : "assistant",
+    client_name: isPub ? pubApp.display_name : details?.clientName ?? null, client_host: callbackHost(resumed.request.redirectUri) });
+  const projects = { results: await consentProjects(env, principalId) };
+  if (isPub) {
     if (pubApp.owner_principal_id !== principalId) return errorPage("This app is registered to a different owner.", 403);
     return publishConsentPage(env, oauth, resumed, pubApp, principalId, ident.email, writableConsentProjects(projects.results));
   }
-  const details = await cxDescribe(oauth, resumed.request);
   // Trust is decided again with what the app reports now (a metadata document can change its name between pages):
   // an impersonation the person didn't choose to continue past stops here.
   if (cxTrust(details).kind === "impersonation" && !resumed.data.risk_accepted) {

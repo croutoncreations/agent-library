@@ -148,7 +148,7 @@ The modules were recovered mechanically from the previous byte-pinned bundle (Ph
 | `identity`: `login`, `session`, `bearer`, `multiUser`, `upstream`, `browserSignIn`, `createAccounts`, `linkSoleOwner`, `linkVerifiedEmail` | Cloudflare Access (`packages/self-host/src/access-identity.js`): one owner, single-user; or any OpenID Connect provider when `OIDC_ISSUER` is set (`packages/core/src/identity/oidc-identity.js`) | Supabase PKCE sign-in, and Google directly through core's OIDC client (private repo; decision D15 A); opts in to `linkVerifiedEmail` | No provider: local dev sign-in only, multi-user |
 | `entitlements.check(env, op, info)` | Unlimited | Plan limits (throws 402) | Unlimited |
 | `entitlements.limits(env, {workspaceId} \| {principalId})` | None | `planEntitlements` (`PLAN_LIMITS`; [limits.md](limits.md)) | None |
-| `lifecycle`: `workspaceCreated`, `workspaceDeleted`, `inviteCreated` | None | Billing customer, invitation email | None |
+| `lifecycle`: `workspaceCreated`, `workspaceDeleted`, `inviteCreated`, `accountCreated` | None | Billing customer, invitation email, new sign-up notification | None |
 | `routes`: `{ method?, path, handler }` | None | Billing, sign-up, legal pages | None |
 | `mailer.send` | Logs only | Not used (invitation email is sent by `lifecycle.inviteCreated`, SendGrid) | Logs only |
 
@@ -172,6 +172,20 @@ Nothing installation-specific is compiled in. Each installation sets these Worke
 MCP tool annotations (both MCP endpoints) follow the Claude and ChatGPT directory rules: every tool sets `readOnlyHint`, `destructiveHint` and `openWorldHint` explicitly, and the OAuth tools have a `title`. Reads are read-only. Additive writes (a new document, folder or file) are not destructive. A write that replaces what readers see (a new current version, a restore, a published or rejected proposal) or cancels something is destructive, even though history keeps every earlier version. Descriptions say what a tool and its fields do, without telling the model what to do.
 
 Limits (sizes, counts, rate limits, upload TTLs, retention) have defaults and optional vars. See [Limits](limits.md) and [wrangler.example.toml](../wrangler.example.toml).
+
+## Sign-up source
+
+When a first sign-in creates an account, core records where it came from in `signup_sources`, one row per new person
+(`packages/core/src/identity/signup-source.js`, migration `0041_signup_sources.sql`). Then it calls
+`lifecycle.accountCreated` with that row and the person's email. Core itself sends nothing.
+
+- **method:** the sign-in choice (`google`, `github`, `email`, `password`), or empty for a single redirect provider.
+- **surface:** `app` (the web app's sign-in or sign-up page), `assistant` (an MCP client's connect page) or `app_connect` (an App Connect app's consent page).
+- **client_name, client_host:** for `assistant` and `app_connect`, the connecting client's name and its callback host.
+- **invited:** 1 when a pending invitation let the address in.
+- **utm_source, utm_medium, utm_campaign, utm_term, utm_content, referrer_host, landing_path:** first touch for the browser tab's session. The app reads the `utm_*` tags and the referring site's host when the visit starts, keeps them in `sessionStorage`, and removes the tags from the address bar. It sends them with sign-in as one `src` field. Core keeps them in the sign-in transaction across the provider round trip or the email confirmation. Only the referrer's host is kept, and only the first route segment (such as `#/signup`), never a document id.
+
+All values are untrusted and only recorded. Nothing reads them for access. They are cut short and limited to a safe character set; anything malformed is dropped, and sign-in never fails because of them. A CLI device login can't create an account, so it never appears here. Existing accounts have no row.
 
 ## Ranked search
 
