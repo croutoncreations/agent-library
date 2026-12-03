@@ -75,7 +75,7 @@ for (const kind of Object.keys(kinds)) test(`/v1 ${kind}: create and save by upl
   const { b, f } = await v1Upload(k.secret, kind, source[kind]);
   // put_url is same-origin, relative, under /v1, and worked as returned with the same bearer.
   assert.equal(b.json.put_url, `/v1/projects/${PA}/uploads/${b.json.upload_id}/content`);
-  assert.equal(b.json.instructions, `PUT the raw bytes to put_url with the same API key, then POST to /v1/projects/${PA}/uploads/${b.json.upload_id}/finish with an Idempotency-Key header. Text must be UTF-8.`);
+  assert.equal(b.json.instructions, `PUT the raw bytes to put_url with the same API key, then POST to /v1/projects/${PA}/uploads/${b.json.upload_id}/finish with an Idempotency-Key header. Text must be UTF-8; binaries must match their declared type.`);
   assert.equal(f.status, 200, JSON.stringify(f.json));
   assert.equal(f.json.revision, 1); assert.equal(f.json.size, Buffer.byteLength(source[kind]));
   const id = f.json.artifact_id, file = `/v1/projects/${PA}/files/${id}`;

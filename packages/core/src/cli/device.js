@@ -68,5 +68,5 @@ export async function deviceAction(ctx, codeRaw, action, body={}) {
 }
 export async function cleanupDeviceRequests(env, limit=5000) {
   try { return await env.DB.prepare('DELETE FROM cli_device_requests WHERE rowid IN (SELECT rowid FROM cli_device_requests WHERE expires_at < ? ORDER BY expires_at LIMIT ?)').bind(nowMs(),limit).run(); }
-  catch { console.error(JSON.stringify({event:'cli_device_cleanup_failed'})); }
+  catch (e) { console.error(JSON.stringify({event:'cli_device_cleanup_failed',message:String(e?.message ?? e).slice(0,200)})); }
 }

@@ -23,6 +23,8 @@
   "blob-write-intents.test.mjs": 1,
   "chunked-reads-unit.test.mjs": 3,
   "chunked-reads.test.mjs": 11,
+  "cli-device-cleanup.test.mjs": 1,
+  "cli-support.test.mjs": 11,
   "connection-diagnostics.test.mjs": 18,
   "content-host.test.mjs": 16,
   "content-store.test.mjs": 1,
