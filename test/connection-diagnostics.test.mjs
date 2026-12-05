@@ -56,6 +56,8 @@ test("OAuth MCP: same name, different actual connections; SDK read-only discover
     const t = (await sdk.client.listTools()).tools.find((t) => t.name === "connection_info");
     assert.equal(t.annotations.readOnlyHint, true); assert.deepEqual(t.inputSchema.properties, {});
     assert.ok(!(await sdk.client.listTools()).tools.some((t) => t.name === "save_markdown"));
+    // The starting tools name the product, so agents that search their tools for "Agent Library" find them.
+    for (const name of ["connection_info", "list_projects"]) assert.match((await sdk.client.listTools()).tools.find((t) => t.name === name).description, /Agent Library/);
     const r = await sdk.call("connection_info", {}); assert.equal(r.isError, false); safe(r.data, a.access_token); firstInfo = r.data; firstAgent = a;
     assert.deepEqual(r.data.projects.map((p) => [p.id, p.can_write]), [["diag-a", false]]);
     const other = (await b.call("connection_info", {})).data; safe(other, b.access_token);
@@ -77,6 +79,7 @@ test("legacy grant SDK: read-only effective access, revocation and no arbitrary 
   const c = await mcpClient(h.appUi, g.token);
   try {
     assert.equal((await c.client.listTools()).tools.find((t) => t.name === "connection_info").annotations.readOnlyHint, true);
+    for (const name of ["connection_info", "list_projects"]) assert.match((await c.client.listTools()).tools.find((t) => t.name === name).description, /Agent Library/);
     const r = await c.call("connection_info", {}); safe(r.data, g.token);
     assert.equal(r.data.connection.id, g.grant_id); assert.equal(r.data.connection.type, "legacy_grant");
     assert.deepEqual(r.data.projects.map((p) => [p.id, p.can_write]), [["diag-b", false]]);
