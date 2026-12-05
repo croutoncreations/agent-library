@@ -18,7 +18,7 @@ const K = { type: "string", description: "Idempotency key (8-128 chars); reuse i
 const unwrap = (r: any) => (r && typeof r.status === "number" && "body" in r ? r.body : r);
 
 const TOOLS: Tool[] = [
-  { name: "list_projects", description: "List projects this identity may access.", inputSchema: S({}, []), run: (c) => svc.listProjects(c) },
+  { name: "list_projects", description: "List the Agent Library projects this identity may access.", inputSchema: S({}, []), run: (c) => svc.listProjects(c) },
   { name: "list_artifacts", description: "List/search artifacts (title and Markdown body). Paginated (50).",
     inputSchema: S({ project_id: P, query: { type: "string" }, cursor: { type: "string" } }, ["project_id"]),
     run: (c, a) => svc.listArtifacts(c, a.project_id, { query: a.query, cursor: a.cursor }) },
@@ -27,7 +27,7 @@ const TOOLS: Tool[] = [
     run: (c, a) => svc.getArtifact(c, a.project_id, a.artifact_id, a.revision) },
   { name: "artifact_history", description: "List immutable revisions.", inputSchema: S({ project_id: P, artifact_id: A }, ["project_id", "artifact_id"]),
     run: (c, a) => svc.history(c, a.project_id, a.artifact_id) },
-  { name: "create_markdown", description: "Create a Markdown artifact.",
+  { name: "create_markdown", description: "Create a Markdown artifact in an Agent Library project.",
     inputSchema: S({ project_id: P, title: { type: "string" }, body: { type: "string" }, folder: { type: "string" }, idempotency_key: K }, ["project_id", "title", "idempotency_key"]),
     run: async (c, a) => unwrap(await svc.createMarkdown(c, a.project_id, a, idemKey(a.idempotency_key))) },
   { name: "save_markdown", description: "Save a new revision. Fails with revision_conflict if expected_revision is not the current head; your text is not discarded — re-read and merge explicitly.",
