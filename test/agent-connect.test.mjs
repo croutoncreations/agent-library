@@ -7,7 +7,6 @@ import { execFileSync } from 'node:child_process';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from './helpers.mjs';
-
 import { SERVER_PORTS } from './ports.mjs';
 
 const port = SERVER_PORTS['agent-connect'], API = `http://127.0.0.1:${port}`, APP = `http://localhost:${port}`;
@@ -266,7 +265,7 @@ test('browser: a brand-new account with no projects creates one while approving'
     const page = await browser2.newPage();
     const [n2, v2] = fresh2.cookie.split('=');
     await page.setCookie({ name: n2, value: v2, url: APP });
-    await page.goto(retry.body.approve_url.replace('/#/cli/', '/#/cli/'));
+    await page.goto(retry.body.approve_url);
     await page.waitForSelector('[aria-label="New project name"]');
     // Decline from another tab first, so this page's approval fails after it creates the project.
     assert.equal((await fresh2.req('POST', `/api/cli/device/${retry.body.user_code}/deny`, {})).status, 200);
