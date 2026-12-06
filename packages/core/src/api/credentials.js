@@ -95,7 +95,9 @@ async function createDeviceKey(ctx, input, device) {
   requireHuman(ctx);
   const days = lifetime(input?.lifetime_days);
   const scope = await validateScope(ctx.env, ctx.principal.id, input?.projects);
-  return insertKey(ctx, "Agent Library CLI", days, scope, null, device);
+  // An agent connect request labels its key with the name the agent gave (cleaned and bounded at the start, shown on
+  // the approval page); the CLI keeps its fixed label.
+  return insertKey(ctx, device.client_name || "Agent Library CLI", days, scope, null, device);
 }
 async function ownKey(ctx, id) {
   // The creator, or an admin of the key's workspace, manages a key. Anyone else gets 404.
