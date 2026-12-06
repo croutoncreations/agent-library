@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from './helpers.mjs';
+
 import { SERVER_PORTS } from './ports.mjs';
 
 const port = SERVER_PORTS['agent-connect'], API = `http://127.0.0.1:${port}`, APP = `http://localhost:${port}`;
@@ -141,6 +142,38 @@ test('HTML forms: the start page posts same-origin only, shows the key once, and
   assert.equal(st.status, 400);
 });
 
+
+test('status survives cleanup after approval; revoked keys are then cleaned up; names claiming a brand are flagged', async () => {
+  const r = await start({ name: 'Cleanup agent' });
+  assert.equal((await o.req('POST', `/api/cli/device/${r.body.user_code}/approve`, { confirm_code: true, lifetime_days: 7, projects: [{ project_id: P, access: 'read' }] })).status, 201);
+  const pendingOld = await start({ name: 'Never approved' });
+  // Past the request's 30 minutes: run the same cleanup the cron runs.
+  sql(`UPDATE cli_device_requests SET expires_at=1 WHERE token_hash IN ('${sha(r.body.api_key)}','${sha(pendingOld.body.api_key)}')`);
+  // The cron's own cleanup function (loaded from the built Worker), run against this server's database.
+  const { loadWorker } = await import('./load-worker.mjs');
+  const { cleanupDeviceRequests } = await loadWorker({ 'cli/device.js': ['cleanupDeviceRequests'] });
+  const db = { prepare: (q) => ({ bind: (...a) => ({ run: async () => { let i = 0; sql(q.replace(/\?/g, () => String(a[i++]))); return {}; } }) }) };
+  await cleanupDeviceRequests({ DB: db });
+  assert.equal((await status(r.body.api_key)).body.status, 'approved', 'an approved, live key keeps its status');
+  assert.equal((await status(pendingOld.body.api_key)).status, 404, 'an expired pending request is cleaned up');
+  const k = (await o.req('GET', '/api/api-keys')).body.keys.find((x) => x.label === 'Cleanup agent');
+  await o.req('POST', `/api/api-keys/${k.id}/revoke`, {});
+  assert.equal((await status(r.body.api_key)).body.status, 'revoked');
+  await cleanupDeviceRequests({ DB: db });
+  assert.equal((await status(r.body.api_key)).status, 404, "a revoked key's request is cleaned up");
+  // Brand claims are reported to the approval page (the same matcher as OAuth consent).
+  const fake = await start({ name: 'Cl4ude Assistant' });
+  assert.deepEqual((await o.req('GET', '/api/cli/device/' + fake.body.user_code)).body.claims_brands, ['Claude']);
+  const plain = await start({ name: 'Instinct' });
+  assert.deepEqual((await o.req('GET', '/api/cli/device/' + plain.body.user_code)).body.claims_brands, []);
+  // The pending status page doesn't write the key back into the page.
+  const p = await start({ name: 'Echo check' });
+  const st = await fetch(API + '/agent-connect/status', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: API }, body: 'api_key=' + p.body.api_key });
+  const html = await st.text();
+  assert.ok(html.includes('data-status="pending"'));
+  assert.ok(!html.includes(p.body.api_key));
+});
+
 const CHROME = process.env.CHROME_PATH ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome');
 const PUPPETEER = process.env.HOME + '/.npm-packages/lib/node_modules/puppeteer';
 const noBrowser = !existsSync(CHROME) || !existsSync(PUPPETEER) ? 'Chrome/Puppeteer unavailable' : false;
@@ -204,6 +237,9 @@ test('browser: a brand-new account with no projects creates one while approving'
   const fresh = await s.loginAt(APP, 'newcomer');
   assert.equal((await fresh.req('GET', '/api/projects')).body.projects.length, 0);
   const r = await start({ name: 'First agent' });
+  // The first approval attempt fails after the project is made (the request is used up meanwhile by a deny, then a
+  // retry hits 409): the retry must not create a second project.
+  const retry = await start({ name: 'Retry agent' });
   const { createRequire } = await import('node:module');
   const browser = await createRequire(import.meta.url)(PUPPETEER).launch({ executablePath: CHROME, headless: true });
   try {
@@ -223,6 +259,24 @@ test('browser: a brand-new account with no projects creates one while approving'
   } finally { await browser.close(); }
   const projects = (await fresh.req('GET', '/api/projects')).body.projects;
   assert.deepEqual(projects.map((p) => p.title), ['Agent Artifacts']);
+  // Retry path: a failed approval (the request was declined elsewhere) after the project exists keeps one project.
+  const browser2 = await (await import('node:module')).createRequire(import.meta.url)(PUPPETEER).launch({ executablePath: CHROME, headless: true });
+  try {
+    const fresh2 = await s.loginAt(APP, 'newcomer-two');
+    const page = await browser2.newPage();
+    const [n2, v2] = fresh2.cookie.split('=');
+    await page.setCookie({ name: n2, value: v2, url: APP });
+    await page.goto(retry.body.approve_url.replace('/#/cli/', '/#/cli/'));
+    await page.waitForSelector('[aria-label="New project name"]');
+    // Decline from another tab first, so this page's approval fails after it creates the project.
+    assert.equal((await fresh2.req('POST', `/api/cli/device/${retry.body.user_code}/deny`, {})).status, 200);
+    await page.click('[aria-label="Code matches the one my agent gave me"]');
+    await page.click('form button[type="submit"]');
+    await page.waitForFunction(() => document.querySelector('form .msg')?.textContent);
+    await page.click('form button[type="submit"]');
+    await page.waitForFunction(() => document.querySelector('form button[type="submit"]') && !document.querySelector('form button[type="submit"]').disabled);
+    assert.deepEqual((await fresh2.req('GET', '/api/projects')).body.projects.map((p) => p.title), ['Agent Artifacts'], 'the retry reused the project');
+  } finally { await browser2.close(); }
   const info = await call('/v1/connection-info', { method: 'GET', token: r.body.api_key });
   assert.equal(info.status, 200);
   assert.ok(JSON.stringify(info.body).includes('Agent Artifacts'));

@@ -3130,7 +3130,7 @@ async function viewCliLogin(code) {
     if (agent) { title.textContent="Connect "+agent; document.title="Connect "+agent+" · Agent Library"; setCrumbs([{t:"Connect an agent"}]); }
     var groups=[];projects.forEach(function(p){if(!groups.some(function(w){return w.id===p.workspace_id;}))groups.push({id:p.workspace_id,name:((result[2].workspaces||[]).find(function(w){return w.id===p.workspace_id;})||{}).name||p.workspace_id});});
     groups.forEach(function(w){ws.appendChild(h("option",{value:w.id,text:w.name}));});
-    var fresh=null, freshAccess=null;
+    var fresh=null, freshAccess=null, made=null;
     function fill(){
       if (!projects.length) {
         // A new account has no projects yet: create one here (in the personal workspace) rather than dead-ending.
@@ -3150,13 +3150,17 @@ async function viewCliLogin(code) {
     var msg=h("p",{class:"msg",role:"status"}), approve=h("button",{type:"submit"},agent?"Connect "+agent:"Connect CLI");
     var form=h("form",{onsubmit:async function(e){e.preventDefault();if(!confirmed.checked)return;approve.disabled=true;try{
       var scope=picker.value();
-      if(fresh){var title=fresh.value.trim();if(!title)throw new Error("Name the new project.");var made=await api("POST","/api/projects",{title:title});fresh.disabled=true;freshAccess.disabled=true;projects=[made];scope=[{project_id:made.id,access:freshAccess.value}];}
+      // The new project is created once; a retry after a failed approval reuses it.
+      if(fresh&&!made){var name=fresh.value.trim();if(!name)throw new Error("Name the new project.");made=await api("POST","/api/projects",{title:name});fresh.disabled=true;freshAccess.disabled=true;}
+      if(made)scope=[{project_id:made.id,access:freshAccess.value}];
       if(!scope.length)throw new Error("Select at least one project.");
       await api("POST","/api/cli/device/"+enc(code)+"/approve",{confirm_code:true,projects:scope,lifetime_days:life.value==="never"?"never":Number(life.value)});
       box.replaceChildren(h("h2",null,agent?agent+" is connected":"CLI connected"),h("p",null,agent?"Tell "+agent+" you've approved it; it can check and start using Agent Library. You can change its projects or revoke it under Connections → API keys.":"Return to your terminal. You can manage this connection under Connections → API keys."));
     }catch(err){msg.textContent=err.message;approve.disabled=false;}}},
       h("p",null,"Signed in as ",h("strong",{text:request.account.email})),
       agent ? h("p",null,"An agent calling itself ",h("strong",{text:agent})," asked to connect. The name comes from the agent and isn't verified.") : null,
+      // A name that claims a well-known brand gets the same strong warning as OAuth consent: anyone can start this flow.
+      agent && (request.claims_brands||[]).length ? h("div",{class:"callout warn",role:"alert"},icon("alert"),h("span",null,h("strong",{text:"Be careful: this name claims to be "+request.claims_brands.join(" or ")+". "}),"Agent Library can't confirm that, and those apps connect through their own connectors, not this page. Only continue if you set this agent up yourself and it gave you this code.")) : null,
       h("p",null,"Requested from ",h("strong",{text:request.requester.ip})," at ",h("span",{text:new Date(request.requester.created_at).toLocaleString()})),
       h("p",null,agent?"Only continue if you asked your agent to connect. Match this code with the one it gave you:":"Only continue if you started this sign-in. Match this code with the code in your terminal:"),h("pre",{class:"token",text:request.code}),
       h("p",null,h("label",{class:"check"},confirmed,h("span",null,agent?"This code matches the one my agent gave me":"This code matches my CLI"))),

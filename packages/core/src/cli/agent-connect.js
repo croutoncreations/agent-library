@@ -182,7 +182,7 @@ export async function handleAgentConnectPage(req, env, url) {
       return pageHtml('Connection status', `<h1>Connection status</h1>
 <p class="status ${text[0]}" id="ac1-state" data-status="${s.status}" role="status">${esc(text[1])}</p>
 ${s.status === 'approved' ? `<p>Send the key as <code>Authorization: Bearer &lt;key&gt;</code> to <code>${esc(originFor(env.MCP_HOST))}/v1</code>. Start with <code>GET /v1/connection-info</code>.</p>` : ''}
-${s.status === 'pending' ? `<form method="post" action="/agent-connect/status"><input type="hidden" name="api_key" value="${esc(f.get('api_key') ?? '')}"><button type="submit" id="ac1-again">Check again</button></form>` : ''}
+${s.status === 'pending' ? '<p><a href="/agent-connect/status" id="ac1-again">Check again</a></p>' : ''}
 ${['denied', 'expired', 'revoked'].includes(s.status) ? '<p><a href="/agent-connect">Start again</a></p>' : ''}`);
     }
     return pageHtml('Not found', '<h1>Not found</h1><p><a href="/agent-connect">Connect to Agent Library</a></p>', 404);

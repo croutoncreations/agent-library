@@ -3,7 +3,7 @@
 // returned to a browser or stored in the authorization request.
 import { createDeviceKey } from '../api/credentials.js';
 import { rateLimit, requireHuman } from '../auth.js';
-import { originFor } from '../oauth/server.js';
+import { originFor, watchedBrands } from '../oauth/server.js';
 import { HttpError, json, nowMs, randomId, readTextCapped, sha256Hex } from '../util.js';
 const TTL = 600, CODE = /^[A-Z2-9]{4}-[A-Z2-9]{4}$/;
 const normalizeCode = (v) => typeof v === 'string' ? v.toUpperCase().replace(/\s/g, '') : '';
@@ -68,7 +68,7 @@ export async function deviceAction(ctx, codeRaw, action, body={}) {
   const email=await ctx.env.DB.prepare('SELECT email FROM principals WHERE id=?').bind(ctx.principal.id).first('email');
   if (d.expected_email && d.expected_email!==String(email).toLowerCase()) throw new HttpError(409,'wrong_account','Sign in to the account requested by your CLI');
   // client_name: an agent connect request (the name the agent gave itself; unverified). null: the CLI.
-  if (action==='read') return {status:d.status,code,account:{email},client_name:d.client_name ?? null,requester:{ip:d.created_ip,created_at:new Date(d.created_at).toISOString()},expires_at:new Date(d.expires_at).toISOString()};
+  if (action==='read') return {status:d.status,code,account:{email},client_name:d.client_name ?? null,claims_brands:d.client_name ? watchedBrands(d.client_name).map((w)=>w.brand) : [],requester:{ip:d.created_ip,created_at:new Date(d.created_at).toISOString()},expires_at:new Date(d.expires_at).toISOString()};
   if (action==='deny') {
     await ctx.env.DB.prepare(`UPDATE cli_device_requests SET status='denied' WHERE id=? AND status='pending'`).bind(d.id).run();
     return {status:'denied'};
@@ -77,6 +77,10 @@ export async function deviceAction(ctx, codeRaw, action, body={}) {
   return createDeviceKey(ctx,body,d);
 }
 export async function cleanupDeviceRequests(env, limit=5000) {
-  try { return await env.DB.prepare('DELETE FROM cli_device_requests WHERE rowid IN (SELECT rowid FROM cli_device_requests WHERE expires_at < ? ORDER BY expires_at LIMIT ?)').bind(nowMs(),limit).run(); }
+  // An approved agent connect request stays while its key is live, so the agent can still ask its status
+  // (cli/agent-connect.js); it goes once the key is revoked or expired. CLI requests go at expiry, as before.
+  try { return await env.DB.prepare(`DELETE FROM cli_device_requests WHERE rowid IN (SELECT rowid FROM cli_device_requests d WHERE d.expires_at < ?
+    AND NOT (d.client_name IS NOT NULL AND d.status = 'approved' AND EXISTS (SELECT 1 FROM api_credentials k WHERE k.id = d.credential_id AND k.revoked_at IS NULL AND k.expires_at > ?))
+    ORDER BY d.expires_at LIMIT ?)`).bind(nowMs(),nowMs(),limit).run(); }
   catch (e) { console.error(JSON.stringify({event:'cli_device_cleanup_failed',message:String(e?.message ?? e).slice(0,200)})); }
 }
