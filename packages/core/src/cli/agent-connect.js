@@ -10,6 +10,7 @@
 // - Plain HTML forms on the machine host at /agent-connect, for agents that drive a browser (labelled native controls,
 //   no JavaScript, the key shown once and never put in a URL; the same rules as Agent Shed's browser interface).
 import { rateLimit } from '../auth.js';
+import { verifyApiKey } from '../api/credentials.js';
 import { originFor } from '../oauth/server.js';
 import { HttpError, json, nowMs, randomId, readTextCapped, sha256Hex } from '../util.js';
 import { accountEmail, startRequest } from './device.js';
@@ -45,8 +46,16 @@ async function statusFor(env, secret) {
   const d = await env.DB.prepare('SELECT * FROM cli_device_requests WHERE token_hash = ? AND client_name IS NOT NULL').bind(hash).first();
   if (!d) return null;
   if (d.status === 'approved') {
-    const k = await env.DB.prepare(`SELECT k.id, k.expires_at, (SELECT COUNT(*) FROM api_credential_projects WHERE credential_id = k.id) AS n FROM api_credentials k WHERE k.id = ? AND k.revoked_at IS NULL AND k.expires_at > ?`).bind(d.credential_id, nowMs()).first();
-    return k ? { status: 'approved', name: d.client_name, projects: k.n, expiresAt: k.expires_at } : { status: 'revoked', name: d.client_name };
+    // The same check every API request makes (revoked, expired, the plan's key lifetime, projects still reachable), so
+    // "approved" always means the key works right now.
+    try {
+      const k = await verifyApiKey(env, 'Bearer ' + secret);
+      return { status: 'approved', name: d.client_name, projects: k.projects.length, expiresAt: k.expiresAt };
+    } catch (e) {
+      if (!(e instanceof HttpError) || e.status !== 401) throw e;
+      const reason = e.extra?.reason;
+      return { status: reason === 'revoked' ? 'revoked' : reason === 'no_active_projects' ? 'inactive' : 'expired', name: d.client_name };
+    }
   }
   if (d.status === 'denied') return { status: 'denied', name: d.client_name };
   if (d.expires_at <= nowMs()) return { status: 'expired', name: d.client_name };
@@ -176,14 +185,15 @@ export async function handleAgentConnectPage(req, env, url) {
         approved: [`ok`, `Approved. You can use Agent Library now (${s.projects} project${s.projects === 1 ? '' : 's'}).`],
         pending: [``, 'Waiting for your person to approve you. Check again in a minute.'],
         denied: [`bad`, 'Your person declined. Start again only if they ask you to.'],
-        expired: [`bad`, 'The approval link expired before anyone approved it. Start again to get a new key and link.'],
-        revoked: [`bad`, 'This key was approved but has since been revoked or has expired.'],
+        expired: [`bad`, 'This key or its approval link has expired. Start again to get a new key and link.'],
+        revoked: [`bad`, 'This key was approved but has since been revoked.'],
+        inactive: [`bad`, "This key was approved but can't reach any project now. Ask your person to share a project with you under Connections → API keys."],
       }[s.status];
       return pageHtml('Connection status', `<h1>Connection status</h1>
 <p class="status ${text[0]}" id="ac1-state" data-status="${s.status}" role="status">${esc(text[1])}</p>
 ${s.status === 'approved' ? `<p>Send the key as <code>Authorization: Bearer &lt;key&gt;</code> to <code>${esc(originFor(env.MCP_HOST))}/v1</code>. Start with <code>GET /v1/connection-info</code>.</p>` : ''}
 ${s.status === 'pending' ? '<p><a href="/agent-connect/status" id="ac1-again">Check again</a></p>' : ''}
-${['denied', 'expired', 'revoked'].includes(s.status) ? '<p><a href="/agent-connect">Start again</a></p>' : ''}`);
+${['denied', 'expired', 'revoked', 'inactive'].includes(s.status) ? '<p><a href="/agent-connect">Start again</a></p>' : ''}`);
     }
     return pageHtml('Not found', '<h1>Not found</h1><p><a href="/agent-connect">Connect to Agent Library</a></p>', 404);
   } catch (e) {

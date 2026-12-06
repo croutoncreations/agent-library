@@ -160,6 +160,15 @@ test('status survives cleanup after approval; revoked keys are then cleaned up; 
   assert.equal((await status(r.body.api_key)).body.status, 'revoked');
   await cleanupDeviceRequests({ DB: db });
   assert.equal((await status(r.body.api_key)).status, 404, "a revoked key's request is cleaned up");
+  // "approved" means the key works now: a key whose only project is gone reports inactive, like the API's 401.
+  const lone = (await o.req('POST', '/api/projects', { title: 'Short-lived synthetic' })).body.id;
+  const gone = await start({ name: 'Orphaned agent' });
+  assert.equal((await o.req('POST', `/api/cli/device/${gone.body.user_code}/approve`, { confirm_code: true, lifetime_days: 7, projects: [{ project_id: lone, access: 'read' }] })).status, 201);
+  assert.equal((await status(gone.body.api_key)).body.status, 'approved');
+  assert.equal((await o.req('DELETE', `/api/projects/${lone}`, { confirm_title: 'Short-lived synthetic' })).status < 300, true);
+  const after = await status(gone.body.api_key);
+  assert.equal((await call('/v1/connection-info', { method: 'GET', token: gone.body.api_key })).status, 401);
+  assert.equal(after.body.status, 'inactive', JSON.stringify(after.body));
   // Brand claims are reported to the approval page (the same matcher as OAuth consent).
   const fake = await start({ name: 'Cl4ude Assistant' });
   assert.deepEqual((await o.req('GET', '/api/cli/device/' + fake.body.user_code)).body.claims_brands, ['Claude']);
