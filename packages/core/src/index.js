@@ -1,4 +1,5 @@
 import { cleanupDeviceRequests, deviceAction } from "./cli/device.js";
+import { handleAgentConnectPage } from "./cli/agent-connect.js";
 import { TEXT_WRITE_BODY_BYTES } from "./text-limits.js";
 import { adapters, notify, resolveAdapters, withAdapters, withWaitUntil } from "./adapters.js";
 import { PASSWORD_MIN } from "./identity/password.js";
@@ -485,6 +486,8 @@ var coreWorker = {
       if (icon) return withSec(req.method === "HEAD" ? new Response(null, icon) : icon);
       // A static page at the root that names the server and links the icon, for crawlers that read a site's <link rel="icon">.
       if (readOnly && url.pathname === "/") return withSec(mcpHostPage(env, url.origin, req.method === "HEAD"));
+      // Plain HTML forms for agents that drive a browser instead of adding an MCP server (cli/agent-connect.js).
+      if (url.pathname === "/agent-connect" || url.pathname.startsWith("/agent-connect/")) return withSec(await handleAgentConnectPage(req, env, url));
       if (isV1Path(url.pathname) && !publisherRoute) return withSec(await handleV1(req, env));
       return withSec(await handleOAuthHost(req, e2, ctx, host));
     }

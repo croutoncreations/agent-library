@@ -1,4 +1,5 @@
 import { handleDevicePublic } from "../cli/device.js";
+import { handleAgentConnectApi } from "../cli/agent-connect.js";
 import { TEXT_WRITE_BODY_BYTES } from "../text-limits.js";
 import { readOnlyError } from "../tenancy.js";
 import { verifyApiKey } from "./credentials.js";
@@ -120,6 +121,7 @@ async function route2(req, env, url, requestId, seen = {}) {
     return new Response(null, { status: code, headers: { location: "https://redirect-probe.invalid/v1/projects", "cache-control": "no-store" } });
   }
   if (path === "/v1/auth/device" || path === "/v1/auth/device/poll") return handleDevicePublic(req, env, path);
+  if (path === "/v1/agent-connect" || path === "/v1/agent-connect/status") return handleAgentConnectApi(req, env, path);
   const ac = appConnectEnabled(env);
   const known = Object.entries(R2).some(([name, re]) => (ac || name !== "records") && re.test(path));
   if (!known) throw new HttpError(404, "not_found", "Not found");

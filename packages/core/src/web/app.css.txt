@@ -666,7 +666,7 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 .rv-kinds legend{float:left;width:100%;padding:0;margin:0 0 2px}
 .rv-kind{display:inline-flex;align-items:center;gap:8px;min-height:32px}
 .rv-actions{gap:8px}
-.callout.rv-banner{align-items:center;margin:0 0 16px}
+.callout.warn{background:var(--banner-bg);border-color:var(--banner-line)}.callout.warn svg{stroke:var(--warn,#b45309)}.callout.rv-banner{align-items:center;margin:0 0 16px}
 .callout.rv-banner svg{margin-top:0}
 .rv-banner > span{flex:1 1 auto}
 @media (max-width:520px){.callout.rv-banner{flex-wrap:wrap}.rv-banner > span{flex:1 1 calc(100% - 40px)}.rv-banner > .btn{margin-left:28px}}

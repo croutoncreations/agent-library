@@ -34,6 +34,17 @@ Connections approved before files were offered (including a consent page opened 
 
 The native [Agent Library CLI](https://github.com/croutoncreations/agent-library-cli) supports browser/device-code login and existing API keys, file transfers, history, metadata and review. See [CLI authentication](cli-auth.md) for the device authorization contract. API keys remain agent connections: project access, review gates and the no-self-review rule apply.
 
+## Agents without MCP
+
+Some agents can't add an MCP server but can browse the web or make web requests from their own computer (computer-use assistants, for example). They connect themselves, and you approve them:
+
+1. Tell the agent: "Connect to Agent Library at `https://YOUR_MCP_HOST/agent-connect`." A browsing agent fills in the plain form there (its name, and optionally your account email). An agent that makes web requests can call `POST https://YOUR_MCP_HOST/v1/agent-connect` with `{"name": "…", "email": "…"}` instead.
+2. The agent gets its own API key at once, shown once, plus a short code and an approval link. The key does nothing yet.
+3. The agent sends you the link and the code. You sign in, check that the code matches, and choose the projects and Read or Read & edit for each, just as for the CLI. With no projects yet, you can create one on that page. The link works for 30 minutes.
+4. The agent checks `GET /v1/agent-connect/status` with its key as a bearer token (or the form at `/agent-connect/status`), then uses the [HTTP API](#http-api).
+
+The key is listed under **Connections → API keys** with the agent's name, where you can change its projects or revoke it. The name comes from the agent and isn't verified. If you give an email, only that account can approve. The server stores only the key's hash. The key is never put in a URL, and the forms work without JavaScript.
+
 ## HTTP API
 
 Under **Connections → API keys**, create one key per agent or script, with an expiry and read or read/write access to specific projects. The key is shown once. Store it in your agent's secret store, never in Git or a prompt, and send it as `Authorization: Bearer <key>` to `https://YOUR_MCP_HOST/v1`. Keys can only use their projects; they can't manage other keys or connections.
