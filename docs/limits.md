@@ -312,6 +312,16 @@ The entitlements adapter may add `billing(env, { workspaceId })`. Its result sho
 owners only: plan, status, a notice, and actions (same-origin POST routes that answer `{ url }` on the provider's page).
 The hosted Worker's Stripe adapter is in the private hosted repository.
 
+### Account page
+
+Settings > Account (`#/settings/account`) shows the signed-in person (`GET /api/account`: name, email, member since,
+and the plans to compare), then one workspace's plan at a time (Personal by default; a picker for the others):
+plan and renewal, usage against each limit from `GET /api/workspaces/:id/usage` (which also returns `plan` and
+`items_per_project`), and the billing actions above for owners and admins. Members see the plan and usage only.
+The comparison table comes from `entitlements.plans(env)` (`planEntitlements` lists every `PLAN_LIMITS` plan;
+an installation may wrap it to add `name` and `price` display text). It is display only: enforcement always uses
+`limits()`. Self-host (no plans) shows the account details and says there are no plan limits.
+
 ## App Connect publishers
 
 An app (publisher) writes files through [App Files](app-connect.md). Its limits are few:

@@ -52,7 +52,13 @@ export const unlimited = {
    * actions: [{ id, label, path }] } where each path is a same-origin POST /api/... route (the installation's own
    * adapter route) that answers { url } to send the browser to (checkout, billing portal).
    */
-  async billing() { return null; }
+  async billing() { return null; },
+  /**
+   * Plans people can compare on the Account page: [{ id, name?, price? (display text, e.g. "$8 / month"),
+   * limits: { <LIMIT_KEYS>... } }] in display order. [] = no plans (self-host). Display only: what a workspace may
+   * use always comes from limits(). See planEntitlements (PLAN_LIMITS) and limits.js planCatalog.
+   */
+  async plans() { return []; }
 };
 
 export const noLifecycle = {

@@ -105,9 +105,9 @@ test("account menu is labelled with the signed-in account, keyboard operable, an
   assert.equal(await page.$eval("button.acct", (b) => b.getAttribute("aria-label")), "Account: Owner");
   await page.focus("button.acct"); await page.keyboard.press("Enter");
   await page.waitForSelector(".menu:not([hidden])");
-  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Connected apps");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Account and plan");
   await page.keyboard.press("ArrowDown");
-  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "API keys");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Connected apps");
   await page.keyboard.press("Escape");
   assert.equal(await page.$(".menu:not([hidden])"), null);
   assert.equal(await page.evaluate(() => document.activeElement.classList.contains("acct")), true, "focus returns to the account button");

@@ -11,7 +11,7 @@ import { loadWorker } from "./load-worker.mjs";
 import { ROOT } from "./helpers.mjs";
 
 const lib = await loadWorker({
-  "limits.js": ["planEntitlements", "workspaceLimits", "withRequestMemo", "defaultLimits"], "adapters.js": ["withAdapters", "resolveAdapters"],
+  "limits.js": ["planEntitlements", "workspaceLimits", "withRequestMemo", "defaultLimits", "planCatalog"], "adapters.js": ["withAdapters", "resolveAdapters"],
   "auth.js": ["agentRate"], "backup.js": ["checkImportRows", "IMPORT_MAX_ROWS"]
 });
 
@@ -38,6 +38,23 @@ test("owned_workspaces: a listed plan without the key is unlimited; an unlisted 
   assert.equal(await owned(), undefined, "pro lists no owned_workspaces: unlimited");
   sql.prepare("UPDATE workspaces SET plan = 'legacy-unlisted' WHERE id = 'wsp_hum_o'").run();
   assert.equal(await owned(), 1, "an unlisted plan falls back to free");
+});
+
+test("planCatalog: PLAN_LIMITS plans in order with core's defaults and ceilings; bad entries and failures show nothing", async () => {
+  const env = (ent, vars = {}) => lib.withAdapters({ ...vars }, lib.resolveAdapters({ entitlements: ent }));
+  const plans = { free: { projects: 10, file_bytes: 500 * 1024 * 1024 }, pro: { projects: 500, rate_multiplier: 2 } };
+  const c = await lib.planCatalog(env(lib.planEntitlements, { PLAN_LIMITS: JSON.stringify(plans), PROJECT_ARTIFACT_LIMIT: "700" }));
+  assert.deepEqual(c.map((p) => [p.id, p.name, p.price]), [["free", "Free", null], ["pro", "Pro", null]]);
+  assert.equal(c[0].limits.file_bytes, 90 * 1024 * 1024, "capped at core's ceiling, as enforced");
+  assert.equal(c[1].limits.items_per_project, 700, "core's default where the plan says nothing");
+  assert.equal(c[0].limits.storage_bytes, null, "missing = unlimited");
+  assert.equal(c[1].limits.rate_multiplier, 2);
+  assert.deepEqual(await lib.planCatalog(env(lib.planEntitlements)), [], "no PLAN_LIMITS: no plans");
+  assert.deepEqual(await lib.planCatalog(env(lib.planEntitlements, { PLAN_LIMITS: "{not json" })), []);
+  assert.deepEqual(await lib.planCatalog(env({})), [], "self-host default adapter: none");
+  assert.deepEqual(await lib.planCatalog(env({ async plans() { throw new Error("down"); } })), []);
+  const odd = await lib.planCatalog(env({ async plans() { return [{ id: "Bad Id" }, { id: "team", name: "Team\u0007", price: "x".repeat(100), limits: { projects: -1 } }]; } }));
+  assert.deepEqual(odd.map((p) => [p.id, p.name, p.price?.length, p.limits.projects]), [["team", "Team", 60, null]]);
 });
 
 test("backup import: at most IMPORT_MAX_ROWS (2,000) documents and files per import, whatever the plan allows", () => {
