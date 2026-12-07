@@ -139,6 +139,25 @@ test("Muse round trip: list, create, read, update, stale 409, idempotent replay,
   assert.equal((await call("GET", "/v1/projects", { token: t, headers: { cookie: "al_session=x" } })).status, 400);
 });
 
+test("file views carry folder_id for documents in a folder (docs/folders.md); root documents omit it", async () => {
+  const k = await mkKey([{ project_id: PA, access: "read_write" }]);
+  const inFolder = await call("POST", `/v1/projects/${PA}/files`, { token: k.secret, idem: key("fid"), body: { title: "In folder", body: "x", folder: "Reports/2026" } });
+  assert.equal(inFolder.status, 201, inFolder.text);
+  const root = await call("POST", `/v1/projects/${PA}/files`, { token: k.secret, idem: key("fid"), body: { title: "At root", body: "y" } });
+  assert.equal(root.status, 201, root.text);
+  const folders = (await call("GET", `/v1/projects/${PA}/folders`, { token: k.secret })).json.folders;
+  const leaf = folders.find((f) => f.path === "Reports/2026");
+  const list = (await call("GET", `/v1/projects/${PA}/files?folder_id=${leaf.id}`, { token: k.secret })).json.files;
+  assert.equal(list.length, 1);
+  assert.equal(list[0].folder, "Reports/2026");
+  assert.equal(list[0].folder_id, leaf.id);
+  const one = await call("GET", `/v1/projects/${PA}/files/${inFolder.json.artifact_id}`, { token: k.secret });
+  assert.equal(one.json.file.folder_id, leaf.id);
+  const atRoot = await call("GET", `/v1/projects/${PA}/files/${root.json.artifact_id}`, { token: k.secret });
+  assert.equal(atRoot.json.file.folder, "");
+  assert.equal("folder_id" in atRoot.json.file, false);
+});
+
 test("403 for read-only writes; 404 for out-of-scope projects/files; never broader access", async () => {
   const k = await mkKey([{ project_id: PA, access: "read_write" }, { project_id: PB, access: "read" }]);
   const ro = await call("POST", `/v1/projects/${PB}/files`, { token: k.secret, idem: key(), body: { title: "x" } });
