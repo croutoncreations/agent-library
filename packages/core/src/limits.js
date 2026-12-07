@@ -87,7 +87,7 @@ const isoDate = (v) => typeof v === "string" && v.length <= 40 && !Number.isNaN(
 export function cleanBilling(b) {
   if (!b || typeof b !== "object") return null;
   const actions = (Array.isArray(b.actions) ? b.actions : []).filter((a) => a && typeof a === "object" && text(a.label, 60)
-    && typeof a.path === "string" && /^\/api\/[A-Za-z0-9._~%\/-]{1,200}$/.test(a.path) && !a.path.includes("//") && !a.path.includes(".."))
+    && typeof a.path === "string" && /^\/api\/[A-Za-z0-9._~:\/-]{1,200}$/.test(a.path) && !a.path.includes("//") && !a.path.includes(".."))
     .slice(0, 5).map((a) => ({ id: text(a.id, 60) ?? "action", label: text(a.label, 60), path: a.path, primary: a.primary === true,
       ...a.body && typeof a.body === "object" && !Array.isArray(a.body) && JSON.stringify(a.body).length <= 1024 ? { body: a.body } : {} }));
   return { plan: text(b.plan, 40), status: text(b.status, 40), period_end: isoDate(b.period_end), ends_at: isoDate(b.ends_at),

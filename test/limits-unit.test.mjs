@@ -74,6 +74,7 @@ test("cleanBilling: bounded text, ISO dates, only same-origin /api/ action paths
       { id: "abs", label: "Elsewhere", path: "https://evil.example/api/x" },
       { id: "proto", label: "Proto-relative", path: "//evil.example/api/x" },
       { id: "up", label: "Dots", path: "/api/../auth/x" },
+      { id: "enc", label: "Encoded dots", path: "/api/%2e%2e/auth/x" },
       { id: "out", label: "Not api", path: "/billing/stripe/webhook" },
       { id: "obj", label: { toString() { return "x"; } }, path: "/api/x" },
       { id: "big", label: "Big body", path: "/api/x", body: { pad: "y".repeat(2000) } }
