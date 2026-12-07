@@ -2567,7 +2567,7 @@ async function viewOfflineItem(pid, aid, tab) {
     body.append(tabsD, dpv, drawRaw, h("p", { class: "row" }, h("a", { class: "btn secondary", href: du, download: it.title || "file" }, icon("download"), "Save to device")));
   } else {
     var u = blobUrl(it.blob), dl = h("a", { class: "btn secondary", href: u, download: it.title || "file" }, icon("download"), "Save to device");
-    if (/^image\/(png|jpeg|webp|gif)$/.test(it.mime)) body.append(h("div", { class: "media" }, h("img", { src: u, alt: it.title, tabIndex: 0, onclick: function () { openLightbox(u, it.title); } }), h("p", { class: "row" }, dl)));
+    if (/^image\/(png|jpeg|webp|gif)$/.test(it.mime)) body.append(h("div", { class: "media" }, h("img", { src: u, alt: it.title, tabIndex: 0, title: "View full size", onclick: function () { openLightbox(u, it.title); }, onkeydown: function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openLightbox(u, it.title); } } }), h("p", { class: "row" }, h("button", { type: "button", class: "secondary", onclick: function () { openLightbox(u, it.title); } }, icon("expand"), "View full size"), dl)));
     else if (it.mime === "video/mp4" || it.mime === "video/webm") body.append(h("div", { class: "media" }, h("video", { src: u, controls: true, playsInline: true }), h("p", { class: "row" }, dl)));
     else body.append(h("div", { class: "filecard" }, h("span", { class: "ficon" }, icon("file")),
       h("div", { class: "grow" }, h("strong", { text: it.title }), h("div", { class: "muted small", text: (it.mime === "application/pdf" ? "PDF document" : it.mime) + " · opens in your device's viewer" })),
