@@ -371,3 +371,19 @@ test("browser: Save now is the accent (primary) button only while there are unsa
   await page.waitForFunction(() => document.querySelector(".status").dataset.state === "saved", { timeout: 8000 });
   assert.equal(await isPrimary(), false, "saved again: secondary");
 });
+
+test("browser: toast status region is in the accessibility tree before it speaks, and is silent when empty", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  await page.goto(`${ORIGIN}/#/p/${PID}/a/${docId}/edit`); await page.waitForSelector(".cm-doc-editor .cm-content");
+  const state = () => page.evaluate(() => { const t = document.querySelector(".toast"); if (!t) return null; const cs = getComputedStyle(t);
+    return { role: t.getAttribute("role"), live: t.getAttribute("aria-live"), text: t.textContent, display: cs.display, opacity: cs.opacity }; });
+  const before = await state();
+  assert.ok(before, "status region exists before any toast is shown");
+  assert.deepEqual([before.role, before.live, before.text], ["status", "polite", ""]);
+  assert.notEqual(before.display, "none", "empty region is not display:none (it would drop out of the accessibility tree)");
+  assert.equal(before.opacity, "0", "empty region is invisible");
+  await page.evaluate(() => document.querySelector('.titlebar button[aria-label="Copy title"]').click());
+  await page.waitForFunction(() => document.querySelector(".toast").textContent !== "", { timeout: 5000 });
+  const shown = await state();
+  assert.notEqual(shown.display, "none"); assert.equal(shown.opacity, "1");
+  await page.waitForFunction(() => document.querySelector(".toast").textContent === "", { timeout: 6000 });
+});
