@@ -6,6 +6,8 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { buildWorker } from '../scripts/build.mjs';
 import { startServer } from './helpers.mjs';
 import { SERVER_PORTS } from './ports.mjs';
 
@@ -25,7 +27,10 @@ const sql = (q) => JSON.parse(execFileSync('wrangler', ['d1', '--config', 'wrang
 
 before(async () => {
   mkdirSync('tmp/test-evidence', { recursive: true });
-  s = await startServer('agent-connect', port, { vars: { APP_HOST: `localhost:${port}`, MCP_HOST: `127.0.0.1:${port}`, RATE_READS_PER_MIN: '100000', RATE_WRITES_PER_MIN: '100000', RATE_CLI_STARTS_PER_MIN: '1000' }, readyBase: APP });
+  // The plan-limits worker (as hosted), so a plan's key lifetime cap applies to the approval page.
+  const worker = join(process.cwd(), 'tmp', 'test-worker-agent-connect', 'index.js');
+  await buildWorker({ entry: join(process.cwd(), 'test/fixtures/limits-worker.js'), outfile: worker });
+  s = await startServer('agent-connect', port, { worker, vars: { APP_HOST: `localhost:${port}`, MCP_HOST: `127.0.0.1:${port}`, RATE_READS_PER_MIN: '100000', RATE_WRITES_PER_MIN: '100000', RATE_CLI_STARTS_PER_MIN: '1000', PLAN_LIMITS: JSON.stringify({ free: { max_key_lifetime_days: 30, agents: 50, projects: 50 } }) }, readyBase: APP });
   o = await s.loginAt(APP);
   assert.equal((await o.req('POST', '/api/projects', { id: P, title: 'Agent connect synthetic' })).status, 201);
 });
@@ -258,6 +263,10 @@ test('browser: a brand-new account with no projects creates one while approving'
     await page.goto(r.body.approve_url);
     await page.waitForSelector('[aria-label="New project name"]');
     assert.equal(await page.$eval('[aria-label="New project name"]', (x) => x.value), 'Agent Artifacts');
+    // The personal workspace's plan caps the key lifetime (30 days here): longer choices aren't offered.
+    await page.waitForFunction(() => !Array.from(document.querySelector('[aria-label="Connection lifetime"]').options).some((o) => o.value === '90'));
+    assert.equal(await page.$eval('[aria-label="Connection lifetime"]', (x) => Array.from(x.options).map((o) => o.value).join(',')), '1,7,30');
+    assert.equal(await page.$eval('[aria-label="Connection lifetime"]', (x) => x.value), '30', 'the longest allowed choice up to the 90-day default');
     assert.equal(await page.$('[aria-label="Workspace"]'), null, 'no empty workspace picker');
     await page.click('[aria-label="Code matches the one my agent gave me"]');
     await page.screenshot({ path: 'tmp/test-evidence/agent-connect-new-project.png', fullPage: true });

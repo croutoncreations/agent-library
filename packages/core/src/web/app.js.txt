@@ -3130,6 +3130,8 @@ async function viewCliLogin(code) {
     if (agent) { title.textContent="Connect "+agent; document.title="Connect "+agent+" · Agent Library"; setCrumbs([{t:"Connect an agent"}]); }
     var groups=[];projects.forEach(function(p){if(!groups.some(function(w){return w.id===p.workspace_id;}))groups.push({id:p.workspace_id,name:((result[2].workspaces||[]).find(function(w){return w.id===p.workspace_id;})||{}).name||p.workspace_id});});
     groups.forEach(function(w){ws.appendChild(h("option",{value:w.id,text:w.name}));});
+    // No projects yet: the first project goes in the personal workspace, so its plan sets the lifetime choices.
+    if (!groups.length) { var mine=(result[2].workspaces||[]).find(function(w){return w.personal;}); if (mine) ws.appendChild(h("option",{value:mine.id,text:mine.name})); }
     var fresh=null, freshAccess=null, made=null;
     function fill(){
       if (!projects.length) {
@@ -3143,7 +3145,7 @@ async function viewCliLogin(code) {
       picker=scopePicker(projects.filter(function(p){return p.workspace_id===ws.value;}),[]);host.replaceChildren(picker.el);
     }
     ws.onchange=function(){fill();loadLife();};fill();
-    async function loadLife(){var selected=ws.value;try{var usage=await api("GET","/api/workspaces/"+enc(selected)+"/usage");if(ws.value!==selected)return;var max=usage.max_key_lifetime_days?usage.max_key_lifetime_days.limit:null;var keep=life.value;life.replaceChildren.apply(life,[1,7,30,90,365,"never"].filter(function(d){return max==null||(d!=="never"&&d<=max);}).map(function(d){return h("option",{value:String(d),text:d==="never"?"Never expires":d+" days"});}));life.value=keep;if(!life.value)life.value="1";}catch(err){/* approval still validates the plan */}}
+    async function loadLife(){var selected=ws.value;try{var usage=await api("GET","/api/workspaces/"+enc(selected)+"/usage");if(ws.value!==selected)return;var max=usage.max_key_lifetime_days?usage.max_key_lifetime_days.limit:null;var keep=life.value;life.replaceChildren.apply(life,[1,7,30,90,365,"never"].filter(function(d){return max==null||(d!=="never"&&d<=max);}).map(function(d){return h("option",{value:String(d),text:d==="never"?"Never expires":d+" days"});}));life.value=keep;if(!life.value){var opts=Array.from(life.options).map(function(o){return o.value;}).filter(function(v){return v!=="never"&&Number(v)<=Number(agent?"90":"7");});life.value=opts.length?opts[opts.length-1]:"1";}}catch(err){/* approval still validates the plan */}}
 
     var confirmed=h("input",{type:"checkbox",required:true,"aria-label":agent?"Code matches the one my agent gave me":"Code matches my CLI"});
     var life=h("select",{"aria-label":"Connection lifetime"},[1,7,30,90,365,"never"].map(function(d){return h("option",{value:String(d),text:d==="never"?"Never expires":d+" days"});}));life.value=agent?"90":"7";loadLife();
@@ -3151,7 +3153,7 @@ async function viewCliLogin(code) {
     var form=h("form",{onsubmit:async function(e){e.preventDefault();if(!confirmed.checked)return;approve.disabled=true;try{
       var scope=picker.value();
       // The new project is created once; a retry after a failed approval reuses it.
-      if(fresh&&!made){var name=fresh.value.trim();if(!name)throw new Error("Name the new project.");made=await api("POST","/api/projects",{title:name});fresh.disabled=true;freshAccess.disabled=true;}
+      if(fresh&&!made){var name=fresh.value.trim();if(!name)throw new Error("Name the new project.");made=await api("POST","/api/projects",ws.value?{title:name,workspace_id:ws.value}:{title:name});fresh.disabled=true;freshAccess.disabled=true;}
       if(made)scope=[{project_id:made.id,access:freshAccess.value}];
       if(!scope.length)throw new Error("Select at least one project.");
       await api("POST","/api/cli/device/"+enc(code)+"/approve",{confirm_code:true,projects:scope,lifetime_days:life.value==="never"?"never":Number(life.value)});
