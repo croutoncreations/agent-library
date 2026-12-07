@@ -203,6 +203,7 @@ test('only additive SQL may be auto-applied; comment/quote/identifier tricks are
     "INSERT OR IGNORE INTO t (id) VALUES ('a; DROP TABLE x; --');",
     '-- DROP TABLE x;\nCREATE TABLE y (id TEXT);',
     'CREATE TRIGGER IF NOT EXISTS tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES (1); END;',
+    "INSERT INTO t (id) VALUES ('a') ON CONFLICT(id) DO NOTHING;",
   ];
   for (const sql of additive) assert.deepEqual(nonAdditiveStatements(sql), [], sql);
   const destructive = [
@@ -212,6 +213,9 @@ test('only additive SQL may be auto-applied; comment/quote/identifier tricks are
     '/* -- */ DROP TABLE x;', "INSERT INTO t VALUES('--'); DROP TABLE x;",
     'PRAGMA writable_schema=1;', 'INSERT OR REPLACE INTO t VALUES (1);', 'REPLACE INTO t VALUES (1);',
     'CREATE TABLE t2 (id TEXT); DROP TABLE t;',
+    // An upsert overwrites existing rows: not additive. (DO NOTHING is, below.)
+    "INSERT INTO t (id, v) VALUES ('a', 1) ON CONFLICT(id) DO UPDATE SET v = excluded.v;",
+    'INSERT INTO t (id, v) SELECT id, 1 FROM u WHERE true ON CONFLICT (id) DO\n UPDATE SET v = 1;',
   ];
   for (const sql of destructive) assert.notDeepEqual(nonAdditiveStatements(sql), [], sql);
 });
