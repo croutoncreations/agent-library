@@ -307,7 +307,8 @@ test("browser: account menu -> Connected apps and Agent tokens (advanced); revok
   assert.equal(await page.evaluate(() => [...document.querySelectorAll("main a, main button")].some((e) => /Connected apps|Grants/.test(e.textContent))), false);
   await page.click('button[aria-haspopup="menu"].acct');
   await page.waitForSelector(".menu:not([hidden])");
-  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Connected apps", "focus moves into the menu");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Account and plan", "focus moves into the menu (first item)");
+  assert.deepEqual(await page.$$eval(".menu [role=menuitem]", (xs) => xs.slice(0, 2).map((x) => x.textContent.trim())), ["Account and plan", "Connected apps"]);
   await page.screenshot({ path: "tmp/test-evidence/ui-settings-menu.png" });
   await page.keyboard.press("Escape");
   assert.equal(await page.$(".menu:not([hidden])"), null);

@@ -43,6 +43,12 @@ test("primary navigation marks exactly the current section (home, projects, proj
     await page.goto(ORIGIN + "/" + hash); await page.waitForFunction((w) => document.body.innerText.includes(w), {}, wait);
     assert.deepEqual(await current(), [want], hash);
   }
+  // Settings opens on Account. This server has no PLAN_LIMITS (self-host): account details, no plan or billing.
+  await page.goto(ORIGIN + "/#/settings"); await page.waitForSelector("#acct-info-h");
+  assert.deepEqual(await current(), ["settings"]);
+  const acct = await page.evaluate(() => document.querySelector("main").innerText);
+  assert.match(acct, /Account information/); assert.match(acct, /no plan limits/);
+  assert.equal(await page.$("#acct-plan-h"), null); assert.equal(await page.$("#acct-compare-h"), null);
   // Accessible name = visible text (WCAG 2.5.3): no aria-label overriding it.
   const names = await page.$$eval("#nav a", (a) => a.map((x) => [x.getAttribute("aria-label"), x.innerText.trim()]));
   assert.deepEqual(names, [[null, "Home"], [null, "Projects"], [null, "Workspaces"], [null, "Connections"], [null, "Settings"]]);
@@ -105,9 +111,9 @@ test("account menu is labelled with the signed-in account, keyboard operable, an
   assert.equal(await page.$eval("button.acct", (b) => b.getAttribute("aria-label")), "Account: Owner");
   await page.focus("button.acct"); await page.keyboard.press("Enter");
   await page.waitForSelector(".menu:not([hidden])");
-  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Connected apps");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Account and plan");
   await page.keyboard.press("ArrowDown");
-  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "API keys");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Connected apps");
   await page.keyboard.press("Escape");
   assert.equal(await page.$(".menu:not([hidden])"), null);
   assert.equal(await page.evaluate(() => document.activeElement.classList.contains("acct")), true, "focus returns to the account button");

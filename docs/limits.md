@@ -237,9 +237,11 @@ free tier's starting numbers, D22 the current keys.)
   step). Replacing an API key does, because the old key keeps working until you revoke it. Revoking frees a slot.
 - Expired upload reservations stop counting when they expire. Comments and title/tag history are
   small and not counted.
-- `GET /api/workspaces/:id/usage` (any member) returns `storage_bytes`, `projects`, `members`, `pending_invites` and
-  `agents`, each `{ used, limit }`, plus `file_bytes` and `max_key_lifetime_days` as `{ limit }` (`limit: null` =
-  unlimited). The app uses these to show usage, the file size limit and the key lifetimes you can pick.
+- `GET /api/workspaces/:id/usage` (any member) returns `plan` (the plan in force, `"free"` by default),
+  `storage_bytes`, `projects`, `members`, `pending_invites` and `agents`, each `{ used, limit }`, plus `file_bytes`,
+  `items_per_project` and `max_key_lifetime_days` as `{ limit }` (`limit: null` = unlimited), and `billing` for
+  owners and admins when the installation has billing. The app uses these to show usage (workspace page and
+  [Settings > Account](#account-page)), the file size limit and the key lifetimes you can pick.
 
 ### Downgrades
 
@@ -311,6 +313,21 @@ decides what a billing change does, in one batch (`billing.js` `applyBillingChan
 The entitlements adapter may add `billing(env, { workspaceId })`. Its result shows on the workspace page for admins and
 owners only: plan, status, a notice, and actions (same-origin POST routes that answer `{ url }` on the provider's page).
 The hosted Worker's Stripe adapter is in the private hosted repository.
+
+### Account page
+
+Settings > Account (`#/settings/account`) shows the signed-in person (`GET /api/account`: name, email, member since,
+and the plans to compare), then one workspace's plan at a time (Personal by default; a picker for the others):
+plan and renewal, usage against each limit from `GET /api/workspaces/:id/usage` (which also returns `plan` and
+`items_per_project`), and the billing actions above for owners and admins. Members see the plan and usage only.
+The comparison table comes from `entitlements.plans(env)`. `planEntitlements` lists every `PLAN_LIMITS` plan to
+every signed-in person, except a plan with `"listed": false` (for internal or per-customer plans, which are still
+enforced). An installation may wrap it to add `name` and `price` display text. It is display only: enforcement always
+uses `limits()`. Self-host (no plans) shows the account details and says there are no plan limits.
+
+Core cleans the `billing()` summary before it reaches the app: text is bounded and may not contain control or bidi
+characters, dates must be ISO strings, and only up to five actions whose `path` is a same-origin `/api/...` route are
+kept. The app sends the browser on only to an `https` URL (or this app's own origin) from an action's `{ url }`.
 
 ## App Connect publishers
 

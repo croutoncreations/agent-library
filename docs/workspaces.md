@@ -70,6 +70,9 @@ shared workspace exists, or accept this for the rollback window.
 
 ## Browser API
 
+- `GET /api/account` (people only): the signed-in person (`label`, `email`, `created_at`), their
+  `personal_workspace_id`, `owned_workspaces` `{ used, limit }` (multi-user installations; `null` otherwise) and the
+  installation's `plans` to compare ([limits.md](limits.md#account-page)). Shown in Settings > Account.
 - `GET /api/workspaces`: workspaces I belong to, with my role and member count.
 - `POST /api/workspaces` `{name}`: create a shared workspace (I'm its owner). Self-host: allowed for the owner.
 - `PATCH /api/workspaces/:id` `{name?, handle?}` (owner); `DELETE` `{confirm_name}` marks it `deleting` and records when (owner; not the personal one; the workspace's name must be typed, else 400 `confirmation_required`); its content is deleted from 30 days later.
