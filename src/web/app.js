@@ -386,7 +386,7 @@ async function logout() {
 // ---------- login ----------
 function viewLogin(note) {
   var msg = h("p", { class: "msg", role: "status" });
-  var pass = h("input", { type: "password", autocomplete: "current-password", placeholder: "Local dev passphrase", required: true, name: "passphrase" });
+  var pass = h("input", { type: "password", autocomplete: "current-password", placeholder: "Local dev passphrase", "aria-label": "Passphrase", required: true, name: "passphrase" });
   var btn = h("button", { type: "submit" }, "Sign in");
   var form = h("form", { class: "card", onsubmit: async function (e) {
     e.preventDefault(); btn.disabled = true; showMsg(msg, "");
@@ -1442,7 +1442,7 @@ async function viewArtifact(pid, aid, initialTab) {
     }
   }
   // comments
-  var comMsg = h("p", { class: "msg", role: "status" }), comList = h("ul", { class: "list" }), comText = h("textarea", { class: "half", maxLength: 4000, placeholder: "Comment on the current revision" });
+  var comMsg = h("p", { class: "msg", role: "status" }), comList = h("ul", { class: "list" }), comText = h("textarea", { class: "half", maxLength: 4000, placeholder: "Comment on the current revision", "aria-label": "Comment on the current revision" });
   var comPending = null;
   async function loadComments() {
     try {
