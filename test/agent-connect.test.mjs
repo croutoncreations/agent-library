@@ -27,7 +27,8 @@ const sql = (q) => JSON.parse(execFileSync('wrangler', ['d1', '--config', 'wrang
 
 before(async () => {
   mkdirSync('tmp/test-evidence', { recursive: true });
-  // The plan-limits worker (as hosted), so a plan's key lifetime cap applies to the approval page.
+  // Deliberately the hosted-style entry with plan limits (test/fixtures/limits-worker.js), as on the hosted service where
+  // agent connect matters most: the 30-day key cap is checked by the new-project test and is harmless to the others.
   const worker = join(process.cwd(), 'tmp', 'test-worker-agent-connect', 'index.js');
   await buildWorker({ entry: join(process.cwd(), 'test/fixtures/limits-worker.js'), outfile: worker });
   s = await startServer('agent-connect', port, { worker, vars: { APP_HOST: `localhost:${port}`, MCP_HOST: `127.0.0.1:${port}`, RATE_READS_PER_MIN: '100000', RATE_WRITES_PER_MIN: '100000', RATE_CLI_STARTS_PER_MIN: '1000', PLAN_LIMITS: JSON.stringify({ free: { max_key_lifetime_days: 30, agents: 50, projects: 50 } }) }, readyBase: APP });
