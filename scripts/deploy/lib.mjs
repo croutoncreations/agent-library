@@ -183,6 +183,16 @@ const ADDITIVE = [
 ];
 export const APPROVAL_MARKER = /^--\s*owner-approved-destructive:\s*\S.+$/m;
 
+// A trigger body ends at the END that closes BEGIN. CASE ... END expressions also end in END, so a body
+// statement like `UPDATE t SET x = CASE ... END;` must not be taken for the end of the trigger: count the
+// CASE ... END pairs (outside quoted text) and require one extra END.
+function triggerComplete(t) {
+  if (!/\bEND$/i.test(t)) return false;
+  const bare = t.replace(/'(?:[^']|'')*'|"[^"]*"|`[^`]*`|\[[^\]]*\]/g, ' ');
+  const count = (re) => (bare.match(re) ?? []).length;
+  return count(/\bEND\b/gi) > count(/\bCASE\b/gi);
+}
+
 // Split SQL into statements, dropping -- and /* */ comments but never inside quoted
 // strings or identifiers ('..', "..", `..`, [..]). Trigger bodies (BEGIN ... END) stay whole.
 export function sqlStatements(sql) {
@@ -195,7 +205,7 @@ export function sqlStatements(sql) {
     if (closer[c]) { const e = sql.indexOf(closer[c], i + 1); const j = e < 0 ? sql.length : e + 1; cur += sql.slice(i, j); i = j; continue; }
     if (c === ';') {
       const t = cur.trim();
-      if (/^CREATE\s+(TEMP\s+|TEMPORARY\s+)?TRIGGER\s/i.test(t) && !/\bEND$/i.test(t)) { cur += ';'; i++; continue; }
+      if (/^CREATE\s+(TEMP\s+|TEMPORARY\s+)?TRIGGER\s/i.test(t) && !triggerComplete(t)) { cur += ';'; i++; continue; }
       if (t) out.push(t.replace(/\s+/g, ' '));
       cur = ''; i++; continue;
     }
