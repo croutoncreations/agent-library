@@ -11,7 +11,7 @@
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const sha=b=>createHash('sha256').update(b).digest('hex');
-const UI_FIXES='79e0b907f80c2cb9b9ec252840bf965816e072b84fc063ace7bbb804c93d5de0';
+const UI_FIXES='3b519282e56aadcbb3502f9724f82e75ad42af450cff98a6c1c1f4aca9c3c98d';
 const input=readFileSync('src/index.js','utf8');
 if(sha(input)!==UI_FIXES)throw Error('Input is not the UI-fixes bundle 79e0b907; run build-ui-fixes.mjs first');
 const once=(s,needle,what,from=0)=>{const i=s.indexOf(needle,from);if(i<0||s.indexOf(needle,i+1)>=0)throw Error('Expected exactly one '+what);return i;};
