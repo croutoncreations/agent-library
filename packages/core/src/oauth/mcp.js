@@ -91,11 +91,14 @@ async function handleOAuthMcp(req, env, ctx) {
     case "initialize": {
       const want = msg.params?.protocolVersion;
       await rememberClientInfo(env, "oauth_connections", conn.id, msg.params);
+      // While nothing an agent saved is in this connection's projects, the instructions end with a getting-started
+      // note (docs/onboarding.md#agent-side-hint): the agent offers a first save; it never saves on its own.
+      const gsInit = await gettingStarted(env, conn.projects.map((p) => ({ ...p, can_write: projectWrite(p) }))).catch(() => null);
       return reply(rpc(msg.id, {
         protocolVersion: SUPPORTED.includes(want) ? want : SUPPORTED[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "agent-library", title: "Agent Library", version: "0.3.0", icons: mcpIcons(new URL(req.url).origin) },
-        instructions: conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. list_projects shows the connected projects, all in one workspace; this connection cannot reach other workspaces, so never claim to; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made."
+        instructions: (conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. list_projects shows the connected projects, all in one workspace; this connection cannot reach other workspaces, so never claim to; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made.") + (gsInit ? " Getting started: " + gsInit : "")
       }));
     }
     case "ping":

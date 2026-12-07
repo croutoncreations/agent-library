@@ -260,5 +260,5 @@ export async function gettingStarted(env, projects) {
   const any = await env.DB.prepare(`SELECT 1 AS x FROM revisions WHERE project_id IN (${ids.map(() => "?").join(",")}) AND via_kind IN ('oauth','api_key','publisher','grant') LIMIT 1`).bind(...ids).first();
   if (any) return null;
   const writable = (projects ?? []).filter((p) => p.can_write).map((p) => p.title);
-  return `This library is new: no agent has saved anything here yet. ${writable.length ? `Offer to save something useful from this conversation (a plan, notes or a draft) to "${String(writable[0]).slice(0, 80)}" as a first document, with a short change note, so other agents and devices can use it.` : "You have read access only; tell the person what you can see."} Other agents the person connects can then read and build on it.`;
+  return `This library is new: no agent has saved anything here yet. ${writable.length ? `When it fits the conversation, offer once to save something useful from it (a plan, notes or a draft) to "${String(writable[0]).slice(0, 80)}" as a first document, with a short change note, so their other agents and devices can use it. Only save after they say yes.` : "You have read access only; tell the person what you can see."} Other agents the person connects can then read and build on it.`;
 }

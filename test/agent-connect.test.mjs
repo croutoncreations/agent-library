@@ -222,12 +222,13 @@ test('browser: an agent with JavaScript off connects through the forms; a person
     await person.goto(approve);
     await person.waitForSelector('input[name="passphrase"]');
     await person.type('input[name="passphrase"]', s.passphrase());
-    await Promise.all([person.waitForFunction(() => document.querySelector('[aria-label="Code matches the one my agent gave me"]')), person.click('button[type="submit"]')]);
+    await Promise.all([person.waitForFunction(() => document.querySelector('button.cx-yes')), person.click('button[type="submit"]')]);
     const text = await person.evaluate(() => document.body.innerText);
     assert.ok(text.includes('Connect Synthetic Instinct'), text);
     assert.ok(text.includes(code));
     assert.ok(text.includes("isn't verified"));
-    await person.click('[aria-label="Code matches the one my agent gave me"]');
+    await person.click('button.cx-yes');
+    await person.waitForFunction(() => document.querySelector('button.cx-yes.ok') && !document.querySelector('.cx-step2').hidden);
     await person.select(`select[data-pid="${P}"]`, 'read_write');
     await person.screenshot({ path: 'tmp/test-evidence/agent-connect-approve.png', fullPage: true });
     await person.click('form button[type="submit"]');
@@ -269,7 +270,7 @@ test('browser: a brand-new account with no projects creates one while approving'
     assert.equal(await page.$eval('[aria-label="Connection lifetime"]', (x) => Array.from(x.options).map((o) => o.value).join(',')), '1,7,30');
     assert.equal(await page.$eval('[aria-label="Connection lifetime"]', (x) => x.value), '30', 'the longest allowed choice up to the 90-day default');
     assert.equal(await page.$('[aria-label="Workspace"]'), null, 'no empty workspace picker');
-    await page.click('[aria-label="Code matches the one my agent gave me"]');
+    await page.click('button.cx-yes');
     await page.screenshot({ path: 'tmp/test-evidence/agent-connect-new-project.png', fullPage: true });
     await page.click('form button[type="submit"]');
     await page.waitForFunction(() => /is connected/.test(document.body.textContent) || document.querySelector('form .msg')?.textContent);
@@ -288,7 +289,7 @@ test('browser: a brand-new account with no projects creates one while approving'
     await page.waitForSelector('[aria-label="New project name"]');
     // Decline from another tab first, so this page's approval fails after it creates the project.
     assert.equal((await fresh2.req('POST', `/api/cli/device/${retry.body.user_code}/deny`, {})).status, 200);
-    await page.click('[aria-label="Code matches the one my agent gave me"]');
+    await page.click('button.cx-yes');
     await page.click('form button[type="submit"]');
     await page.waitForFunction(() => document.querySelector('form .msg')?.textContent);
     await page.click('form button[type="submit"]');
