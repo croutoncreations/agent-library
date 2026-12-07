@@ -66,6 +66,7 @@ test('progress is derived from real data; the welcome document ticks itself and 
   st = (await h.req('GET', '/api/onboarding')).body;
   assert.equal(st.steps.project, true);
   assert.equal(st.steps.first_save, false, 'the welcome document is not a first save');
+  assert.equal(st.guided, false, 'guided setup opens only once: starting it ends the automatic redirect');
 
   // An agent connects and saves: the checklist ticks.
   const k1 = await keyFor(h, pid, 'Synthetic agent one');

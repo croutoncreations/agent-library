@@ -75,9 +75,9 @@ export async function onboardingStatus(ctx) {
   return {
     steps, connections, last_save: lastSave,
     signup,
-    // Guided setup opens by itself once: a direct (not invited) sign-up with nothing set up yet that hasn't finished
-    // or skipped it. Everyone else sees the Home setup card until they're done or dismiss it.
-    guided: !!signup && signup.surface === "app" && !signup.invited && !row?.setup_done_at && !row?.dismissed_at && connections === 0 && (!steps.project || !!row?.welcome_artifact_id),
+    // Guided setup opens by itself once: a direct (not invited) sign-up with nothing set up yet. Opening it creates the
+    // starter project, which ends this, so Home never sends the person back on later visits. Everyone else sees the Home setup card until they're done or dismiss it.
+    guided: !!signup && signup.surface === "app" && !signup.invited && !row?.setup_done_at && !row?.dismissed_at && connections === 0 && !steps.project && !row?.welcome_project_id,
     directory: directoryLinks(ctx.env),
     done: Object.values(steps).every(Boolean),
     setup_done: !!row?.setup_done_at, dismissed: !!row?.dismissed_at,
