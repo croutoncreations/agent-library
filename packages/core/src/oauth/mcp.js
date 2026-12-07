@@ -8,6 +8,7 @@ import { addressLinks, projectPaths, resolveProjectRef } from "../paths.js";
 import { SCOPES, liveConnection } from "./server.js";
 import { __name } from "../runtime.js";
 import { FILE_BYTES_CEILING } from "../limits.js";
+import { gettingStarted } from "../onboarding/service.js";
 import { BINARY_TYPES, IMAGE_TYPES, RS_SCHEMA, RT_ID_TOO_LONG, RT_KINDS_ALL, RT_KINDS_DOCS, appConnectEnabled, connectionInfo, createMarkdown, db, diffRevisions, getArtifact, history, listArtifacts, listChanges, loadArtifact, provenance, readRecords, readTextChunk, restoreMetadata, restoreRevision, rsToolReady, rtChunkLimit, rtFit, rtIdBytes, saveMarkdown, searchArtifacts, tplTools } from "../service.js";
 import { RV_REVIEWED_ARG, rvReviewedArgs, rvTools } from "../review/tools.js";
 import { FD_FOLDER_PROP, FD_LIST_PROPS, fdTools } from "../folders.js";
@@ -116,7 +117,9 @@ async function handleOAuthMcp(req, env, ctx) {
       const allowed = new Set(Object.keys(tool.inputSchema.properties));
       for (const k of Object.keys(args)) if (!allowed.has(k)) return reply(rpcErr(msg.id, -32602, `Unknown argument ${k}`));
       if (tool.name === "connection_info") {
-        const result = connectionInfo("oauth", conn.id, conn.display_name, conn.projects.map((p) => ({ ...p, can_write: projectWrite(p) })), conn.expires_at, conn.last_used_at, { files: conn.file_access === 1, owner_named: conn.label != null });
+        const ps = conn.projects.map((p) => ({ ...p, can_write: projectWrite(p) }));
+        const gs = await gettingStarted(env, ps).catch(() => null);
+        const result = connectionInfo("oauth", conn.id, conn.display_name, ps, conn.expires_at, conn.last_used_at, { files: conn.file_access === 1, owner_named: conn.label != null, ...gs ? { getting_started: gs } : {} });
         return reply(rpc(msg.id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false }));
       }
       // A project may be named by its address (<handle>/<slug>) as well as its id.

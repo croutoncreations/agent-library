@@ -34,7 +34,7 @@ let built = null;
  * root: another checkout of this project (the upgrade test runs older releases): its own wrangler.local.toml, Worker and
  * migrations are used, and nothing is built. migrate: false starts on state whose migrations the caller applied.
  */
-export async function startServer(name, port, { fresh = true, persistDir, vars = FUNCTIONAL_VARS, readyHeaders = {}, readyBase, worker, readyStatus = 401, root = ROOT, migrate = true } = {}) {
+export async function startServer(name, port, { fresh = true, persistDir, vars = FUNCTIONAL_VARS, readyHeaders = {}, readyBase, worker, readyStatus = 401, root = ROOT, migrate = true, extraArgs = [] } = {}) {
   if (!Object.values(SERVER_PORTS).includes(port)) throw new Error(`port ${port} is not in test/ports.mjs SERVER_PORTS`);
   for (const p of [port, port + INSPECTOR_OFFSET]) if (!(await portFree(p))) throw new Error(`port ${p} for server ${name} is already in use (a previous server did not exit?)`);
   const localConfig = join(root, "wrangler.local.toml");
@@ -55,7 +55,7 @@ export async function startServer(name, port, { fresh = true, persistDir, vars =
   }
   const child = spawn("wrangler", ["dev", "--config", config, "--local", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", dir,
     "--var", `LOCAL_DEV_LOGIN:${passphrase}`, ...Object.entries(vars).flatMap(([k, v]) => ["--var", `${k}:${v}`]),
-    "--show-interactive-dev-session=false", "--inspector-port", String(port + INSPECTOR_OFFSET)],
+    "--show-interactive-dev-session=false", "--inspector-port", String(port + INSPECTOR_OFFSET), ...extraArgs],
     { cwd: root, env, stdio: ["ignore", fd, fd], detached: true });
   closeSync(fd);
   const base = `http://127.0.0.1:${port}`;

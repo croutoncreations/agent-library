@@ -1,5 +1,6 @@
 import { handleDevicePublic } from "../cli/device.js";
 import { handleAgentConnectApi } from "../cli/agent-connect.js";
+import { gettingStarted } from "../onboarding/service.js";
 import { TEXT_WRITE_BODY_BYTES } from "../text-limits.js";
 import { readOnlyError } from "../tenancy.js";
 import { verifyApiKey } from "./credentials.js";
@@ -162,7 +163,8 @@ async function route2(req, env, url, requestId, seen = {}) {
   if (R2.connectionInfo.test(path)) {
     if (m !== "GET") throw new HttpError(405, "method_not_allowed", "Method not allowed");
     if (url.search) throw new HttpError(400, "invalid_input", "This diagnostic accepts no parameters");
-    return json(connectionInfo("api_key", k.credentialId, k.label, k.projects, k.expiresAt, k.lastActivityAt), 200, { "cache-control": "no-store" });
+    const gs = await gettingStarted(env, k.projects).catch(() => null);
+    return json(connectionInfo("api_key", k.credentialId, k.label, k.projects, k.expiresAt, k.lastActivityAt, gs ? { getting_started: gs } : {}), 200, { "cache-control": "no-store" });
   }
   if (R2.projects.test(path)) {
     if (m !== "GET") throw new HttpError(405, "method_not_allowed", "Method not allowed");
@@ -227,9 +229,14 @@ async function route2(req, env, url, requestId, seen = {}) {
       writeAllowed(k, pid);
       const key = idemKey(req.headers.get("idempotency-key"));
       const b = await readJson(req, TEXT_WRITE_BODY_BYTES);
+      // A create that sends its text under a field this API doesn't know (an agent guessing "text" or "markdown") is
+      // refused rather than saved as an empty document. A create with no text at all still makes an empty document.
+      const KNOWN = ["title", "body", "content", "kind", "folder", "folder_id", "schema", "change_note"];
+      const unknown = b && typeof b === "object" && !Array.isArray(b) ? Object.keys(b).filter((x) => !KNOWN.includes(x)) : [];
+      if (b.body === void 0 && b.content === void 0 && unknown.length) throw new HttpError(400, "invalid_input", `Unknown field ${JSON.stringify(unknown[0].slice(0, 40))}: send the document text as body. Example: {"title": "Notes", "body": "# Notes", "change_note": "First draft"}`);
       if (!appConnectEnabled(env)) {
         if (b.kind !== void 0 && b.kind !== "markdown" && b.kind !== "html") throw new HttpError(422, "unsupported_kind", 'Only kind "markdown" or "html" is supported in this version');
-        const r2 = await createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body ?? "", folder: b.folder, change_note: b.change_note }, key, b.kind === "html" ? "html" : "markdown");
+        const r2 = await createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body, folder: b.folder, change_note: b.change_note }, key, b.kind === "html" ? "html" : "markdown");
         return json(withLinks(origin, pid, r2).body, r2.status);
       }
       const r = await createFile(

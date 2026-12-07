@@ -1,4 +1,5 @@
 import { ICONS } from "./pwa-icons.js";
+import { AGENT_ICONS } from "./onboarding/agent-icons.js";
 import { RESERVED_HANDLES } from "./paths.js";
 import { APP_CSS, APP_HTML, APP_JS } from "./ui.js";
 import SW_BODY from "./web/sw.js.txt";
@@ -75,7 +76,11 @@ function servePwaFile(path) {
 }
 // The app icon by path, for both hosts. /favicon.ico answers with the PNG (browsers and favicon services accept a PNG
 // there), so connector lists that look up a host's favicon show the Agent Library mark.
+const AGENT_ICON_BYTES = new Map(Object.entries(AGENT_ICONS).map(([k, v]) => [k, Uint8Array.from(atob(v), (c) => c.charCodeAt(0))]));
 function serveIcon(path) {
+  // Agent logos for the setup picker (same-origin images, so the app's CSP needs no change).
+  const a = /^\/icons\/agents\/([a-z0-9-]+)\.png$/.exec(path);
+  if (a) return AGENT_ICON_BYTES.has(a[1]) ? new Response(AGENT_ICON_BYTES.get(a[1]), { headers: { "content-type": "image/png", "cache-control": "public, max-age=604800" } }) : null;
   const m = path === "/favicon.ico" ? [null, "app-icon-192.png"] : /^\/icons\/([a-z0-9-]+\.png)$/.exec(path);
   if (m && ICON_BYTES.has(m[1]))
     return new Response(ICON_BYTES.get(m[1]), {

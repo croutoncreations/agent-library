@@ -43,6 +43,8 @@ Some agents can't add an MCP server but can browse the web or make web requests 
 3. The agent sends you the link and the code. You sign in, check that the code matches, and choose the projects and Read or Read & edit for each, just as for the CLI. With no projects yet, you can create one on that page. The link works for 30 minutes.
 4. The agent checks `GET /v1/agent-connect/status` with its key as a bearer token (or the form at `/agent-connect/status`), then uses the [HTTP API](#http-api).
 
+Create a document with `POST /v1/projects/{project_id}/files` and a JSON body such as `{"title": "Notes", "body": "# Notes", "change_note": "First draft"}`; a create that sends the text under another field name is refused.
+
 The key is listed under **Connections → API keys** with the agent's name, where you can change its projects or revoke it. The name comes from the agent and isn't verified. If you give an email, only that account can approve. The server stores only the key's hash. The key is never put in a URL, and the forms work without JavaScript.
 
 ## HTTP API
