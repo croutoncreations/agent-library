@@ -203,6 +203,8 @@ test('only additive SQL may be auto-applied; comment/quote/identifier tricks are
     "INSERT OR IGNORE INTO t (id) VALUES ('a; DROP TABLE x; --');",
     '-- DROP TABLE x;\nCREATE TABLE y (id TEXT);',
     'CREATE TRIGGER IF NOT EXISTS tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES (1); END;',
+    // CASE ... END inside a trigger body is not the end of the trigger (0015 uses CASE inside INSERT ... SELECT).
+    "CREATE TRIGGER IF NOT EXISTS tr AFTER INSERT ON t BEGIN UPDATE b SET x = CASE WHEN NEW.y = 1 THEN 1 ELSE 0 END; INSERT INTO log VALUES ('END'); END;",
   ];
   for (const sql of additive) assert.deepEqual(nonAdditiveStatements(sql), [], sql);
   const destructive = [
@@ -212,6 +214,7 @@ test('only additive SQL may be auto-applied; comment/quote/identifier tricks are
     '/* -- */ DROP TABLE x;', "INSERT INTO t VALUES('--'); DROP TABLE x;",
     'PRAGMA writable_schema=1;', 'INSERT OR REPLACE INTO t VALUES (1);', 'REPLACE INTO t VALUES (1);',
     'CREATE TABLE t2 (id TEXT); DROP TABLE t;',
+    'CREATE TRIGGER IF NOT EXISTS tr AFTER INSERT ON t BEGIN SELECT CASE WHEN 1 THEN 1 END; END; DROP TABLE t;',
   ];
   for (const sql of destructive) assert.notDeepEqual(nonAdditiveStatements(sql), [], sql);
 });
