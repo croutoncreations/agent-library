@@ -143,6 +143,47 @@ test("browser: a paid workspace shows its renewal and Manage payment and billing
   });
 });
 
+test("browser: cancelling, past-due and unpaid states say so next to the plan, with the provider's action", async (t) => {
+  await withBrowser(t, async (browser) => {
+    const cases = [
+      ["pro-cancelling", /Ends on February 20, 2030/, /Cancelled: Pro stays on/, "Manage payment and billing", "Active", true],
+      ["pro-past-due", /Pro plan/, /The last payment failed/, "Manage payment and billing", "Payment overdue", false],
+      ["pro-unpaid", /Pro plan/, /A payment failed\. Pay the bill/, "Pay now", "Payment failed", false]];
+    for (const [state, planLine, notice, button, badge, info] of cases) {
+      sql(`UPDATE workspaces SET plan = '${state}' WHERE id = '${team}'`);
+      const page = await signedIn(browser, "alice", 1280, `#/settings/account?ws=${team}`);
+      await page.waitForSelector(".acct-notice");
+      const plan = await text(page, "section[aria-labelledby=acct-plan-h]");
+      assert.match(plan, planLine, state); assert.match(plan, notice, state);
+      assert.doesNotMatch(plan, /Renews on/, state + ": no renewal date");
+      assert.equal(await page.$eval(".acct-plan .badge", (e) => e.textContent), badge, state);
+      assert.equal(await page.$eval(".acct-notice", (e) => e.classList.contains("info")), info, state + ": tone");
+      assert.equal(await page.$$eval("button", (bs, l) => bs.filter((b) => b.textContent === l).length, button), 1, state);
+      if (state === "pro-past-due") await page.screenshot({ path: "tmp/test-evidence/account-past-due.png", fullPage: true });
+      await page.close();
+    }
+  });
+  sql(`UPDATE workspaces SET plan = 'free' WHERE id = '${team}'`);
+});
+
+test("browser: an unknown ?ws= falls back to Personal; usage that can't load says so and the account still shows", async (t) => {
+  await withBrowser(t, async (browser) => {
+    let page = await signedIn(browser, "alice", 1280, "#/settings/account?ws=wsp_notmine0000000000");
+    await page.waitForSelector("#acct-plan-h");
+    assert.equal(await page.$eval("#acct-ws", (s) => s.options[s.selectedIndex].textContent), "Personal");
+    assert.match(await text(page, "section[aria-labelledby=acct-plan-h]"), /This is your personal workspace/);
+    await page.close();
+    page = await signedIn(browser, "alice", 1280, "#/");
+    await page.setRequestInterception(true);
+    page.on("request", (r) => { if (r.isInterceptResolutionHandled()) return; if (/\/usage$/.test(new URL(r.url()).pathname)) r.respond({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "internal", message: "Synthetic failure" } }) }); else r.continue(); });
+    await page.evaluate(() => { location.hash = "#/settings/account"; });
+    await page.waitForFunction(() => /Plan and usage couldn't load/.test(document.body.innerText));
+    assert.match(await text(page, "section[aria-labelledby=acct-info-h]"), /alice@example\.test/, "account details still shown");
+    assert.equal(await page.$("#acct-plan-h"), null);
+    await page.close();
+  });
+});
+
 test("browser: the account menu links to Account and plan; Offline on this device is the other Settings tab", async (t) => {
   await withBrowser(t, async (browser) => {
     const page = await signedIn(browser, "alice", 1280, "#/settings/device");

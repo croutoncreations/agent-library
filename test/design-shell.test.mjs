@@ -43,6 +43,12 @@ test("primary navigation marks exactly the current section (home, projects, proj
     await page.goto(ORIGIN + "/" + hash); await page.waitForFunction((w) => document.body.innerText.includes(w), {}, wait);
     assert.deepEqual(await current(), [want], hash);
   }
+  // Settings opens on Account. This server has no PLAN_LIMITS (self-host): account details, no plan or billing.
+  await page.goto(ORIGIN + "/#/settings"); await page.waitForSelector("#acct-info-h");
+  assert.deepEqual(await current(), ["settings"]);
+  const acct = await page.evaluate(() => document.querySelector("main").innerText);
+  assert.match(acct, /Account information/); assert.match(acct, /no plan limits/);
+  assert.equal(await page.$("#acct-plan-h"), null); assert.equal(await page.$("#acct-compare-h"), null);
   // Accessible name = visible text (WCAG 2.5.3): no aria-label overriding it.
   const names = await page.$$eval("#nav a", (a) => a.map((x) => [x.getAttribute("aria-label"), x.innerText.trim()]));
   assert.deepEqual(names, [[null, "Home"], [null, "Projects"], [null, "Workspaces"], [null, "Connections"], [null, "Settings"]]);

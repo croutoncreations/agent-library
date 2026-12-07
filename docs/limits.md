@@ -237,9 +237,11 @@ free tier's starting numbers, D22 the current keys.)
   step). Replacing an API key does, because the old key keeps working until you revoke it. Revoking frees a slot.
 - Expired upload reservations stop counting when they expire. Comments and title/tag history are
   small and not counted.
-- `GET /api/workspaces/:id/usage` (any member) returns `storage_bytes`, `projects`, `members`, `pending_invites` and
-  `agents`, each `{ used, limit }`, plus `file_bytes` and `max_key_lifetime_days` as `{ limit }` (`limit: null` =
-  unlimited). The app uses these to show usage, the file size limit and the key lifetimes you can pick.
+- `GET /api/workspaces/:id/usage` (any member) returns `plan` (the plan in force, `"free"` by default),
+  `storage_bytes`, `projects`, `members`, `pending_invites` and `agents`, each `{ used, limit }`, plus `file_bytes`,
+  `items_per_project` and `max_key_lifetime_days` as `{ limit }` (`limit: null` = unlimited), and `billing` for
+  owners and admins when the installation has billing. The app uses these to show usage (workspace page and
+  [Settings > Account](#account-page)), the file size limit and the key lifetimes you can pick.
 
 ### Downgrades
 
