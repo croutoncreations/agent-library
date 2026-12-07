@@ -3351,14 +3351,14 @@ async function viewCliLogin(code) {
     }},agent?"Yes, I recognize it":"Yes, that's my CLI");
     var step1=h("section",{class:"cx-step1"},
       h("p",{class:"cx-lede"},agent?["An agent calling itself ",h("strong",{text:agent})," asked to connect to your library."]:"A CLI on a computer asked to connect to your library."),
-      h("p",{class:"muted"},agent?"Do you recognize this agent, and does it show the same code?":"Does your terminal show the same code?"),
+      h("p",{class:"muted"},agent?"Anyone can pick a name, so it isn't verified. Do you recognize this agent, and does it show the same code?":"Does your terminal show the same code?"),
       h("div",{class:"cx-code",text:request.code,"aria-label":"Code "+request.code}),
       // A name that claims a well-known brand gets the same strong warning as OAuth consent: anyone can start this flow.
       agent && (request.claims_brands||[]).length ? h("div",{class:"callout warn",role:"alert"},icon("alert"),h("span",null,h("strong",{text:"Be careful: this name claims to be "+request.claims_brands.join(" or ")+". "}),"Agent Library can't confirm that, and those apps connect through their own connectors, not this page. Only continue if you set this agent up yourself and it gave you this code.")) : null,
       h("div",{class:"row cx-yes-row"},yes,deny),
       h("details",{class:"cx-more"},h("summary",null,"Details"),
         h("p",{class:"small muted"},"Signed in as ",h("strong",{text:request.account.email}),". Requested from ",h("span",{text:request.requester.ip})," at ",h("span",{text:new Date(request.requester.created_at).toLocaleString()}),"."),
-        agent ? h("p",{class:"small muted"},"The name comes from the agent and isn't verified.") : null));
+        null));
     var form=h("form",{onsubmit:async function(e){e.preventDefault();if(!confirmed.checked)return;approve.disabled=true;try{
       var scope=picker.value();
       // The new project is created once; a retry after a failed approval reuses it.
