@@ -320,9 +320,14 @@ Settings > Account (`#/settings/account`) shows the signed-in person (`GET /api/
 and the plans to compare), then one workspace's plan at a time (Personal by default; a picker for the others):
 plan and renewal, usage against each limit from `GET /api/workspaces/:id/usage` (which also returns `plan` and
 `items_per_project`), and the billing actions above for owners and admins. Members see the plan and usage only.
-The comparison table comes from `entitlements.plans(env)` (`planEntitlements` lists every `PLAN_LIMITS` plan;
-an installation may wrap it to add `name` and `price` display text). It is display only: enforcement always uses
-`limits()`. Self-host (no plans) shows the account details and says there are no plan limits.
+The comparison table comes from `entitlements.plans(env)`. `planEntitlements` lists every `PLAN_LIMITS` plan to
+every signed-in person, except a plan with `"listed": false` (for internal or per-customer plans, which are still
+enforced). An installation may wrap it to add `name` and `price` display text. It is display only: enforcement always
+uses `limits()`. Self-host (no plans) shows the account details and says there are no plan limits.
+
+Core cleans the `billing()` summary before it reaches the app: text is bounded and may not contain control or bidi
+characters, dates must be ISO strings, and only up to five actions whose `path` is a same-origin `/api/...` route are
+kept. The app sends the browser on only to an `https` URL (or this app's own origin) from an action's `{ url }`.
 
 ## App Connect publishers
 

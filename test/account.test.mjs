@@ -6,7 +6,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { startServer, agentHttp, ROOT, LOCAL_CONFIG } from "./helpers.mjs";
+import { startServer, agentHttp, grant, ROOT, LOCAL_CONFIG } from "./helpers.mjs";
 import { SERVER_PORTS } from "./ports.mjs";
 import { buildWorker } from "../scripts/build.mjs";
 
@@ -47,11 +47,15 @@ test("GET /api/account: the person, their personal workspace and the plans to co
   assert.equal(a.plans[1].limits.max_key_lifetime_days, null, "missing = unlimited");
   assert.equal(a.plans[1].limits.file_bytes, 90 * 1024 * 1024);
   // People only: an agent's API key gets no account.
+  // People only, on the app host itself: a legacy project grant (an agent principal) is refused by requireHuman (403);
+  // an API key isn't a credential there at all (401). Neither sees the account.
+  const g = await grant(alice, notes, "synthetic grant", false);
+  const viaGrant = await agentHttp(APP, g.token)("GET", "/api/account");
+  assert.equal(viaGrant.status, 403, JSON.stringify(viaGrant.body));
   const k = ok(await alice.req("POST", "/api/api-keys", { label: "synthetic", projects: [{ project_id: notes, access: "read" }] }), 201);
-  const agent = agentHttp(`http://127.0.0.1:${PORT}`, k.secret);
-  const r = await agent("GET", "/api/account");
-  assert.ok([401, 403, 404].includes(r.status), r.status + " " + JSON.stringify(r.body));
-  assert.ok(!JSON.stringify(r.body).includes("alice@example.test"));
+  const viaKey = await agentHttp(APP, k.secret)("GET", "/api/account");
+  assert.equal(viaKey.status, 401, JSON.stringify(viaKey.body));
+  for (const r of [viaGrant, viaKey]) assert.ok(!JSON.stringify(r.body).includes("alice@example.test"));
   ok(await alice.req("POST", `/api/api-keys/${k.id}/revoke`, {}));
 });
 
@@ -98,7 +102,7 @@ test("browser: Settings opens on Account: details, usage against the plan, plans
       assert.match(info, /Alice/); assert.match(info, /alice@example\.test/); assert.match(info, /Member since/);
       // Personal workspace: projects 1 / 3, no members row, the shared-workspaces count from the personal plan.
       const plan = await text(page, "section[aria-labelledby=acct-plan-h]");
-      assert.match(plan, /Free plan/); assert.match(plan, /Projects\s+1 \/ 3/); assert.match(plan, /Shared workspaces you own\s+1 \/ 1\s+Limit reached/);
+      assert.match(plan, /Free plan/); assert.match(plan, /Projects\s+1 \/ 3/); assert.match(plan, /Shared workspaces you own\s+1 \/ 1\s+Limit reached/); assert.doesNotMatch(plan, /Room to add more/);
       assert.doesNotMatch(plan, /Members/);
       assert.match(plan, /files up to 2\.9 KB and 50 documents and files per project/);
       assert.equal(await page.$eval(".acct-meter [role=meter]", (m) => m.getAttribute("aria-valuetext")), await page.$eval(".acct-meter strong", (e) => e.textContent.replace(" / ", " of ")));
@@ -108,6 +112,7 @@ test("browser: Settings opens on Account: details, usage against the plan, plans
       // Workspace switcher: the team's usage shows members.
       await page.select("#acct-ws", team);
       await page.waitForFunction(() => /Members\s+2 \/ 2/.test(document.querySelector("section[aria-labelledby=acct-plan-h]")?.innerText ?? ""));
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "acct-ws", "focus stays on the picker after switching");
       assert.match(await page.evaluate(() => location.hash), /^#\/settings\/account\?ws=wsp_/);
       await new Promise((r) => setTimeout(r, 300));
       await page.screenshot({ path: `tmp/test-evidence/${name}.png`, fullPage: true });
@@ -122,14 +127,14 @@ test("browser: Settings opens on Account: details, usage against the plan, plans
   });
 });
 
-test("browser: a paid workspace shows its renewal and Manage payment and billing; a member sees no billing actions", async (t) => {
+test("browser: a paid workspace shows its renewal and Manage billing; a member sees no billing actions", async (t) => {
   sql(`UPDATE workspaces SET plan = 'pro' WHERE id = '${team}'`);
   await withBrowser(t, async (browser) => {
     let page = await signedIn(browser, "alice", 1280, `#/settings/account?ws=${team}`);
     await page.waitForFunction(() => /Pro plan/.test(document.querySelector("section[aria-labelledby=acct-plan-h]")?.innerText ?? ""));
     const plan = await text(page, "section[aria-labelledby=acct-plan-h]");
     assert.match(plan, /Renews on January 15, 2030/); assert.match(plan, /Members\s+2 \/ 5/);
-    assert.equal(await page.$$eval("button", (bs) => bs.filter((b) => b.textContent === "Manage payment and billing").length), 1);
+    assert.equal(await page.$$eval("button", (bs) => bs.filter((b) => b.textContent === "Manage billing").length), 1);
     assert.equal(await page.$$eval("button", (bs) => bs.filter((b) => /Upgrade/.test(b.textContent)).length), 0, "already subscribed");
     assert.equal(await page.$eval("thead th.current", (e) => e.innerText.includes("Pro")), true);
     await page.screenshot({ path: "tmp/test-evidence/account-pro.png", fullPage: true });
@@ -138,7 +143,7 @@ test("browser: a paid workspace shows its renewal and Manage payment and billing
     await page.waitForSelector("#acct-plan-h");
     const bobPlan = await text(page, "section[aria-labelledby=acct-plan-h]");
     assert.match(bobPlan, /Pro plan/); assert.match(bobPlan, /Only this workspace's owners and admins can change its plan or billing/);
-    assert.equal(await page.$$eval("button", (bs) => bs.filter((b) => /Upgrade|Manage payment/.test(b.textContent)).length), 0);
+    assert.equal(await page.$$eval("button", (bs) => bs.filter((b) => /Upgrade|Manage billing|Pay now/.test(b.textContent)).length), 0);
     await page.close();
   });
 });
@@ -146,11 +151,12 @@ test("browser: a paid workspace shows its renewal and Manage payment and billing
 test("browser: cancelling, past-due and unpaid states say so next to the plan, with the provider's action", async (t) => {
   await withBrowser(t, async (browser) => {
     const cases = [
-      ["pro-cancelling", /Ends on February 20, 2030/, /Cancelled: Pro stays on/, "Manage payment and billing", "Active", true],
-      ["pro-past-due", /Pro plan/, /The last payment failed/, "Manage payment and billing", "Payment overdue", false],
-      ["pro-unpaid", /Pro plan/, /A payment failed\. Pay the bill/, "Pay now", "Payment failed", false]];
+      ["cancelling", /Ends on February 20, 2030/, /Cancelled: Pro stays on/, "Manage billing", "Active", true],
+      ["past_due", /Pro plan/, /The last payment failed/, "Manage billing", "Payment overdue", false],
+      ["unpaid", /Pro plan/, /A payment failed\. Pay the bill/, "Pay now", "Payment failed", false]];
     for (const [state, planLine, notice, button, badge, info] of cases) {
-      sql(`UPDATE workspaces SET plan = '${state}' WHERE id = '${team}'`);
+      sql(`UPDATE workspaces SET plan = 'pro' WHERE id = '${team}'`);
+      sql(`INSERT INTO workspace_billing (workspace_id, provider, subscription_status, updated_at) VALUES ('${team}', 'synthetic', '${state}', 'x') ON CONFLICT (workspace_id) DO UPDATE SET subscription_status = excluded.subscription_status`);
       const page = await signedIn(browser, "alice", 1280, `#/settings/account?ws=${team}`);
       await page.waitForSelector(".acct-notice");
       const plan = await text(page, "section[aria-labelledby=acct-plan-h]");
@@ -159,10 +165,14 @@ test("browser: cancelling, past-due and unpaid states say so next to the plan, w
       assert.equal(await page.$eval(".acct-plan .badge", (e) => e.textContent), badge, state);
       assert.equal(await page.$eval(".acct-notice", (e) => e.classList.contains("info")), info, state + ": tone");
       assert.equal(await page.$$eval("button", (bs, l) => bs.filter((b) => b.textContent === l).length, button), 1, state);
-      if (state === "pro-past-due") await page.screenshot({ path: "tmp/test-evidence/account-past-due.png", fullPage: true });
+      // Payment trouble puts the provider's button inside the notice, as the main action; a scheduled end doesn't.
+      assert.equal(await page.$$eval(".acct-notice button", (bs) => bs.length), info ? 0 : 1, state + ": action next to the message");
+      assert.match(plan, /Storage\s+[\d.]+ (B|KB) \/ 976\.6 KB/, state + ": the plan's own limits");
+      if (state === "past_due") await page.screenshot({ path: "tmp/test-evidence/account-past-due.png", fullPage: true });
       await page.close();
     }
   });
+  sql(`DELETE FROM workspace_billing WHERE workspace_id = '${team}'`);
   sql(`UPDATE workspaces SET plan = 'free' WHERE id = '${team}'`);
 });
 
@@ -171,7 +181,10 @@ test("browser: an unknown ?ws= falls back to Personal; usage that can't load say
     let page = await signedIn(browser, "alice", 1280, "#/settings/account?ws=wsp_notmine0000000000");
     await page.waitForSelector("#acct-plan-h");
     assert.equal(await page.$eval("#acct-ws", (s) => s.options[s.selectedIndex].textContent), "Personal");
-    assert.match(await text(page, "section[aria-labelledby=acct-plan-h]"), /This is your personal workspace/);
+    await page.close();
+    page = await signedIn(browser, "alice", 1280, "#/settings/account?ws=%E0");
+    await page.waitForSelector("#acct-plan-h");
+    assert.equal(await page.$eval("#acct-ws", (s) => s.options[s.selectedIndex].textContent), "Personal", "a malformed ?ws= falls back too");
     await page.close();
     page = await signedIn(browser, "alice", 1280, "#/");
     await page.setRequestInterception(true);
@@ -182,6 +195,20 @@ test("browser: an unknown ?ws= falls back to Personal; usage that can't load say
     assert.equal(await page.$("#acct-plan-h"), null);
     await page.close();
   });
+});
+
+test("browser: a plan with no limits (not in PLAN_LIMITS) still shows the plan card to a member, not 'no plan limits'", async (t) => {
+  sql(`UPDATE workspaces SET plan = 'enterprise' WHERE id = '${team}'`);
+  await withBrowser(t, async (browser) => {
+    const page = await signedIn(browser, "bob", 1280, `#/settings/account?ws=${team}`);
+    await page.waitForSelector("#acct-plan-h");
+    const plan = await text(page, "section[aria-labelledby=acct-plan-h]");
+    assert.match(plan, /Enterprise plan/); assert.match(plan, /Projects\s+0 · no limit/);
+    assert.doesNotMatch(await page.evaluate(() => document.querySelector("main").innerText), /no plan limits/);
+    assert.equal(await page.$$eval(".acct-meter [role=meter]", (m) => m.length), 0, "no bars without a limit");
+    await page.close();
+  });
+  sql(`UPDATE workspaces SET plan = 'free' WHERE id = '${team}'`);
 });
 
 test("browser: the account menu links to Account and plan; Offline on this device is the other Settings tab", async (t) => {

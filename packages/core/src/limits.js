@@ -77,6 +77,22 @@ function effectiveLimits(env, l) {
   return { ...d, ...out, file_bytes: Math.min(out.file_bytes ?? d.file_bytes, FILE_BYTES_CEILING) };
 }
 const PLAN_ID = /^[a-z0-9_-]{1,40}$/;
+/** Adapter display text: a bounded string without control, format or bidi characters, else null. */
+const text = (v, n) => typeof v === "string" && v.trim() && !/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/.test(v) ? v.trim().slice(0, n) : null;
+const isoDate = (v) => typeof v === "string" && v.length <= 40 && !Number.isNaN(Date.parse(v)) ? v : null;
+/**
+ * An entitlements adapter's billing summary, cleaned for the app: bounded text, dates as ISO strings, at most 5 actions
+ * whose path is a same-origin POST /api/... route (anything else is dropped). null when there is none.
+ */
+export function cleanBilling(b) {
+  if (!b || typeof b !== "object") return null;
+  const actions = (Array.isArray(b.actions) ? b.actions : []).filter((a) => a && typeof a === "object" && text(a.label, 60)
+    && typeof a.path === "string" && /^\/api\/[A-Za-z0-9._~%\/-]{1,200}$/.test(a.path) && !a.path.includes("//") && !a.path.includes(".."))
+    .slice(0, 5).map((a) => ({ id: text(a.id, 60) ?? "action", label: text(a.label, 60), path: a.path, primary: a.primary === true,
+      ...a.body && typeof a.body === "object" && !Array.isArray(a.body) && JSON.stringify(a.body).length <= 1024 ? { body: a.body } : {} }));
+  return { plan: text(b.plan, 40), status: text(b.status, 40), period_end: isoDate(b.period_end), ends_at: isoDate(b.ends_at),
+    notice: text(b.notice, 400), notice_tone: b.notice_tone === "info" ? "info" : "warning", suspended_reason: text(b.suspended_reason, 400), actions };
+}
 /**
  * Plans to compare on the Account page (entitlements.plans), cleaned: at most 10, valid ids, bounded display text,
  * limits as core enforces them (missing = null, unlimited). A failing adapter shows no plans rather than an error.
@@ -86,7 +102,6 @@ export async function planCatalog(env) {
   let list = null;
   try { list = typeof f === "function" ? await f(env) : null; } catch { console.error(JSON.stringify({ event: "plan_catalog_unavailable" })); }
   if (!Array.isArray(list)) return [];
-  const text = (v, n) => typeof v === "string" && v.trim() && !/[\u0000-\u001f\u007f]/.test(v) ? v.trim().slice(0, n) : null;
   return list.filter((p) => p && typeof p.id === "string" && PLAN_ID.test(p.id)).slice(0, 10).map((p) => {
     const lim = effectiveLimits(env, p.limits && typeof p.limits === "object" ? p.limits : {});
     return { id: p.id, name: text(p.name, 40) ?? p.id[0].toUpperCase() + p.id.slice(1), price: text(p.price, 60),
@@ -208,7 +223,7 @@ export const fmtBytes = (n) => {
 export async function workspaceUsage(env, workspaceId, role = "viewer") {
   const limits = await workspaceLimits(env, workspaceId);
   // Billing (plan, payment status, upgrade/manage links) is for admins and owners only.
-  const billing = role === "admin" || role === "owner" ? await adapters(env).entitlements.billing?.(env, { workspaceId }) ?? null : null;
+  const billing = role === "admin" || role === "owner" ? cleanBilling(await adapters(env).entitlements.billing?.(env, { workspaceId })) : null;
   const keys = ["storage_bytes", "projects", "members", "pending_invites", "agents"];
   const row = await env.DB.prepare(`SELECT ${keys.map((k) => `${usageSql[k]("?1")} AS ${k}`).join(", ")}, (SELECT plan FROM workspaces WHERE id = ?1) AS plan`).bind(workspaceId).first();
   // plan: the plan in force (members already see it in the workspace list); billing may name a newer paid plan.
@@ -242,12 +257,15 @@ export async function ownedWorkspacesGuard(env, principalId) {
 export const planEntitlements = {
   name: "plan-limits",
   async check() {},
-  /** Every plan in PLAN_LIMITS, in its order (the Account page's comparison). Installations may wrap this to add price text. */
+  /**
+   * Every plan in PLAN_LIMITS, in its order (the Account page's comparison, shown to every signed-in person), except
+   * plans marked "listed": false (internal or per-customer plans). Installations may wrap this to add price text.
+   */
   async plans(env) {
     let plans;
     try { plans = env.PLAN_LIMITS ? JSON.parse(env.PLAN_LIMITS) : null; } catch { plans = null; }
     if (!plans || typeof plans !== "object" || Array.isArray(plans)) return [];
-    return Object.entries(plans).filter(([, l]) => l && typeof l === "object").map(([id, limits]) => ({ id, limits }));
+    return Object.entries(plans).filter(([, l]) => l && typeof l === "object" && l.listed !== false).map(([id, limits]) => ({ id, limits }));
   },
   async limits(env, { workspaceId, principalId } = {}) {
     let plans;

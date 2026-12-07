@@ -10,7 +10,9 @@ export async function accountSummary(ctx) {
   const env = ctx.env, id = ctx.principal.id;
   const [p, lim, plans] = await Promise.all([
     env.DB.prepare("SELECT label, email, created_at FROM principals WHERE id = ?").bind(id).first(),
-    personLimits(env, id), planCatalog(env)]);
+    // A failing entitlements adapter hides only the owned-workspaces figure, not the account.
+    personLimits(env, id).catch(() => { console.error(JSON.stringify({ event: "person_limits_unavailable" })); return {}; }),
+    planCatalog(env)]);
   const multi = multiUserInstall(env);
   return {
     id, label: p?.label ?? ctx.principal.label ?? "", email: p?.email ?? null, created_at: p?.created_at ?? null,
