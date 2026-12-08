@@ -591,6 +591,7 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 .proj-addr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-4px 0 14px;color:var(--muted);font-size:13.5px}
 .proj-addr code{font-size:13px;padding:2px 6px;border-radius:6px;background:var(--sunk);overflow-wrap:anywhere}
 .proj-addr .addr-settings{font-size:13.5px;padding:4px 8px}
+.proj-addr-label{font-size:12px;font-weight:600;color:var(--muted)}
 .addr-input{display:flex;align-items:center;gap:2px;min-width:0}
 .addr-input input{flex:1;min-width:0}
 .addr-input .muted{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:50%}

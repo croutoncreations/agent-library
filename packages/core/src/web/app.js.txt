@@ -3038,7 +3038,9 @@ async function viewList(pid, trash, fid) {
   function showAddr() {
     if (trash || !projectPaths[pid]) return;
     var acc = projectAccess[pid], admin = acc && (acc.role === "admin" || acc.role === "owner") && acc.can_write;
-    addr.replaceChildren(h("code", { text: "/" + projectPaths[pid], title: projectUrl(pid) }),
+    // The project's address: its link (<handle>/<slug>), which agents (MCP) and the /v1 API also accept as the project ID (paths.js).
+    addr.replaceChildren(h("span", { class: "proj-addr-label", text: "Address" }),
+      h("code", { text: "/" + projectPaths[pid], title: "This project's link: " + projectUrl(pid) + ". Agents and the API also accept this address in place of the project ID." }),
       copyIcon("link", "Copy project link", function () { return projectUrl(pid); }),
       admin ? h("button", { type: "button", class: "ghost addr-settings", "aria-expanded": "false", "aria-controls": "proj-settings", onclick: function (e) { toggleProjectSettings(pid, e.currentTarget); } }, icon("settings"), "Project settings") : null);
     addr.hidden = false;
