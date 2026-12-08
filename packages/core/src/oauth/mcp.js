@@ -93,7 +93,8 @@ async function handleOAuthMcp(req, env, ctx) {
       await rememberClientInfo(env, "oauth_connections", conn.id, msg.params);
       // While nothing an agent saved is in this connection's projects, the instructions end with a getting-started
       // note (docs/onboarding.md#agent-side-hint): the agent offers a first save; it never saves on its own.
-      const gsInit = await gettingStarted(env, conn.projects.map((p) => ({ ...p, can_write: projectWrite(p) }))).catch(() => null);
+      // Without project titles: the instructions are server guidance, and a title is text anyone in the workspace chose.
+      const gsInit = await gettingStarted(env, conn.projects.map((p) => ({ ...p, can_write: projectWrite(p) })), { titles: false }).catch(() => null);
       return reply(rpc(msg.id, {
         protocolVersion: SUPPORTED.includes(want) ? want : SUPPORTED[0],
         capabilities: { tools: { listChanged: false } },

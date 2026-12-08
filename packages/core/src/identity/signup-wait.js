@@ -21,7 +21,7 @@ import { cxErr, cxPage, cxShell, esc, statusPage } from "../oauth/server.js";
 import { HttpError, sha256Hex } from "../util.js";
 import { mayCreateAccount } from "./accounts.js";
 import { randomToken } from "./jwt.js";
-import { holdPasswordSignIn, limitPasswordAddress, passwordFailure, releasePasswordSignIn } from "./password.js";
+import { holdPasswordAttempt, holdPasswordSignIn, limitPasswordAddress, passwordFailure, releasePasswordAttempt, releasePasswordSignIn } from "./password.js";
 
 const TTL = 3600, CODE_TRIES = 5;
 const te = new TextEncoder();
@@ -87,19 +87,23 @@ export async function startSignup(env, url, { email, password, callbackPath }) {
 
 /**
  * Confirming and setting the password are two upstream requests. Password sign-in for the address is held while they
- * run, and stays held only when the address got confirmed but the password couldn't be set (password_not_set; a reset
- * clears it). Any other outcome (wrong code, spent link, another sign-up's token) releases it at once, so bad codes
- * can't lock anyone out.
+ * run (this attempt's own hold, which only this attempt lifts). When the password was set, the address's 24-hour hold
+ * from an earlier failed attempt is lifted too: the password is now the person's. When the address got confirmed but
+ * the password couldn't be set (password_not_set), the 24-hour hold goes on (a reset clears it). Any other outcome
+ * (wrong code, spent link, another sign-up's token) lifts only this attempt's hold, so bad codes can neither lock
+ * anyone out nor lift an existing hold.
  */
 async function heldWhile(env, email, confirm) {
-  await holdPasswordSignIn(env, email);
+  const mine = await holdPasswordAttempt(env, email);
   try {
     const ident = await confirm();
     await releasePasswordSignIn(env, email);
     return ident;
   } catch (e) {
-    if (!(e instanceof HttpError && e.code === "password_not_set")) await releasePasswordSignIn(env, email);
+    if (e instanceof HttpError && e.code === "password_not_set") await holdPasswordSignIn(env, email);
     throw e;
+  } finally {
+    await releasePasswordAttempt(env, mine);
   }
 }
 

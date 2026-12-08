@@ -155,8 +155,10 @@ export async function startOnboarding(ctx, { projectTitle = "Agent Artifacts", a
     const won = await env.DB.prepare(`UPDATE onboarding SET welcome_project_id = ?, updated_at = ? WHERE principal_id = ?
         AND (welcome_project_id IS NULL OR (welcome_project_id LIKE 'claim:%' AND updated_at < ?))`).bind(claim, nowIso(), me, new Date(Date.now() - 60e3).toISOString()).run();
     if ((won.meta?.changes ?? 0) === 1) {
-      const p = await createProject(ctx, { title: String(projectTitle).slice(0, 200), workspace_id: wsId });
-      pid = p.id;
+      // A claim whose project was made but never recorded (a cut-off request) left it behind: reuse it, never make a
+      // second. The starter project is the person's first project, named projectTitle, in their own workspace.
+      const left = await env.DB.prepare("SELECT id FROM projects WHERE workspace_id = ? AND title = ? AND deleted_at IS NULL ORDER BY created_at LIMIT 1").bind(wsId, String(projectTitle).slice(0, 200)).first();
+      pid = left?.id ?? (await createProject(ctx, { title: String(projectTitle).slice(0, 200), workspace_id: wsId })).id;
       await upsert(env, me, { welcome_project_id: pid });
     } else {
       for (let i = 0; i < 50; i++) { pid = (await stateRow(env, me))?.welcome_project_id; if (pid && !pid.startsWith("claim:")) break; await new Promise((r) => setTimeout(r, 100)); }
@@ -239,9 +241,13 @@ export async function markOnboardingEmail(env, principalId, key) {
 export async function onboardingEmailToken(env, principalId) {
   const row = await stateRow(env, principalId);
   if (row?.email_token) return row.email_token;
+  // Set only while still empty, then read back: overlapping first uses all return the one stored token.
   const t = randomId("unsub", 24);
-  await upsert(env, principalId, { email_token: t });
-  return (await stateRow(env, principalId))?.email_token ?? t;
+  await env.DB.prepare("INSERT INTO onboarding (principal_id, updated_at) VALUES (?, ?) ON CONFLICT (principal_id) DO NOTHING").bind(principalId, nowIso()).run();
+  await env.DB.prepare("UPDATE onboarding SET email_token = ?, updated_at = ? WHERE principal_id = ? AND email_token IS NULL").bind(t, nowIso(), principalId).run();
+  const stored = (await stateRow(env, principalId))?.email_token;
+  if (!stored) throw new Error("onboarding email token not stored");
+  return stored;
 }
 
 /** Turn onboarding emails off for the token's owner. Returns true when the token was known. */
@@ -255,11 +261,11 @@ export async function onboardingEmailsOff(env, token) {
  * For connection_info: a short note an agent can pass on while the person's library is new (no agent has saved
  * anything yet in the projects this connection can use). null once there's content. Plain text, no links.
  */
-export async function gettingStarted(env, projects) {
+export async function gettingStarted(env, projects, { titles = true } = {}) {
   const ids = (projects ?? []).map((p) => p.id).filter(Boolean).slice(0, 50);
   if (!ids.length) return "This connection has no projects yet. Ask the person to share a project with you in Agent Library (Connections), then check again.";
   const any = await env.DB.prepare(`SELECT 1 AS x FROM revisions WHERE project_id IN (${ids.map(() => "?").join(",")}) AND via_kind IN ('oauth','api_key','publisher','grant') LIMIT 1`).bind(...ids).first();
   if (any) return null;
   const writable = (projects ?? []).filter((p) => p.can_write).map((p) => p.title);
-  return `This library is new: no agent has saved anything here yet. ${writable.length ? `When it fits the conversation, offer once to save something useful from it (a plan, notes or a draft) to "${String(writable[0]).slice(0, 80)}" as a first document, with a short change note, so their other agents and devices can use it. Only save after they say yes.` : "You have read access only; tell the person what you can see."} Other agents the person connects can then read and build on it.`;
+  return `This library is new: no agent has saved anything here yet. ${writable.length ? `When it fits the conversation, offer once to save something useful from it (a plan, notes or a draft) to ${titles ? `"${String(writable[0]).slice(0, 80).replace(/["\r\n]/g, " ")}"` : "a project you can edit (see list_projects)"} as a first document, with a short change note, so their other agents and devices can use it. Only save after they say yes.` : "You have read access only; tell the person what you can see."} Other agents the person connects can then read and build on it.`;
 }
