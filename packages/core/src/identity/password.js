@@ -103,7 +103,10 @@ export async function passwordStuck(env, email) {
  * After a successful sign-in that wasn't by password (email link, Google, GitHub): while the lasting hold is on for the
  * address, try again to replace the earlier password, through ident.rotatePassword when the upstream offers it (hosted:
  * a random password set with this sign-in's own session). Success lifts the hold; failure keeps it and the sign-in goes
- * on (the person proved the mailbox or the provider account). Never throws.
+ * on (the person proved the mailbox or the provider account). Never throws. The lasting hold is only ever placed on an
+ * address the upstream confirmed in that request (signup-wait.js holdStuck), so this replaces only a password that may
+ * be someone else's leftover, never one the person set themselves. Callers run it before the account check on purpose:
+ * the sign-in already proved the address, even if it's then refused as signup_closed or no_account.
  */
 export async function retryPasswordRotation(env, ident) {
   try {
