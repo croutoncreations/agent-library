@@ -2320,6 +2320,7 @@ async function viewWelcome(pick) {
       if (!alive) return;
       d = st.status;
       var bar = body.querySelector(".onb-progress"); if (bar) bar.replaceWith(onbProgress(d.steps));
+      var eb = body.querySelector(".page-head .eyebrow"); if (eb) eb.textContent = stepLabel();
     }, function (e) { if (alive) showMsg(msg, "Your starter project couldn't be created: " + (e.message || "error") + ". You can still connect an agent."); });
   }
   var cat = d.catalog || [];
@@ -2334,9 +2335,12 @@ async function viewWelcome(pick) {
   function save(patch) { return api("PATCH", "/api/onboarding", patch).then(function (r) { ONB.data = Object.assign({}, ONB.data, r); return r; }, function () {}); }
   function finish(href) { save({ setup_done: true }).then(function () { location.hash = href || "#/"; }); }
 
-  function head(title, sub) {
+  function stepLabel() {
     var at = 0; ONB_STEPS.forEach(function (st, i) { if (!at && !(d.steps && d.steps[st[0]])) at = i + 1; });
-    return pageHead(title, { eyebrow: at ? "Get started · Step " + at + " of " + ONB_STEPS.length : "Get started · All steps done", sub: sub, actions: h("button", { type: "button", class: "ghost", onclick: function () { finish("#/"); } }, "Skip setup") });
+    return at ? "Get started · Step " + at + " of " + ONB_STEPS.length : "Get started · All steps done";
+  }
+  function head(title, sub) {
+    return pageHead(title, { eyebrow: stepLabel(), sub: sub, actions: h("button", { type: "button", class: "ghost", onclick: function () { finish("#/"); } }, "Skip setup") });
   }
 
   // Step 1: pick an agent.

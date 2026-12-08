@@ -155,6 +155,7 @@ test('browser: a new direct sign-up lands in guided setup, connects an agent and
     await page.waitForFunction(() => location.hash === '#/welcome' && document.querySelector('.onb-grid'));
     // The picker shows at once; the starter project is made behind it and step 1 ticks when it's ready.
     await page.waitForFunction(() => document.querySelector('.onb-progress li.done'), { timeout: 15000 });
+    assert.match(await page.$eval('.page-head .eyebrow', (x) => x.textContent), /Step 2 of 4/, 'the heading follows the progress bar');
     const names = await page.$$eval('.onb-agent strong', (x) => x.map((e) => e.textContent));
     assert.deepEqual(names.slice(0, 3), ['ChatGPT', 'Claude', 'Claude Code']);
     assert.ok(names.includes('Instinct'));
