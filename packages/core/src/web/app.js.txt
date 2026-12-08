@@ -5080,8 +5080,16 @@ function renderMarkdownEditor(A, data, ui) {
     }
   }
   A.reload = async function () {
+    var my = ++readSeq;
     var r = await api("GET", A.base);
-    A.meta = r.artifact; A.rev = r.revision.rev; D.savedBody = r.body; savedSize = r.revision.size; ta.value = r.body; clearDraft(pid, aid); setSaved(); ui.fillMeta();
+    if (my === readSeq || r.revision.rev >= A.rev) { A.meta = r.artifact; ui.fillMeta(); drawUpdated(); }
+    // Text typed meanwhile (e.g. during a restore) is never replaced: it stays, with its draft, and saving it opens
+    // the conflict view, as for any newer revision found by a refresh.
+    if (isDirty() || D.conflict) {
+      if (r.revision.rev > A.rev) showBanner("A newer revision (rev " + r.revision.rev + ") exists on the server. Your edits are kept; saving will open the conflict view.");
+      return;
+    }
+    A.rev = r.revision.rev; D.savedBody = r.body; savedSize = r.revision.size; ta.value = r.body; clearDraft(pid, aid); setSaved();
   };
   var poll = setInterval(refresh, 10000);
   var onFocus = function () { refresh(); };

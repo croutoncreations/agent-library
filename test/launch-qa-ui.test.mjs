@@ -153,6 +153,32 @@ test("restore never discards text typed while its confirmation is open: it refus
   assert.match((await owner.req("GET", docUrl(id))).body.body, /UNSAVED/);
 });
 
+test("text typed while a restore is being saved is kept (not replaced by the restored version)", { skip }, async () => {
+  const id = await threeVersions("In flight");
+  await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`);
+  await page.waitForSelector(".vh-body .muted.small");
+  // Hold the restore request (and autosave) so typing happens while the restore is in flight.
+  const reqs = await holdRequests((r) => new URL(r.url()).pathname.startsWith(docUrl(id)) && (r.method() === "PUT" || (r.method() === "POST" && r.url().includes("/restore"))));
+  try {
+    await page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
+    await page.waitForSelector(".inline-confirm button.confirm-go");
+    await page.click(".inline-confirm button.confirm-go");
+    for (let i = 0; i < 50 && !reqs.held.some((r) => r.method() === "POST"); i++) await sleep(100);
+    assert.ok(reqs.held.some((r) => r.method() === "POST"), "the restore request is held");
+    await tab("Edit"); await page.waitForSelector(".cm-content", { visible: true });
+    await page.click(".cm-content"); await page.keyboard.type("TYPED");
+    // Release only the restore: it succeeds as version 4, and the page reloads the document.
+    reqs.held.filter((r) => r.method() === "POST").forEach((r) => { reqs.held.splice(reqs.held.indexOf(r), 1); r.continue(); });
+    await page.waitForFunction(() => /A newer revision \(rev 4\) exists on the server\. Your edits are kept/.test(document.body.innerText));
+    assert.match(await page.$eval(".cm-content", (e) => e.textContent), /TYPED/, "typed text is still in the editor");
+    assert.equal((await owner.req("GET", docUrl(id))).body.revision.rev, 4);
+    // The held autosave (based on version 3) now meets version 4: the conflict view keeps the text.
+    await reqs.release();
+    await page.waitForSelector("#conflict-mine");
+    assert.match(await page.$eval("#conflict-mine", (t) => t.value), /TYPED/);
+  } finally { await reqs.stop(); }
+});
+
 test("a project root with only folders says there are no documents here (not a blank area, not 'project is empty')", { skip }, async () => {
   await page.goto(`${APP}/#/p/lq-folders`);
   await page.waitForFunction(() => [...document.querySelectorAll(".fd-sub a")].some((a) => a.textContent === "Reports"));
