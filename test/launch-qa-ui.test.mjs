@@ -81,7 +81,7 @@ test("restore asks in the page (not window.confirm): labelled buttons, focus mov
   await page.waitForSelector(".vh-body .muted.small");
   const clickRestore = () => page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
   await clickRestore();
-  await page.waitForSelector(".inline-confirm[role=alertdialog]");
+  await page.waitForSelector(".inline-confirm[role=group]");
   const box = await page.$eval(".inline-confirm", (b) => ({
     label: document.getElementById(b.getAttribute("aria-labelledby"))?.textContent,
     desc: document.getElementById(b.getAttribute("aria-describedby"))?.textContent,
