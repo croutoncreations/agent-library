@@ -325,3 +325,32 @@ test("code blocks: each fenced block gets a labelled copy button that copies exa
     await ctx.close();
   }
 });
+
+test("GFM blocks in the real preview: disabled task boxes, visible hr, nested lists inside items, quote paragraphs, no CSP errors", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  const md = "- [ ] open _task_\n- [x] done\n\n---\n\n5. five\n   - nested\n6. six\n\n> one\n>\n> two\n\nsee https://example.com/a_b.";
+  const id = (await owner.req("POST", "/api/projects/tables/artifacts", { title: "Synthetic GFM blocks", body: md })).body.artifact_id;
+  const ctx = await browser.createBrowserContext(); const page = await ctx.newPage();
+  const errors = []; page.on("pageerror", (e) => errors.push(e.message)); page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  await page.setViewport(PIXEL9);
+  const [cn, cv] = owner.cookie.split("="); await page.setCookie({ name: cn, value: cv, url: h.appUi });
+  await page.goto(`${h.appUi}/#/p/tables/a/${id}`); await page.waitForSelector(".preview li.task");
+  const r = await page.evaluate(() => {
+    const pv = document.querySelector(".preview"), boxes = [...pv.querySelectorAll("li.task > input[type=checkbox]")];
+    const hr = pv.querySelector("hr"), ol = pv.querySelector("ol"), bq = pv.querySelector("blockquote");
+    boxes[0].click();
+    return { boxes: boxes.map((b) => [b.disabled, b.checked]), marker: getComputedStyle(pv.querySelector("li.task")).listStyleType,
+      boxInside: boxes.every((b) => b.getBoundingClientRect().left >= pv.getBoundingClientRect().left),
+      hr: parseFloat(getComputedStyle(hr).borderTopWidth), olStart: ol.start, nested: ol.querySelector(":scope > li > ul > li")?.textContent,
+      items: [...ol.children].map((li) => li.firstChild.textContent.trim()), quote: [...bq.children].map((p) => p.tagName + ":" + p.textContent),
+      link: pv.querySelector("a[href='https://example.com/a_b']")?.textContent, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+  });
+  assert.deepEqual(r.boxes, [[true, false], [true, true]], "disabled; clicking does not toggle");
+  assert.equal(r.marker, "none"); assert.ok(r.boxInside, "checkbox stays inside the preview");
+  assert.ok(r.hr >= 1, "hr is visible");
+  assert.equal(r.olStart, 5); assert.deepEqual(r.items, ["five", "six"]); assert.equal(r.nested, "nested");
+  assert.deepEqual(r.quote, ["P:one", "P:two"]);
+  assert.equal(r.link, "https://example.com/a_b");
+  assert.equal(r.overflow, 0);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
