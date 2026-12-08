@@ -740,6 +740,8 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
       await limitPassword(env, req, new URL(req.url).hostname, email, String(form.get("cf-turnstile-response") ?? ""));
       await checkPasswordHold(env, email);
       ident = await up.passwordSignIn({ email, password });
+      // Again after the grant: a hold placed while it ran (a confirmation replacing the password) wins.
+      await checkPasswordHold(env, email);
     } catch (e) {
       if (e instanceof HttpError && e.code === "email_unverified") return errorPage("Confirm your email first: open the confirmation link we sent when you created your account, then try again.", 403);
       const f = passwordFailure(e); return errorPage(`${f.title}. ${f.msg} Go back to try again.`, f.status);

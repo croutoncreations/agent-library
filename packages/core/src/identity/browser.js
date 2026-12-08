@@ -136,6 +136,8 @@ export async function passwordStart(req, env, url) {
     }
     await checkPasswordHold(env, email);
     const ident = await up.passwordSignIn({ email, password });
+    // Again after the grant: a hold placed while it ran (a confirmation replacing the password) wins.
+    await checkPasswordHold(env, email);
     const who = await personFor(env, ident, choice.id, source);
     return await sessionRedirect(env, url, who.principalId, next);
   } catch (e) {
