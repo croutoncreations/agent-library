@@ -96,6 +96,9 @@ function servers(origin, appConnect = false) {
   });
   const rs = new OAuthResourceServer({
     resourceMetadata: { resource, authorization_servers: [origin], bearer_methods_supported: ["header"], resource_name: "Agent Library" },
+    // Advertised as the resource's scopes_supported and in the 401 challenge, so RFC 9728 clients (the MCP SDK) ask
+    // for only agentlib:read. That is enough: consent approves read, write and offline_access whatever was asked, and
+    // the owner's per-project Read/Edit choice is the gate (docs/agent-setup.md#scopes).
     requiredScopes: [SCOPES.read],
     validateToken: (env) => (res, token) => as.validateToken(res, token, env),
     handler: { fetch: (req, env, ctx) => handleOAuthMcp(req, env, ctx) }
