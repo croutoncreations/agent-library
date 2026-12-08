@@ -157,26 +157,67 @@ function renderTable(lines, i, inline_, budget) {
   out.push("</table>");
   return { html: out.join(""), next: j };
 }
+// Block patterns are anchored, single-pass and free of nested quantifiers over the same characters.
+var THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+// Setext h2: a "---" line (3+ dashes, no inner spaces) directly under paragraph text turns that paragraph into an <h2>.
+var SETEXT_H2 = /^ {0,3}-{3,}[ \t]*$/;
+var LIST_ITEM = /^( *)(?:([-*])|(\d{1,9})\.)[ \t]+(.*)$/;
+var TASK = /^\[([ xX])\](?:[ \t]+|$)/;
+var BLOCKQUOTE = /^ {0,3}> ?/;
+// Nesting deeper than this continues at the deepest level (bounded output and no deep recursion in the browser).
+var LIST_MAX_DEPTH = 16;
+// A nested list starts when an item is indented at least 2 spaces more than its parent's marker.
+var LIST_NEST_INDENT = 2;
 function renderMarkdown(src, image) {
   const inline_ = (s) => inline(s, image);
   const tableBudget = { cells: TABLE_MAX_CELLS };
   const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  // Entries are HTML strings, or list items ({ task, lines, close }) rendered at the end so continuation lines can join them.
   const out2 = [];
-  let list2 = null;
+  const lists = [];
   let para = [];
   const flush = () => {
     if (para.length) out2.push(`<p>${inline_(para.join(" "))}</p>`);
     para = [];
   };
+  const closeItem = () => {
+    const last = out2[out2.length - 1];
+    if (typeof last === "string") out2[out2.length - 1] = last + "</li>";
+    else last.close = true;
+  };
   const closeList = () => {
-    if (list2) out2.push(`</${list2}>`);
-    list2 = null;
+    closeItem();
+    out2.push(`</${lists.pop().kind}>`);
+  };
+  const closeLists = () => {
+    while (lists.length) closeList();
+  };
+  const openList = (kind, indent, start) => {
+    out2.push(kind === "ol" && start !== 1 ? `<ol start="${start}">` : `<${kind}>`);
+    lists.push({ kind, indent, item: null });
+  };
+  const listItem = (m) => {
+    const indent = m[1].length, kind = m[2] ? "ul" : "ol", start = m[3] ? Number(m[3]) : 1;
+    while (lists.length > 1 && indent < lists[lists.length - 1].indent) closeList();
+    const top = lists[lists.length - 1];
+    if (!top) openList(kind, indent, start);
+    else if (indent >= top.indent + LIST_NEST_INDENT && lists.length < LIST_MAX_DEPTH) openList(kind, indent, start);
+    else if (top.kind === kind) closeItem();
+    else { closeList(); openList(kind, top.indent, start); }
+    const t = TASK.exec(m[4]);
+    const item = { task: t ? t[1] : null, lines: [t ? m[4].slice(t[0].length) : m[4]], close: false };
+    lists[lists.length - 1].item = item;
+    out2.push(item);
+  };
+  const renderItem = (it) => {
+    const box = it.task === null ? "" : it.task === " " ? '<input type="checkbox" disabled> ' : '<input type="checkbox" disabled checked> ';
+    return `<li${it.task === null ? "" : ' class="task"'}>${box}${inline_(it.lines.join(" "))}${it.close ? "</li>" : ""}`;
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (/^```/.test(line)) {
       flush();
-      closeList();
+      closeLists();
       const code = [];
       while (++i < lines.length && !/^```/.test(lines[i])) code.push(lines[i]);
       out2.push(`<pre><code>${esc2(code.join("\n"))}</code></pre>`);
@@ -184,41 +225,50 @@ function renderMarkdown(src, image) {
     }
     if (isTableStart(lines, i, tableBudget)) {
       flush();
-      closeList();
+      closeLists();
       const t = renderTable(lines, i, inline_, tableBudget);
       out2.push(t.html);
       i = t.next - 1;
       continue;
     }
     let m;
-    if (m = /^(#{1,6})\s+(.*)$/.exec(line)) {
+    if (para.length && SETEXT_H2.test(line)) {
+      out2.push(`<h2>${inline_(para.join(" "))}</h2>`);
+      para = [];
+    } else if (THEMATIC_BREAK.test(line)) {
       flush();
-      closeList();
+      closeLists();
+      out2.push("<hr>");
+    } else if (m = /^(#{1,6})\s+(.*)$/.exec(line)) {
+      flush();
+      closeLists();
       out2.push(`<h${m[1].length}>${inline_(m[2])}</h${m[1].length}>`);
-    } else if ((m = /^\s*[-*]\s+(.*)$/.exec(line)) || (m = /^\s*\d+\.\s+(.*)$/.exec(line))) {
+    } else if (m = LIST_ITEM.exec(line)) {
       flush();
-      const kind = /^\s*\d/.test(line) ? "ol" : "ul";
-      if (list2 !== kind) {
-        closeList();
-        out2.push(`<${kind}>`);
-        list2 = kind;
-      }
-      out2.push(`<li>${inline_(m[1])}</li>`);
-    } else if (m = /^>\s?(.*)$/.exec(line)) {
-      flush();
-      closeList();
-      out2.push(`<blockquote>${inline_(m[1])}</blockquote>`);
+      listItem(m);
     } else if (line.trim() === "") {
       flush();
-      closeList();
+    } else if (lists.length && /^[ \t]/.test(line)) {
+      lists[lists.length - 1].item.lines.push(line.trim());
+    } else if (BLOCKQUOTE.test(line)) {
+      flush();
+      closeLists();
+      const paras = [[]];
+      for (; i < lines.length && BLOCKQUOTE.test(lines[i]); i++) {
+        const text = lines[i].replace(BLOCKQUOTE, "");
+        if (text.trim() === "") { if (paras[paras.length - 1].length) paras.push([]); }
+        else paras[paras.length - 1].push(text);
+      }
+      i--;
+      out2.push(`<blockquote>${paras.filter((p) => p.length).map((p) => `<p>${inline_(p.join(" "))}</p>`).join("\n")}</blockquote>`);
     } else {
-      closeList();
+      closeLists();
       para.push(line);
     }
   }
   flush();
-  closeList();
-  return out2.join("\n");
+  closeLists();
+  return out2.map((e) => typeof e === "string" ? e : renderItem(e)).join("\n");
 }
 
 export { imageRefs, renderMarkdown };
