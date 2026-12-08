@@ -3693,13 +3693,13 @@ async function viewArtifact(pid, aid, initialTab) {
     titleEl.textContent = A.meta.title;
     setCrumbs(projCrumbs(pid, [{ t: A.meta.title }])); fdArtifactCrumbs(pid, A.meta);
   }
-  async function reloadMeta() { try { var r = await api("GET", base); A.meta = r.artifact; fillMeta(); if (A.rvRedraw) A.rvRedraw(); } catch (e) {} }
+  async function reloadMeta() { try { var r = await api("GET", base); A.meta = r.artifact; fillMeta(); if (A.rvRedraw) A.rvRedraw(); if (A.refreshUpdated) A.refreshUpdated(); } catch (e) {} }
   async function patchMeta(fields, okText) {
     try {
       var r = await api("PATCH", base, Object.assign({ expected_meta_version: A.meta.meta_version }, fields), { key: uuid() });
       if (fDescription) A.meta.template_description = r.template_description;
       A.meta.meta_version = r.meta_version; A.meta.title = r.title; A.meta.folder = r.folder; A.meta.tags = r.tags; A.meta.trashed = r.trashed;
-      fillMeta(); showMsg(metaMsg, okText, true); return r;
+      fillMeta(); if (A.refreshUpdated) A.refreshUpdated(); showMsg(metaMsg, okText, true); return r;
     } catch (err) {
       if (err.status === 409) { showMsg(metaMsg, "Details were changed elsewhere (now version " + (err.data.error.current_meta_version || "?") + "). Reloaded; review and try again."); await reloadMeta(); }
       else showErr(metaMsg, err);
@@ -4178,6 +4178,7 @@ async function viewArtifact(pid, aid, initialTab) {
         var r = await api("POST", base + "/meta-restore", { expected_meta_version: A.meta.meta_version, from_version: m.version }, { key: uuid() });
         A.meta.meta_version = r.meta_version; A.meta.title = r.title; A.meta.folder = r.folder; A.meta.tags = r.tags; A.meta.trashed = r.trashed;
         if (fillMeta) fillMeta();
+        if (A.refreshUpdated) A.refreshUpdated();
         await load();
         toast("Restored details from version " + m.version);
         var row = list.querySelector('[data-meta="' + r.meta_version + '"]');
@@ -4918,6 +4919,8 @@ function renderMarkdownEditor(A, data, ui) {
   // The header's "updated" time follows every save, restore and refresh (A.meta.updated_at), not only page loads.
   var updatedEl = h("time");
   function drawUpdated() { updatedEl.dateTime = A.meta.updated_at || ""; updatedEl.textContent = fmtDate(A.meta.updated_at); }
+  // Saves and details changes don't answer with the new time: refresh() reads the server's (never the client clock).
+  A.refreshUpdated = function () { refresh(); };
   function showBanner(t) { banner.textContent = t; banner.hidden = !t; }
   function persistDraft(body) { writeDraft(pid, aid, A.rev, body); }
   A.isBusy = function () { return isDirty() || D.saving || !!D.conflict; };
@@ -4963,8 +4966,6 @@ function renderMarkdownEditor(A, data, ui) {
     try {
       var r = await api("PUT", A.base, { expected_revision: att.base, body: att.body }, { key: att.key });
       A.rev = r.revision; D.savedBody = att.body; savedSize = utf8Len(att.body); D.attempt = null; D.errCount = 0;
-      // The save answer has no timestamp: show the time it was saved; the next refresh shows the server's.
-      A.meta.updated_at = new Date().toISOString();
       showBanner("");
     } catch (err) {
       D.saving = false;
@@ -4984,6 +4985,7 @@ function renderMarkdownEditor(A, data, ui) {
     if (isDirty()) { persistDraft(ta.value); setStatus("dirty", "Unsaved changes"); schedule(D.again ? 300 : 800); }
     else { clearDraft(pid, aid); setSaved(); }
     D.again = false;
+    refresh();
     if (A.tab === "preview") loadPreview();
   }
   A.flush = function () { if (isDirty() && !D.conflict) return saveNow(); };
@@ -5055,7 +5057,7 @@ function renderMarkdownEditor(A, data, ui) {
   function exitConflict(body, rev) {
     D.conflict = null; conflictBox.hidden = true; conflictBox.replaceChildren();
     A.rev = rev; D.savedBody = body; savedSize = utf8Len(body); ta.value = body; ta.readOnly = false;
-    clearDraft(pid, aid); showBanner(""); setSaved(); ui.fillMeta();
+    clearDraft(pid, aid); showBanner(""); setSaved(); ui.fillMeta(); refresh();
   }
 
   // Clean-view refresh on focus/visibility + 10s poll; never replaces a dirty draft.
