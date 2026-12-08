@@ -3050,9 +3050,11 @@ function connectionSummary(type, id, label, projects, expires, activity, status,
 // Guided setup (#/welcome) has the full per-agent steps; this is the short version with the address to paste.
 function connectionHelp() {
   var base = /^https?:\/\//.test(API_BASE_HINT) ? API_BASE_HINT.replace(/\/v1\/?$/, "") : null;
+  var mcp = base ? base + "/mcp" : "the address";
   var steps = [["Claude", "Settings → Connectors → Add custom connector. Name it Agent Library and paste the address."],
     ["ChatGPT", "Settings → Plugins (called Apps in some versions), turn on developer mode, then Create. Paste the address and choose OAuth."],
-    ["Codex, Cursor and other agents", "Add a remote MCP server in the agent's MCP settings and paste the address."]];
+    ["Codex", "run codex mcp add agent-library --url " + mcp + ", then codex mcp login agent-library."],
+    ["Cursor and other agents", "Add a remote MCP server in the agent's MCP settings and paste the address."]];
   return h("details", { class: "card connection-help", open: true }, h("summary", { text: "Connect an agent" }),
     h("p", { text: "Add Agent Library to your agent with this address. The agent opens a sign-in page where you choose which projects it can use, and whether it can only read them or also edit." }),
     base ? onbCopyBox(base + "/mcp", "MCP address") : h("p", { class: "muted", text: "This installation hasn't set its MCP address (MCP_HOST). Ask whoever runs it." }),
