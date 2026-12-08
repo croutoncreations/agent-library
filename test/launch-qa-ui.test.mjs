@@ -237,7 +237,9 @@ test("document page: every button, field and link has a computed accessible name
     const els = await page.$$("button, input:not([type=hidden]), textarea, select, a[href], [role=button], [role=tab], [contenteditable=true]");
     const bad = []; let checked = 0;
     for (const el of els) {
-      if (!(await el.evaluate((e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) && !e.closest("[hidden], [inert]")))) continue;
+      // Rendered to the person: checkVisibility() also excludes the contents of a closed <details> (content-visibility),
+      // which have layout boxes but no accessibility node.
+      if (!(await el.evaluate((e) => e.checkVisibility({ contentVisibilityAuto: true, visibilityProperty: true }) && !e.closest("[inert]")))) continue;
       checked++;
       const node = await page.accessibility.snapshot({ root: el, interestingOnly: false });
       if (!node || !(node.name || "").trim()) bad.push(where + ": " + (node ? "" : "(no accessibility node) ") + (await el.evaluate((e) => e.outerHTML.slice(0, 160))));
@@ -250,13 +252,19 @@ test("document page: every button, field and link has a computed accessible name
   assert.ok(probe.bad.some((b) => b.includes("nameless-probe")), "the walk reports a nameless button");
   await page.evaluate(() => document.getElementById("nameless-probe").remove());
   const bad = [], counts = {};
-  const run = async (where, min) => { const r = await walk(where); bad.push(...r.bad); counts[where] = r.checked; assert.ok(r.checked >= min, `${where}: checked ${r.checked} controls, expected at least ${min}`); };
+  const run = async (where, min) => {
+    assert.equal(await page.evaluate(() => document.querySelector(".below details").open), true, `${where}: Details is open`);
+    const r = await walk(where); bad.push(...r.bad); counts[where] = r.checked;
+    assert.ok(r.checked >= min, `${where}: checked ${r.checked} controls, expected at least ${min}`);
+  };
   await run("preview + details", 10);
   await tab("Edit"); await page.waitForSelector(".cm-content", { visible: true });
   await run("edit", 8);
   // History with version 2 open (Restore, Compare with, Show full text, copy link) and its restore confirmation open.
   await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`);
   await page.waitForSelector(".vh-body .muted.small");
+  // Navigating redraws the page: open Details again so its fields are walked on this tab too.
+  await page.evaluate(() => { document.querySelector(".below details").open = true; });
   await page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
   await page.waitForSelector(".inline-confirm button.confirm-go");
   const shown = await page.evaluate(() => ({
