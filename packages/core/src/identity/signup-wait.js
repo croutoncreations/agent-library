@@ -21,7 +21,7 @@ import { cxErr, cxPage, cxShell, esc, statusPage } from "../oauth/server.js";
 import { HttpError, sha256Hex } from "../util.js";
 import { mayCreateAccount } from "./accounts.js";
 import { randomToken } from "./jwt.js";
-import { limitPasswordAddress, passwordFailure } from "./password.js";
+import { holdPasswordSignIn, limitPasswordAddress, passwordFailure, releasePasswordSignIn } from "./password.js";
 
 const TTL = 3600, CODE_TRIES = 5;
 const te = new TextEncoder();
@@ -80,6 +80,24 @@ export async function startSignup(env, url, { email, password, callbackPath }) {
   };
 }
 
+/**
+ * Confirming and setting the password are two upstream requests. Password sign-in for the address is held while they
+ * run, and stays held only when the address got confirmed but the password couldn't be set (password_not_set; a reset
+ * clears it). Any other outcome (wrong code, spent link, another sign-up's token) releases it at once, so bad codes
+ * can't lock anyone out.
+ */
+async function heldWhile(env, email, confirm) {
+  await holdPasswordSignIn(env, email);
+  try {
+    const ident = await confirm();
+    await releasePasswordSignIn(env, email);
+    return ident;
+  } catch (e) {
+    if (!(e instanceof HttpError && e.code === "password_not_set")) await releasePasswordSignIn(env, email);
+    throw e;
+  }
+}
+
 /** The record for this wait id, only in the browser that started it and on the host that started it (else null). */
 async function bound(req, env, url, t, host) {
   if (!validT(t)) return null;
@@ -113,7 +131,7 @@ export async function signupLinkLanded(req, env, url, callbackPath) {
         // (an earlier unconfirmed sign-up for this address, by anyone, may have left another password on the user).
         const password = await openPassword(b, rec.pw);
         if (!password) return failed();
-        ident = await up.passwordSignUpConfirm({ tokenHash, password });
+        ident = await heldWhile(env, rec.email, () => up.passwordSignUpConfirm({ tokenHash, password, email: rec.email }));
       } else if (url.searchParams.get("code") && !confirmHere) {
         // Upstreams that confirm on their own page first, then come back with a PKCE code.
         ident = await up.finish({ url, redirectUri: `${url.origin}${callbackPath}`, verifier: rec.verifier, nonce: null });
@@ -125,11 +143,17 @@ export async function signupLinkLanded(req, env, url, callbackPath) {
       if (!ident?.emailVerified || ident.email !== rec.email) return failed();
     } catch (e) {
       if (e instanceof HttpError && e.status < 500) {
-        // A wrong or spent token counts like a wrong code.
-        const tries = (rec.tries ?? 0) + 1;
-        if (tries >= CODE_TRIES) await env.OAUTH_KV.delete(k); else await putRec(env, k, { ...rec, tries });
+        // A wrong or spent token counts like a wrong code (re-read: a parallel open may have finished meanwhile).
+        const now = await env.OAUTH_KV.get(k, "json");
+        if (now?.status === "pending") {
+          const tries = (now.tries ?? 0) + 1;
+          if (tries >= CODE_TRIES) await env.OAUTH_KV.delete(k); else await putRec(env, k, { ...now, tries });
+        }
         return failed();
       }
+      // Confirmed upstream but the password couldn't be set: password sign-in for the address stays held (a reset
+      // clears it), so an earlier sign-up's password can't be used.
+      if (e instanceof HttpError && e.code === "password_not_set") return statusPage("Almost done", "Your email is confirmed, but we couldn't finish setting your password. Use Forgot password? on the sign-in page to set it.", { status: 502 });
       throw e;
     }
     const { pw: _pw, ...kept } = rec;
@@ -211,7 +235,7 @@ export async function signupRoute(req, env, url, host, finish) {
     // As with the link: the password typed in this browser is set again once the address is confirmed.
     const password = await openPassword(b, rec.pw);
     if (!password) return expired();
-    ident = await up.passwordSignUpVerify({ email: rec.email, token: code, password });
+    ident = await heldWhile(env, rec.email, () => up.passwordSignUpVerify({ email: rec.email, token: code, password }));
     if (!ident?.emailVerified || ident.email !== rec.email) throw new HttpError(400, "invalid_code", "That code didn't work. Check the digits, or open the link in the email.");
   } catch (e) {
     if (e instanceof HttpError && e.code === "invalid_code") {
@@ -223,6 +247,7 @@ export async function signupRoute(req, env, url, host, finish) {
       await putRec(env, await key(t), { ...rec, tries });
       return again(e.message);
     }
+    if (e instanceof HttpError && e.code === "password_not_set") { await take(t); return statusPage("Almost done", "Your email is confirmed, but we couldn't finish setting your password. Use Forgot password? on the sign-in page to set it.", { status: 502 }); }
     const f = passwordFailure(e);
     return again(f.msg, f.status);
   }

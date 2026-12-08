@@ -45,9 +45,10 @@ const upstream = {
     confirmed.set(email, password); pending.delete(email); linkCodes.delete(p.lc);
     return identity(email);
   },
-  async passwordSignUpConfirm({ tokenHash, password }) {
+  async passwordSignUpConfirm({ tokenHash, password, email: forEmail }) {
     const email = linkCodes.get(tokenHash);
     if (!email) throw new HttpError(400, "invalid_code", "This link has expired or was already used.");
+    if (email !== forEmail) throw new HttpError(400, "invalid_code", "This link is for a different sign-up.");
     linkCodes.delete(tokenHash);
     confirmed.set(email, password); pending.delete(email);
     return identity(email);

@@ -14,7 +14,7 @@ import { mayCreateAccount, principalForIdentity } from "./accounts.js";
 import { parseSignupSource, recordSignup } from "./signup-source.js";
 import { randomToken } from "./jwt.js";
 import { requireHuman } from "./turnstile.js";
-import { EMAIL_RE, PASSWORD_MAX, PASSWORD_MIN, limitPassword, limitPasswordAddress, passwordFailure, readCredentials } from "./password.js";
+import { EMAIL_RE, PASSWORD_MAX, PASSWORD_MIN, checkPasswordHold, limitPassword, limitPasswordAddress, passwordFailure, readCredentials, releasePasswordSignIn } from "./password.js";
 import { clearSignupCookie, signupLinkLanded, signupRoute, startSignup } from "./signup-wait.js";
 
 const TX_COOKIE = "al_signin";
@@ -133,6 +133,7 @@ export async function passwordStart(req, env, url) {
       const s = await startSignup(env, url, { email, password, callbackPath: "/auth/callback" });
       return await s.save({ host: "app", next, method: choice.id, source });
     }
+    await checkPasswordHold(env, email);
     const ident = await up.passwordSignIn({ email, password });
     const who = await personFor(env, ident, choice.id, source);
     return await sessionRedirect(env, url, who.principalId, next);
@@ -178,7 +179,7 @@ async function passwordSet(req, env, url, up, params) {
   if (password.length > PASSWORD_MAX) return retry(`Use at most ${PASSWORD_MAX} characters.`);
   // Each attempt counts against the address, like a sign-in.
   await limitPasswordAddress(env, rec.ident.email);
-  try { await up.passwordSet({ token: rec.token, password }); }
+  try { await up.passwordSet({ token: rec.token, password }); await releasePasswordSignIn(env, rec.ident.email); }
   catch (e) {
     // The upstream refused the password itself (too weak, found in a breach): fixable on the same form.
     if (e instanceof HttpError && e.code === "weak_password") return retry(e.message);

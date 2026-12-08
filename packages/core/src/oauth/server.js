@@ -8,7 +8,7 @@ import { callbackHost, recordSignup } from "../identity/signup-source.js";
 import { randomToken } from "../identity/jwt.js";
 import { EMAIL_RE, checkEmailPage, consentHopKey, limitSigninStart, startFailure } from "../identity/browser.js";
 import { TURNSTILE_ORIGIN, requireHuman, turnstileSiteKey } from "../identity/turnstile.js";
-import { PASSWORD_MIN, limitPassword, passwordFailure, readCredentials } from "../identity/password.js";
+import { PASSWORD_MIN, checkPasswordHold, limitPassword, passwordFailure, readCredentials } from "../identity/password.js";
 import { clearSignupCookie, signupLinkLanded, signupRoute, startSignup } from "../identity/signup-wait.js";
 import { limitGuard } from "../limits.js";
 import { HttpError } from "../util.js";
@@ -726,6 +726,7 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
     try {
       const { email, password } = readCredentials(new URLSearchParams([["email", String(form.get("email") ?? "")], ["password", String(form.get("password") ?? "")]]), "signin");
       await limitPassword(env, req, new URL(req.url).hostname, email, String(form.get("cf-turnstile-response") ?? ""));
+      await checkPasswordHold(env, email);
       ident = await up.passwordSignIn({ email, password });
     } catch (e) {
       if (e instanceof HttpError && e.code === "email_unverified") return errorPage("Confirm your email first: open the confirmation link we sent when you created your account, then try again.", 403);

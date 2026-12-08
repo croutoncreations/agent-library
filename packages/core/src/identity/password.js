@@ -59,6 +59,26 @@ export async function limitPasswordAddress(env, email) {
     throw new HttpError(429, "rate_limited", "Too many attempts for this address; try again later");
 }
 
+// Password sign-in held for an address while a sign-up confirmation sets the confirming browser's password
+// (identity/signup-wait.js): confirming and setting the password are two upstream requests, and in between (or if the
+// second fails) an earlier unconfirmed sign-up's password could still be on the user. Kept in rate_counters with the
+// minute the hold ends as its window (cleanup only removes past windows), so no new table. A password reset clears it.
+const holdKey = async (email) => `pwhold:${await sha256Hex(String(email ?? "").toLowerCase())}`;
+const HOLD_MINUTES = 24 * 60;
+export async function holdPasswordSignIn(env, email) {
+  const k = await holdKey(email);
+  await env.DB.prepare("DELETE FROM rate_counters WHERE k = ?").bind(k).run();
+  await env.DB.prepare("INSERT INTO rate_counters (k, win, n) VALUES (?, ?, 1)").bind(k, Math.floor(Date.now() / 6e4) + HOLD_MINUTES).run();
+}
+export async function releasePasswordSignIn(env, email) {
+  await env.DB.prepare("DELETE FROM rate_counters WHERE k = ?").bind(await holdKey(email)).run();
+}
+/** Throws the ordinary "can't sign you in" while a hold is on (no hint that a sign-up is in progress). */
+export async function checkPasswordHold(env, email) {
+  const held = await env.DB.prepare("SELECT 1 FROM rate_counters WHERE k = ? AND win >= ?").bind(await holdKey(email), Math.floor(Date.now() / 6e4)).first();
+  if (held) throw new HttpError(401, "invalid_credentials", "Sign-in failed");
+}
+
 /** Errors from a password request as { status, title, msg } (never revealing whether the address has an account). */
 export function passwordFailure(e) {
   if (e instanceof HttpError && e.status === 429) return { status: 429, title: "Too many attempts", msg: "Wait a while, then try again, or use a different way to sign in." };

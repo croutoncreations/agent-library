@@ -56,7 +56,11 @@ first, then `?code=`) are refused when the upstream implements `passwordSignUpCo
 `signup_link_wrong_template`): the upstream would already have confirmed the address in whatever browser opened it.
 Confirming (link or code) also sets the password typed in the waiting browser, held in the record encrypted under a
 key derived from the binding cookie: an earlier unconfirmed sign-up for the same address, by anyone, can leave its own
-password on the upstream user, and confirming must not hand that person the account. Wrong or spent link tokens count
+password on the upstream user, and confirming must not hand that person the account. The upstream checks that the
+confirmed address is the sign-up's own before setting anything (a leaked token landed on someone else's sign-up does
+nothing). Confirming and setting the password are two requests, so password sign-in for the address is held while they
+run; if the address got confirmed but the password couldn't be set, the hold stays (24 hours) until a password reset, and
+the page says to use Forgot password?. Wrong or spent link tokens count
 like wrong codes. The app host limits `/auth/callback` and `/auth/signup/*` per IP.
 
 Every step needs the browser's binding cookie (`__Host-al_signup`) and the host the sign-up started on, so the id in the
