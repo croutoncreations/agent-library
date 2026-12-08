@@ -10,6 +10,7 @@ import { EMAIL_RE, checkEmailPage, consentHopKey, limitSigninStart, startFailure
 import { TURNSTILE_ORIGIN, requireHuman, turnstileSiteKey } from "../identity/turnstile.js";
 import { PASSWORD_MIN, checkPasswordHold, limitPassword, passwordFailure, readCredentials } from "../identity/password.js";
 import { clearSignupCookie, signupLinkLanded, signupRoute, startSignup } from "../identity/signup-wait.js";
+import { ALMOST_DONE, finishTokenHashLink, tokenHashLink } from "../identity/email-link.js";
 import { limitGuard } from "../limits.js";
 import { HttpError } from "../util.js";
 import { __name } from "../runtime.js";
@@ -717,7 +718,8 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
     }
     catch (e) { const f = startFailure(e); return errorPage(`${f.title}. ${f.msg}`, f.status); }
     const approved = await oauth.approveConsent(req, handle, { scope: [SCOPES.read] });
-    const secrets = { verifier: randomToken(64), nonce: randomToken(32), risk_accepted: risk.state === "accepted", method: picked?.id ?? null };
+    // emailSha256: an email link that comes back with a token hash must be for this address (identity/email-link.js).
+    const secrets = { verifier: randomToken(64), nonce: randomToken(32), risk_accepted: risk.state === "accepted", method: picked?.id ?? null, ...email ? { emailSha256: await sha(email) } : {} };
     const { state, headers } = await oauth.beginUpstream(approved.request, { data: secrets, headers: approved.headers });
     let target;
     try { target = await upstreamFor(env).start({ redirectUri: `${origin}/callback`, state, nonce: secrets.nonce, verifier: secrets.verifier, choice: picked?.id ?? null, email, mayCreateAccount: (e) => mayCreateAccount(env, e) }); }
@@ -1007,14 +1009,19 @@ async function callback(req, env, as, origin) {
   const oauth = as.getOAuthApi(env);
   const resumed = await oauth.finishUpstream(req);
   const url = new URL(req.url);
-  if (url.searchParams.get("error") || !url.searchParams.get("code")) {
+  // An email link with a token hash instead of a code (identity/email-link.js); finishUpstream above already checked
+  // the state, this browser's binding cookie, and used the transaction up.
+  const viaTokenHash = tokenHashLink(env, url);
+  if (!viaTokenHash && (url.searchParams.get("error") || !url.searchParams.get("code"))) {
     resumed.headers.set("location", authorizationErrorRedirect(resumed.request, "access_denied"));
     return new Response(null, { status: 302, headers: resumed.headers });
   }
   let ident;
   try {
-    ident = await upstreamFor(env).finish({ url, redirectUri: `${origin}/callback`, verifier: resumed.data.verifier, nonce: resumed.data.nonce });
+    ident = viaTokenHash ? await finishTokenHashLink(env, url, resumed.data?.emailSha256)
+      : await upstreamFor(env).finish({ url, redirectUri: `${origin}/callback`, verifier: resumed.data.verifier, nonce: resumed.data.nonce });
   } catch (e) {
+    if (e instanceof HttpError && e.code === "password_not_set") return statusPage(ALMOST_DONE.title, ALMOST_DONE.msg, { status: 502, headers: resumed.headers });
     console.log("upstream_signin_failed", e?.code ?? "error");
     resumed.headers.set("location", authorizationErrorRedirect(resumed.request, "access_denied", "Sign-in failed"));
     return new Response(null, { status: 302, headers: resumed.headers });
