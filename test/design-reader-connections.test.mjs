@@ -195,12 +195,16 @@ test("connections: at phone width (390x844) a long MCP address wraps in the copy
     await p.goto(`${APP}/#/settings/apps`); await p.waitForSelector(".connection-help .onb-copy-text");
     const m = await p.evaluate(() => {
       const box = document.querySelector(".connection-help .onb-copy-text");
-      const lines = (el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
-      return { scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth, text: box.textContent, boxLines: lines(box) };
+      // Rendered lines of the text itself: one client rect per line box of a Range over the text node (padding-free).
+      const r = document.createRange(); r.selectNodeContents(box);
+      const tops = new Set([...r.getClientRects()].filter((x) => x.width > 0).map((x) => Math.round(x.top)));
+      return { scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth, text: box.textContent, boxLines: tops.size,
+        boxFits: box.scrollWidth <= box.clientWidth };
     });
     assert.equal(m.text, `https://${host}/mcp`);
     assert.ok(m.scrollWidth <= m.innerWidth, `page scrolls sideways: ${m.scrollWidth} > ${m.innerWidth}`);
     assert.ok(m.boxLines > 1, `the address wraps (${m.boxLines} line)`);
+    assert.ok(m.boxFits, "the address stays inside its box");
   } finally { await ctx.close(); }
 });
 
