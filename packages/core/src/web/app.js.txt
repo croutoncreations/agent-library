@@ -155,6 +155,9 @@ var ICONS = {
   doc: ["M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z", "M14 3v5h5", "M9 13h6", "M9 17h4"],
   image: ["M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z", "M21 15l-5-5L5 21"],
   user: ["M20 21a8 8 0 0 0-16 0", "M12 13a5 5 0 1 0 0-10 5 5 0 0 0 0 10z"],
+  card: ["M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M3 10h18", "M7 15h3"],
+  arrow: ["M5 12h14", "M13 6l6 6-6 6"],
+  calendar: ["M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z", "M3 10h18", "M8 3v4", "M16 3v4"],
   users: ["M16 21a6 6 0 0 0-12 0", "M10 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", "M22 21a5 5 0 0 0-5-5", "M16 4.5a4 4 0 0 1 0 7"],
   table: ["M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M3 9h18", "M3 15h18", "M9 9v12"],
   video: ["M3 6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M17 10l4-2.5v9L17 14"],
@@ -357,7 +360,7 @@ function setCrumbs(items) {
   });
 }
 // ---------- primary navigation (sidebar on desktop, bottom tab bar on mobile) ----------
-var NAV = [["home", "Home", "#/", "home"], ["projects", "Projects", "#/projects", "folder"], ["workspaces", "Workspaces", "#/workspaces", "users", "Spaces"], ["connections", "Connections", "#/settings/apps", "plug", "Apps"], ["settings", "Settings", "#/settings/device", "settings"]];
+var NAV = [["home", "Home", "#/", "home"], ["projects", "Projects", "#/projects", "folder"], ["workspaces", "Workspaces", "#/workspaces", "users", "Spaces"], ["connections", "Connections", "#/settings/apps", "plug", "Apps"], ["settings", "Settings", "#/settings/account", "settings"]];
 function navSection() {
   var p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (p[0] === "projects" || p[0] === "p") return "projects";
@@ -385,6 +388,7 @@ function setWho() {
   var name = S.me.label || S.me.id;
   var menu = h("div", { class: "menu", role: "menu", hidden: true },
     h("div", { class: "who-label" }, "Signed in to Agent Library as", h("strong", { text: name })),
+    h("a", { href: "#/settings/account", role: "menuitem", onclick: closeMenu }, icon("user"), S.multiUser ? "Account and plan" : "Account"),
     h("a", { href: "#/settings/apps", role: "menuitem", onclick: closeMenu }, icon("plug"), "Connected apps"),
     h("a", { href: "#/settings/api-keys", role: "menuitem", onclick: closeMenu }, icon("key"), "API keys"),
     h("a", { href: "#/settings/tokens", role: "menuitem", onclick: closeMenu }, icon("key"), "Agent tokens"),
@@ -506,6 +510,7 @@ function route() {
   if (p[0] === "cli") return viewCliLogin(p[1]);
   if (p[0] === "settings" && p[1] === "publishing") return viewPublishingApps();
   if (p[0] === "settings" && p[1] === "device") return viewDevice();
+  if (p[0] === "settings" && (p[1] === "account" || !p[1])) return viewAccount();
   if (p[0] === "apps" || (p[0] === "settings" && p[1] === "apps")) return viewApps();
   if (p[0] === "settings" && p[1] === "tokens") return viewTokens();
   if (p[0] === "settings" && p[1] === "api-keys") return viewApiKeys();
@@ -1096,8 +1101,11 @@ function billingButtons(b, msg) {
       btn.disabled = true; showMsg(msg, "Opening the payment page…", true);
       try {
         var r = await api("POST", a.path, a.body || {});
-        if (!r || typeof r.url !== "string") throw new Error("The payment page couldn't be opened. Try again.");
-        location.assign(r.url);
+        // Only the payment provider (https), this app, or a local test stand-in: never another scheme.
+        var u = null; try { u = r && typeof r.url === "string" ? new URL(r.url, location.origin) : null; } catch (e) {}
+        if (!u || u.username || u.password || !(u.origin === location.origin || u.protocol === "https:" || (u.protocol === "http:" && /^(localhost|127\.0\.0\.1)$/.test(u.hostname))))
+          throw new Error("The payment page couldn't be opened. Try again.");
+        location.assign(u.href);
       } catch (err) { showErr(msg, err); btn.disabled = false; }
     };
     // Back from the provider's page (back/forward cache): usable again.
@@ -3002,8 +3010,8 @@ async function viewList(pid, trash, fid) {
 // Connections (who can use your library) and Settings (this device) are separate primary sections.
 var CONN_TABS = [["apps", "Reader apps"], ["publishing", "Publishing apps"], ["api-keys", "API keys"], ["tokens", "Agent tokens"]];
 function settingsTabs(active) {
-  var conn = active !== "device";
-  var tabs = conn ? CONN_TABS : [["device", "Offline on this device"]];
+  var conn = active !== "device" && active !== "account";
+  var tabs = conn ? CONN_TABS : [["account", "Account"], ["device", "Offline on this device"]];
   return linkTabs(conn ? "Connection types" : "Settings sections", tabs.map(function (t) { return [t[0], t[1], "#/settings/" + t[0]]; }), active);
 }
 function connHead(sub) {
@@ -5484,9 +5492,10 @@ async function viewDevice() {
     if (!confirm("Remove every offline copy from this device?")) return;
     await OFF.clear(); showMsg(msg, "Removed everything from this device.", true); draw();
   });
-  shell(S.offline ? [{ t: "Offline", href: "#/" }, { t: "This device" }] : [{ t: "Settings" }],
+  shell(S.offline ? [{ t: "Offline", href: "#/" }, { t: "This device" }] : [{ t: "Settings", href: "#/settings/account" }, { t: "Offline on this device" }],
     S.offline ? offlineBanner() : null,
-    S.offline ? h("h1", { text: "Offline on this device" }) : pageHead("Settings", { sub: "Preferences for this browser. Your library's apps and keys are managed under Connections." }),
+    S.offline ? h("h1", { text: "Offline on this device" }) : pageHead("Settings", { sub: SETTINGS_SUB }),
+    S.offline ? null : settingsTabs("device"),
     S.offline ? null : h("h2", { text: "Offline on this device" }),
     h("p", { class: "muted small", text: "Saved copies are read-only, stored unencrypted in this browser, and removed when you sign out. Anyone who can unlock this device and open the app can read them. They refresh when the app opens online, and expire automatically if not opened (setting below)." }),
     h("div", { class: "card" }, usage, bar, h("label", { class: "setting" }, h("span", { class: "grow", text: "Storage limit" }), capSel),
@@ -5497,6 +5506,159 @@ async function viewDevice() {
   draw();
 }
 
+
+// ---------- settings: account (who you are, usage against the plan's limits, plan and billing) ----------
+// Plans belong to workspaces (docs/limits.md). The page shows one workspace at a time: Personal by default, or any
+// workspace you belong to (#/settings/account?ws=<id>). Plan changes and billing are for that workspace's owners and
+// admins; card details, invoices and cancelling live on the payment provider's own pages (billingButtons).
+var SETTINGS_SUB = "Your account, and preferences for this browser. Your library's apps and keys are managed under Connections.";
+var ACCOUNT_USAGE = [["storage_bytes", "Storage"], ["projects", "Projects"], ["agents", "Connected agents"], ["members", "Members"], ["pending_invites", "Pending invitations"]];
+var PLAN_ROWS = [["storage_bytes", "Storage", "bytes"], ["projects", "Projects per workspace"], ["items_per_project", "Documents and files per project"],
+  ["file_bytes", "Largest file", "bytes"], ["agents", "Connected agents"], ["members", "Members per workspace"], ["pending_invites", "Pending invitations"],
+  ["owned_workspaces", "Shared workspaces you can own"], ["rate_multiplier", "Agent request rate", "rate"], ["max_key_lifetime_days", "API key lifetime", "days"]];
+var acctFocusWs = false; // after switching workspace, focus returns to the picker
+function planName(id, plans) {
+  var p = (plans || []).filter(function (x) { return x.id === id; })[0];
+  var s = String(id || "free");
+  return p ? p.name : s.charAt(0).toUpperCase() + s.slice(1);
+}
+function planValue(v, kind) {
+  if (v == null) return kind === "days" ? "Any, including never" : "Unlimited";
+  if (kind === "bytes") return fmtBytes(v);
+  if (kind === "rate") return v === 1 ? "Standard" : v + "× standard";
+  if (kind === "days") return "Up to " + v + " days";
+  return Number(v).toLocaleString();
+}
+function fmtDay(s) { var d = s ? new Date(s) : null; return d && !isNaN(d) ? d.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }) : ""; }
+// One usage figure: "used / limit" and a bar. A note appears only when it matters (nearly full, at or over the limit).
+var meterSeq = 0;
+function usageMeter(label, x, bytes) {
+  var unlimited = x.limit == null, id = "acct-m-" + (++meterSeq);
+  var pct = unlimited ? 0 : x.limit ? Math.min(100, Math.round(100 * x.used / x.limit)) : 100;
+  var over = !unlimited && x.used > x.limit, full = !unlimited && x.used >= x.limit;
+  var num = function (n) { return bytes ? fmtBytes(n) : Number(n).toLocaleString(); };
+  var state = unlimited ? null : over ? "Over the limit; nothing is removed" : full ? "Limit reached" : pct >= 80 ? "Nearly full" : null;
+  return h("div", { class: "acct-meter" },
+    h("div", { class: "acct-meter-head" }, h("span", { id: id, text: label }), h("strong", { text: num(x.used) + (unlimited ? " · no limit" : " / " + num(x.limit)) })),
+    unlimited ? null : h("span", { class: "meter" + (over ? " full" : full || pct >= 80 ? " near" : ""), role: "meter", "aria-labelledby": id, "aria-valuemin": "0",
+      "aria-valuemax": String(x.limit), "aria-valuenow": String(Math.min(x.used, x.limit)), "aria-valuetext": num(x.used) + " of " + num(x.limit) }, h("span", { style: "width:" + pct + "%" })),
+    state ? h("small", { class: "acct-state " + (over ? "bad" : "warn") }, icon("alert"), state) : null);
+}
+function acctCard(iconName, title, sub, id) {
+  return h("section", { class: "card acct-card", "aria-labelledby": id },
+    h("div", { class: "acct-card-head" }, h("span", { class: "ficon-sm", "aria-hidden": "true" }, icon(iconName)),
+      h("div", null, h("h2", { id: id, text: title }), sub ? h("p", { class: "muted small", text: sub }) : null)));
+}
+async function viewAccount() {
+  var body = h("div", { class: "acct-page" });
+  body.append(h("div", { role: "status" }, h("span", { class: "sr", text: "Loading account…" }), h("span", { class: "skel-line wide", "aria-hidden": "true" }), h("span", { class: "skel-line", "aria-hidden": "true" })));
+  shell([{ t: "Settings", href: "#/settings/account" }, { t: "Account" }], pageHead("Settings", { sub: SETTINGS_SUB }), settingsTabs("account"), body);
+  var want = (/[?&]ws=([^&]+)/.exec(location.hash) || [])[1];
+  var acct, list, usage, wsId;
+  try {
+    var r = await Promise.all([api("GET", "/api/account"), api("GET", "/api/workspaces")]);
+    acct = r[0]; list = r[1].workspaces || [];
+  } catch (err) {
+    if (err.status === 401) return;
+    body.replaceChildren(stateBox("error", "alert", "Account couldn't load", (err.status === 0 ? "You appear to be offline." : err.message) + " Nothing was changed.",
+      h("button", { type: "button", class: "secondary", onclick: function () { viewAccount(); } }, icon("refresh"), "Try again")));
+    return;
+  }
+  try { wsId = want ? decodeURIComponent(want) : acct.personal_workspace_id; } catch (e) { wsId = acct.personal_workspace_id; }
+  var ws = list.filter(function (w) { return w.id === wsId; })[0];
+  if (!ws) { wsId = acct.personal_workspace_id; ws = list.filter(function (w) { return w.id === wsId; })[0] || { id: wsId, personal: true, role: "owner", status: "active" }; }
+  try { usage = await api("GET", "/api/workspaces/" + enc(wsId) + "/usage"); } catch (err) { if (err.status === 401) return; usage = { error: err }; }
+
+  var name = acct.label || acct.email || "You";
+  var info = acctCard("user", "Account information", "Your name and email come from the way you sign in.", "acct-info-h");
+  info.append(h("div", { class: "acct-who" }, h("span", { class: "avatar lg", "aria-hidden": "true", text: initials(name) }),
+      h("div", { class: "acct-who-text" }, h("strong", { text: name }), acct.email && acct.email !== name ? h("span", { class: "muted", text: acct.email }) : null,
+        h("span", { class: "badge accent", text: "Active account" }))),
+    acct.email || acct.created_at ? h("dl", { class: "acct-facts" },
+      acct.email ? h("div", null, h("dt", null, icon("mail"), "Email address"), h("dd", { text: acct.email })) : null,
+      acct.created_at ? h("div", null, h("dt", null, icon("calendar"), "Member since"), h("dd", { text: fmtDay(acct.created_at) })) : null) : null);
+
+  var parts = [info], plans = acct.plans || [];
+  var hasPlan = usage && !usage.error && (!!usage.billing || plans.length > 0 || ACCOUNT_USAGE.some(function (k) { return usage[k[0]] && usage[k[0]].limit != null; }));
+  if (usage && usage.error) parts.push(h("p", { class: "msg", role: "alert", text: "Plan and usage couldn't load: " + usage.error.message + " Reload to try again." }));
+  else if (hasPlan) {
+    parts.push(planCard(acct, ws, list, usage));
+    if (plans.length > 1) parts.push(comparePlans(plans, usage, ws));
+  } else parts.push(h("p", { class: "muted small", text: "This library has no plan limits. Storage and requests are limited only by the Cloudflare account it runs on." }));
+  body.replaceChildren.apply(body, parts);
+  if (acctFocusWs) { acctFocusWs = false; var sel = document.getElementById("acct-ws"); if (sel) sel.focus(); }
+}
+// Billing status as a badge: label and tone. Unknown provider states show as written, in the warning tone.
+function planBadge(b, ws) {
+  var st = b && b.status ? b.status : ws.status === "suspended" ? "read-only" : "active";
+  var ok = st === "active" || st === "trial";
+  return h("span", { class: "badge " + (ok ? "active" : b && b.suspended_reason || st === "payment failed" ? "badb" : "warnb"), text: st.charAt(0).toUpperCase() + st.slice(1) });
+}
+// Plan and billing for one workspace: plan, status and renewal, usage meters, and the provider's actions.
+function planCard(acct, ws, list, usage) {
+  var b = usage.billing || null, admin = ws.role === "owner" || ws.role === "admin";
+  var picker = list.length > 1;
+  var card = acctCard("card", "Plan and billing", "Plans belong to a workspace." + (picker ? "" : ws.personal ? " This is your personal workspace." : " This is " + ws.name + "."), "acct-plan-h");
+  if (picker) {
+    var sel = h("select", { id: "acct-ws", onchange: function () { acctFocusWs = true; location.hash = "#/settings/account?ws=" + enc(sel.value); } },
+      list.map(function (w) { return h("option", { value: w.id, selected: w.id === ws.id, text: wsLabel(w) + (w.role === "owner" || w.role === "admin" ? "" : " (" + ROLE_LABEL[w.role] + ")") }); }));
+    card.append(h("label", { class: "field acct-ws" }, h("span", { text: "Workspace" }), sel));
+  }
+  var plan = b && b.plan ? b.plan : usage.plan;
+  var when = b && b.ends_at ? "Ends on " + fmtDay(b.ends_at) : b && b.period_end ? "Renews on " + fmtDay(b.period_end) : null;
+  card.append(h("div", { class: "acct-plan" },
+    h("div", { class: "grow" }, h("span", { class: "muted small", text: "Current plan" }), h("strong", { class: "acct-plan-name", text: planName(plan, acct.plans) + " plan" }),
+      when ? h("span", { class: "muted small acct-when" }, icon("calendar"), when) : null),
+    planBadge(b, ws)));
+
+  // Payment trouble: the message and the provider's button together, right under the plan.
+  var msg = sectionMsg(), trouble = !!(b && (b.suspended_reason || (b.notice && b.notice_tone !== "info")));
+  var acts = b ? b.actions || [] : [];
+  var buttons = billingButtons({ actions: acts.map(function (a) { return trouble && a.id === "portal" ? Object.assign({}, a, { primary: true }) : a; }) }, msg);
+  buttons.forEach(function (btn, i) { if (acts[i].id === "portal") btn.prepend(icon("card")); else btn.append(icon("arrow")); });
+  var actionRow = buttons.length ? h("div", { class: "row acct-actions" }, buttons) : null;
+  if (b && (b.suspended_reason || b.notice)) card.append(h("div", { class: "acct-notice" + (trouble ? "" : " info"), role: "note" },
+    h("p", { text: b.suspended_reason || b.notice }), trouble ? actionRow : null, trouble ? msg : null));
+
+  var meters = h("div", { class: "acct-meters" });
+  ACCOUNT_USAGE.forEach(function (k) {
+    var x = usage[k[0]];
+    // A personal workspace has no members or invitations to count.
+    if (x && !(ws.personal && (k[0] === "members" || k[0] === "pending_invites"))) meters.append(usageMeter(k[1], x, k[0] === "storage_bytes"));
+  });
+  if (ws.personal && acct.owned_workspaces && acct.owned_workspaces.limit != null) meters.append(usageMeter("Shared workspaces you own", acct.owned_workspaces));
+  var per = [];
+  if (usage.file_bytes && usage.file_bytes.limit != null) per.push(usage.file_bytes.limit ? "files up to " + fmtBytes(usage.file_bytes.limit) : "no file uploads");
+  if (usage.items_per_project && usage.items_per_project.limit != null) per.push(Number(usage.items_per_project.limit).toLocaleString() + " documents and files per project");
+  card.append(h("hr"), h("h3", { text: "Usage" }), meters,
+    h("p", { class: "muted small", text: "Totals right now, not monthly counts." + (per.length ? " The plan also allows " + per.join(" and ") + "." : "") + " At a limit nothing is removed; you just can't add more." }));
+
+  if (buttons.length && !trouble) card.append(h("hr"), actionRow, msg);
+  var portal = acts.some(function (a) { return a.id === "portal"; });
+  if (buttons.length) card.append(h("p", { class: "muted small", text: portal
+    ? "Card details, invoices and cancelling are handled on the payment provider's secure page. A cancelled plan stays on until the end of the period you paid for, and nothing is deleted."
+    : "You'll pay on the payment provider's secure page. You can cancel at any time, and nothing is deleted." }));
+  else card.append(h("p", { class: "muted small", text: admin ? "Plan changes aren't available here. Ask the library's operator about higher limits." : "Only this workspace's owners and admins can change its plan or billing." }));
+  return card;
+}
+// Plans side by side (the installation's plans, display only), the current one marked. Upgrading is in Plan and billing.
+function comparePlans(plans, usage, ws) {
+  var current = usage.billing && usage.billing.plan ? usage.billing.plan : usage.plan;
+  var rows = PLAN_ROWS.filter(function (r) { return plans.some(function (p) { return p.limits[r[0]] != null; }); });
+  var table = h("table", { class: "data-table acct-plans" },
+    h("caption", { class: "sr", text: "Plans compared" }),
+    h("thead", null, h("tr", null, h("td"), plans.map(function (p) {
+      return h("th", { scope: "col", class: p.id === current ? "current" : null },
+        h("span", { class: "plan-col" }, h("strong", { text: p.name }), p.price && p.price !== p.name ? h("span", { class: "muted small", text: p.price }) : null,
+          p.id === current ? h("span", { class: "badge accent", text: "Current" }) : null));
+    }))),
+    h("tbody", null, rows.map(function (r) {
+      return h("tr", null, h("th", { scope: "row", text: r[1] }), plans.map(function (p) { return h("td", { class: p.id === current ? "current" : null, text: planValue(p.limits[r[0]], r[2]) }); }));
+    })));
+  var card = acctCard("table", "Compare plans", "Limits for each plan" + (ws.personal ? "" : " of " + ws.name) + ". Moving to a smaller plan never deletes anything: a workspace over a limit stays readable but can't grow.", "acct-compare-h");
+  card.append(h("div", { class: "table-scroll" }, table));
+  return card;
+}
 
 // ---------- caret/scroll anchoring across document changes ----------
 // Re-finds a position in new text using short snippets of the old text around it (no full text stored).

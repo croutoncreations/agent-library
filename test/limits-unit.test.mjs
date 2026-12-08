@@ -11,7 +11,7 @@ import { loadWorker } from "./load-worker.mjs";
 import { ROOT } from "./helpers.mjs";
 
 const lib = await loadWorker({
-  "limits.js": ["planEntitlements", "workspaceLimits", "withRequestMemo", "defaultLimits"], "adapters.js": ["withAdapters", "resolveAdapters"],
+  "limits.js": ["planEntitlements", "workspaceLimits", "withRequestMemo", "defaultLimits", "planCatalog", "cleanBilling"], "adapters.js": ["withAdapters", "resolveAdapters"],
   "auth.js": ["agentRate"], "backup.js": ["checkImportRows", "IMPORT_MAX_ROWS"]
 });
 
@@ -38,6 +38,55 @@ test("owned_workspaces: a listed plan without the key is unlimited; an unlisted 
   assert.equal(await owned(), undefined, "pro lists no owned_workspaces: unlimited");
   sql.prepare("UPDATE workspaces SET plan = 'legacy-unlisted' WHERE id = 'wsp_hum_o'").run();
   assert.equal(await owned(), 1, "an unlisted plan falls back to free");
+});
+
+test("planCatalog: PLAN_LIMITS plans in order with core's defaults and ceilings; bad entries and failures show nothing", async () => {
+  const env = (ent, vars = {}) => lib.withAdapters({ ...vars }, lib.resolveAdapters({ entitlements: ent }));
+  const plans = { free: { projects: 10, file_bytes: 500 * 1024 * 1024 }, pro: { projects: 500, rate_multiplier: 2 } };
+  const c = await lib.planCatalog(env(lib.planEntitlements, { PLAN_LIMITS: JSON.stringify(plans), PROJECT_ARTIFACT_LIMIT: "700" }));
+  assert.deepEqual(c.map((p) => [p.id, p.name, p.price]), [["free", "Free", null], ["pro", "Pro", null]]);
+  assert.equal(c[0].limits.file_bytes, 90 * 1024 * 1024, "capped at core's ceiling, as enforced");
+  assert.equal(c[1].limits.items_per_project, 700, "core's default where the plan says nothing");
+  assert.equal(c[0].limits.storage_bytes, null, "missing = unlimited");
+  assert.equal(c[1].limits.rate_multiplier, 2);
+  assert.deepEqual(await lib.planCatalog(env(lib.planEntitlements)), [], "no PLAN_LIMITS: no plans");
+  assert.deepEqual(await lib.planCatalog(env(lib.planEntitlements, { PLAN_LIMITS: "{not json" })), []);
+  assert.deepEqual(await lib.planCatalog(env({})), [], "self-host default adapter: none");
+  assert.deepEqual(await lib.planCatalog(env({ async plans() { throw new Error("down"); } })), []);
+  const odd = await lib.planCatalog(env({ async plans() { return [{ id: "Bad Id" }, { id: "team", name: "Team\u0007", price: "x".repeat(100), limits: { projects: -1 } }]; } }));
+  assert.deepEqual(odd.map((p) => [p.id, p.name, p.price?.length, p.limits.projects]), [["team", "Team", 60, null]]);
+});
+
+test("PLAN_LIMITS plans marked listed: false are enforced but not shown for comparison", async () => {
+  const env = lib.withAdapters({ PLAN_LIMITS: JSON.stringify({ free: { projects: 1 }, staff: { projects: 99, listed: false }, pro: { projects: 9 } }) }, lib.resolveAdapters({ entitlements: lib.planEntitlements }));
+  assert.deepEqual((await lib.planCatalog(env)).map((p) => p.id), ["free", "pro"]);
+});
+
+test("cleanBilling: bounded text, ISO dates, only same-origin /api/ action paths; junk degrades instead of breaking the page", () => {
+  assert.equal(lib.cleanBilling(null), null);
+  assert.equal(lib.cleanBilling("x"), null);
+  const c = lib.cleanBilling({
+    plan: "pro", status: 7, period_end: "2030-01-15T12:00:00.000Z", ends_at: "not a date", notice: "Paid \u202eevil", notice_tone: "info",
+    suspended_reason: "x".repeat(1000),
+    actions: [
+      { id: "portal", label: "Manage billing", path: "/api/billing/wsp_a/portal" },
+      { id: "checkout:pro", label: "Upgrade", path: "/api/billing/wsp_a/checkout", body: { plan: "pro" }, primary: true },
+      { id: "abs", label: "Elsewhere", path: "https://evil.example/api/x" },
+      { id: "proto", label: "Proto-relative", path: "//evil.example/api/x" },
+      { id: "up", label: "Dots", path: "/api/../auth/x" },
+      { id: "enc", label: "Encoded dots", path: "/api/%2e%2e/auth/x" },
+      { id: "out", label: "Not api", path: "/billing/stripe/webhook" },
+      { id: "obj", label: { toString() { return "x"; } }, path: "/api/x" },
+      { id: "big", label: "Big body", path: "/api/x", body: { pad: "y".repeat(2000) } }
+    ]
+  });
+  assert.equal(c.plan, "pro"); assert.equal(c.status, null, "non-string status dropped");
+  assert.equal(c.period_end, "2030-01-15T12:00:00.000Z"); assert.equal(c.ends_at, null);
+  assert.equal(c.notice, null, "bidi override dropped"); assert.equal(c.notice_tone, "info");
+  assert.equal(c.suspended_reason.length, 400);
+  assert.deepEqual(c.actions.map((a) => a.id), ["portal", "checkout:pro", "big"]);
+  assert.deepEqual(c.actions[1].body, { plan: "pro" }); assert.equal(c.actions[1].primary, true);
+  assert.equal(c.actions[2].body, undefined, "oversized body dropped");
 });
 
 test("backup import: at most IMPORT_MAX_ROWS (2,000) documents and files per import, whatever the plan allows", () => {
