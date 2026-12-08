@@ -123,7 +123,7 @@ test("connections: reader apps show the server's saved per-project access; revok
   assert.match(await page.$eval("article.conn", (c) => c.innerText), /Had access to \(no longer active\)/);
 });
 
-test("connections: 'Connect an agent' is open with the MCP address, a copy button, per-client steps and guided setup; troubleshooting is collapsed and plain", { skip: !haveChrome && "Chrome not installed" }, async () => {
+test("connections: 'Connect an agent' is open on Reader apps with the MCP address, a copy button, per-client steps and guided setup; troubleshooting is collapsed and plain", { skip: !haveChrome && "Chrome not installed" }, async () => {
   await page.goto(`${APP}/#/settings/apps`); await page.waitForSelector(".connection-help");
   await page.evaluate(() => { window.copied = null; Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (s) => { window.copied = s; } } }); });
   const help = await page.$eval(".connection-help", (d) => ({ open: d.open, summary: d.querySelector(":scope > summary").textContent, text: d.innerText,
@@ -146,6 +146,12 @@ test("connections: 'Connect an agent' is open with the MCP address, a copy butto
   assert.match(trouble, /connection_info/);
   assert.match(trouble, /Edit projects/);
   for (const jargon of [/None proves/, /own destination only/, /external client's state/]) assert.doesNotMatch(help.text + trouble, jargon);
+  // The other Connections tabs keep the panel collapsed.
+  for (const tab of ["publishing", "api-keys", "tokens"]) {
+    await page.goto(`${APP}/#/settings/${tab}`);
+    await page.waitForFunction((tab) => document.querySelector('.tabs a[aria-current="page"]')?.getAttribute("href") === "#/settings/" + tab, {}, tab);
+    assert.equal(await page.$eval(".connection-help", (d) => d.open), false, tab);
+  }
 });
 
 test("connections: without an MCP address (MCP_HOST unset) the panel says so and who to ask", { skip: !haveChrome && "Chrome not installed" }, async () => {

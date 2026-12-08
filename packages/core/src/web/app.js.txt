@@ -3046,16 +3046,17 @@ function connectionSummary(type, id, label, projects, expires, activity, status,
     h("p", { class: "small muted", text: "Saved access checked · successful operations: not measured. Last activity is authentication/request telemetry, not proof of a file operation." }), field,
     h("button", { type: "button", class: "secondary", onclick: function () { field.select(); copyText(value, feedback); } }, icon("copy"), "Copy safe summary"), feedback);
 }
-// The first thing on every Connections tab: how to connect an agent (open), then plain-language troubleshooting (closed).
-// Guided setup (#/welcome) has the full per-agent steps; this is the short version with the address to paste.
-function connectionHelp() {
+// The first thing on every Connections tab: how to connect an agent (open on Reader apps, where people go to connect
+// one; collapsed on the other tabs), then plain-language troubleshooting (closed). Guided setup (#/welcome) has the
+// full per-agent steps; this is the short version with the address to paste. Wording matches onboarding/agents.js.
+function connectionHelp(open) {
   var base = /^https?:\/\//.test(API_BASE_HINT) ? API_BASE_HINT.replace(/\/v1\/?$/, "") : null;
   var mcp = base ? base + "/mcp" : "the address";
   var steps = [["Claude", "Settings → Connectors → Add custom connector. Name it Agent Library and paste the address."],
     ["ChatGPT", "Settings → Plugins (called Apps in some versions), turn on developer mode, then Create. Paste the address and choose OAuth."],
     ["Codex", "run codex mcp add agent-library --url " + mcp + ", then codex mcp login agent-library."],
     ["Cursor and other agents", "Add a remote MCP server in the agent's MCP settings and paste the address."]];
-  return h("details", { class: "card connection-help", open: true }, h("summary", { text: "Connect an agent" }),
+  return h("details", { class: "card connection-help", open: !!open }, h("summary", { text: "Connect an agent" }),
     h("p", { text: "Add Agent Library to your agent with this address. The agent opens a sign-in page where you choose which projects it can use, and whether it can only read them or also edit." }),
     base ? onbCopyBox(base + "/mcp", "MCP address") : h("p", { class: "muted", text: "This installation hasn't set its MCP address (MCP_HOST). Ask whoever runs it." }),
     h("ul", { class: "connect-steps" }, steps.map(function (s) { return h("li", null, h("b", { text: s[0] + ": " }), s[1]); })),
@@ -3174,7 +3175,7 @@ async function viewApps() {
     catch (err) { conns.removeAttribute("aria-busy"); if (err.status === 401) return; conns.replaceChildren(stateBox("error", "alert", "Connections couldn't load", (err.status === 0 ? "You appear to be offline." : err.message) + " No access was changed.", h("button", { type: "button", class: "secondary", onclick: load }, icon("refresh"), "Try again"))); }
   }
   showAll.addEventListener("change", function () { if (data) draw(); });
-  shell([{ t: "Connections" }], connHead(), connectionHelp(), settingsTabs("apps"),
+  shell([{ t: "Connections" }], connHead(), connectionHelp(true), settingsTabs("apps"),
     h("div", { class: "callout" }, icon("plug"), h("span", null, h("strong", { text: "Reader apps" }), " read (and, if you allowed it, edit) documents and files in the projects listed on each card. You can change the projects, rename an app, or disconnect it here at any time; project changes apply on its next request. Apps connected before files were available see documents only until you reconnect them. Disconnecting takes effect immediately and doesn't delete any documents.")),
     msg, conns, h("p", null, h("label", { class: "muted small" }, showAll, "Show disconnected and expired")));
   load();
