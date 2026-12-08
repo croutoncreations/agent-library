@@ -38,3 +38,12 @@ test("the callback URL in the tooltip and the line is escaped", () => {
   assert.doesNotMatch(html, /<y>|"x"/);
 });
 
+test("project picker footer: 'No projects selected' when the person has projects, 'No projects yet' only when they have none", async () => {
+  const some = await grantPage(CHATGPT, [{ id: "p1", title: "Alpha", workspace_id: "w1" }, { id: "p2", title: "Beta", workspace_id: "w1" }]);
+  assert.match(some, /<span class="none">No projects selected \u2014 you can share projects later in Connections<\/span>/);
+  assert.doesNotMatch(some, /No projects yet/);
+  assert.equal(text(some).match(/Returns to/g).length, 1, "the picker step says the return address once too");
+  const none = await grantPage(CHATGPT, []);
+  assert.match(none, /<span class="none">No projects yet \u2014 you can share projects later in Connections<\/span>/);
+  assert.doesNotMatch(none, /No projects selected/);
+});

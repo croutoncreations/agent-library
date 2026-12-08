@@ -541,7 +541,7 @@ ${nameField}
 <h3 class="sub">${cxIcon("plus")}${rows ? "Or create a project" : "Create a project to share"}</h3>${wsPick}${fresh}</section>
 ${replace}
 <p class="fine"><strong>Read</strong>: view documents and files (images, PDFs, videos) and their history, and download files. <strong>Edit</strong>: also create and change documents, and upload new files and new versions of files. Comments, trash and settings are never shared.</p>
-${cxBar('<span class="count"><span class="some"><b class="n"></b> selected</span><span class="none">No projects yet \u2014 you can share projects later in Connections</span></span>')}</form>`), consent.headers, status);
+${cxBar(`<span class="count"><span class="some"><b class="n"></b> selected</span><span class="none">${projects.length ? "No projects selected" : "No projects yet"} \u2014 you can share projects later in Connections</span></span>`)}</form>`), consent.headers, status);
 }
 async function appClientFor(env, clientId) {
   if (!acOn(env)) return null;

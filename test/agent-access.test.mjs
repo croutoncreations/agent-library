@@ -56,7 +56,8 @@ test("consent with no projects: connect now, the token works, list_projects is e
   let page = "";
   const agent = await h.connectMcpAgent({}, { clientName: "Zero Claude", onConsent: (html) => { page = html; } });
   const text = page.replace(/<[^>]+>/g, " ");
-  assert.match(text, /No projects yet \u2014 you can share projects later in Connections/);
+  // The owner has projects (Alpha, Beta), just none picked.
+  assert.match(text, /No projects selected \u2014 you can share projects later in Connections/);
   assert.doesNotMatch(text, /Pick at least one project/);
   assert.match(page, /name="label"[^>]*value="Zero Claude"/, "the name is prefilled with the app's own name");
   assert.match(text, /Name in Agent Library/);
