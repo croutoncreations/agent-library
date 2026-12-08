@@ -48,6 +48,26 @@ Routes (all under `https://YOUR_MCP_HOST`):
 
 Writes need an `Idempotency-Key` header. Request and response shapes are in `src/api/v1.ts`, and `test/api-v1.test.mjs` has working examples. Don't log request headers.
 
+## Command line (`al`)
+
+`al` is a small native CLI for browsing, searching, uploading, downloading, version history and review. Install it with Homebrew:
+
+```sh
+brew install croutoncreations/tap/agent-library-cli
+```
+
+Or use the installer from the [latest release](https://github.com/croutoncreations/agent-library-cli/releases/latest/download/install.sh).
+
+Sign in with a device-code flow. It opens your browser, where you pick the projects and access to share:
+
+```sh
+al auth login --email you@example.com
+```
+
+Add `--no-browser` on a server and approve on another device. Use `--host https://YOUR_MCP_HOST` to sign in to a self-hosted installation, or pipe an existing API key to `al auth login --token-stdin`. The connection appears under **Connections → API keys**.
+
+Commands include `projects`, `ls`, `search`, `cat`, `get`, `put`, `history`, `diff`, `restore` and `review`; run `al --help` for the full list. Details are in the [CLI repository](https://github.com/croutoncreations/agent-library-cli).
+
 ## Review
 
 The owner can require review for a document (or for new documents in a project). Then a save, restore or title/folder/tag change by your agent returns `status: "pending_review"` and a `proposal_id` instead of a new revision: readers keep seeing the approved version until a reviewer approves it. Saving again replaces your pending proposal. Use `list_proposals`, `read_proposal` and `withdraw_proposal` to follow it; `read_proposal` shows the reviewer's decision and note. Moving a required document to trash is refused (`review_required`).

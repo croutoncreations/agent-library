@@ -50,7 +50,7 @@ cp scripts/self-host/example.json .self-host.json   # fill in your resource IDs 
 npm run setup:self-host -- --input .self-host.json  # offline: validates and stages dist/self-host/
 ```
 
-Then [connect your agents](docs/agent-setup.md).
+Then [connect your agents](docs/agent-setup.md). To work with your library from a terminal or script, use the [`al` command-line tool](docs/agent-setup.md#command-line-al).
 
 ## Limits
 
@@ -64,7 +64,7 @@ Agent Library is a personal library: one owner, many agents.
 ## Docs
 
 - [Self-hosting](docs/self-hosting.md): Cloudflare resources, Access sign-in, deploy, acceptance checks.
-- [Connecting agents](docs/agent-setup.md): MCP (OAuth) and API keys, scopes, revocation.
+- [Connecting agents](docs/agent-setup.md): MCP (OAuth), API keys, the `al` command-line tool, scopes, revocation.
 - [App Connect](docs/app-connect.md): let your own apps store their data in your library.
 - [Architecture](docs/architecture.md): how the pieces fit, the security model and how the bundle is built.
 - [Review](docs/review-gating.md): optionally require approval before edits by apps and agents go live, or mark versions reviewed so agents can read the reviewed one.
