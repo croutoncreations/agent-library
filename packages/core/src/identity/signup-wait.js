@@ -88,34 +88,53 @@ export async function startSignup(env, url, { email, password, callbackPath }) {
 /**
  * Confirming and setting the password are two upstream requests. Password sign-in for the address is held while they
  * run (this attempt's own hold, which only this attempt lifts). When the password was set for this sign-up's address,
- * the address's 24-hour hold from an earlier failed attempt is lifted too: the password is now the person's. When the
- * address got confirmed but the password couldn't be set (password_not_set), the 24-hour hold goes on (a reset clears
- * it). Any other outcome (wrong code, spent link, another sign-up's token) lifts only this attempt's hold, so bad
+ * the address's lasting hold from an earlier failed attempt is lifted too: the password is now the person's. When the
+ * address got confirmed but the password couldn't be set (password_not_set), the lasting hold goes on (a reset, or a
+ * later replacement of the password, clears it). Any other outcome (wrong code, spent link, another sign-up's token) lifts only this attempt's hold, so bad
  * codes can neither lock anyone out nor lift an existing hold.
  * The whole sequence runs under waitUntil, so a closed tab or dropped connection can't stop it between confirming and
  * setting the password (which would leave the address confirmed with an earlier password and no hold).
+ * email: the address, or { sha256 } of it (the email link's sign-in transaction keeps only the hash).
  */
-function heldWhile(env, email, confirm) {
+export function heldWhile(env, email, confirm, { liftOnSuccess = true } = {}) {
   return keepRunning(env, (async () => {
     const mine = await holdPasswordAttempt(env, email);
     let settled = false;
     try {
       const ident = await confirm();
       // Only a confirmation of this sign-up's own address may lift the address's hold.
-      if (!ident?.emailVerified || ident.email !== email) throw new HttpError(400, "invalid_code", "That code didn't work. Check the digits, or open the link in the email.");
-      await releasePasswordSignIn(env, email);
+      const same = typeof email === "object" ? !!ident?.email && await sha256Hex(ident.email) === email.sha256 : ident?.email === email;
+      if (!ident?.emailVerified || !same) throw new HttpError(400, "invalid_code", "That code didn't work. Check the digits, or open the link in the email.");
+      // liftOnSuccess false: a sign-in that may not have replaced the password (a magic link for a user confirmed
+      // earlier) keeps any lasting hold; retryPasswordRotation decides about it afterwards.
+      if (liftOnSuccess) await releasePasswordSignIn(env, email);
       settled = true;
       return ident;
     } catch (e) {
-      if (e instanceof HttpError && e.code === "password_not_set") await holdPasswordSignIn(env, email);
+      if (e instanceof HttpError && e.code === "password_not_set") await holdStuck(env, email, e.confirmedEmail);
       settled = true;
       throw e;
     } finally {
-      // The attempt's hold goes only once the outcome is recorded (if recording the 24-hour hold failed, it stays
+      // The attempt's hold goes only once the outcome is recorded (if recording the lasting hold failed, it stays
       // until it expires rather than leaving the address open).
       if (settled) await releasePasswordAttempt(env, mine);
     }
   })());
+}
+
+/**
+ * The lasting hold after password_not_set, only ever on an address this request verified. confirmedEmail (from the
+ * error; hosted: the /verify response's user) is the address the upstream actually confirmed: it alone is held, even
+ * when it differs from the attempt's address, which may be whatever someone typed (an email link asked for another
+ * person's address and opened with a token of one's own must not lock that person out, nor later replace their real
+ * password through retryPasswordRotation). confirmedEmail null (or any non-address value): the upstream verified a
+ * token but can't name the address, so nothing is held (never the typed one). Only an upstream that never says
+ * (confirmedEmail absent, undefined) gets the attempt's address held instead. Never shown. (Carried as a property of
+ * its own, not HttpError's `extra`, which error responses include.)
+ */
+export async function holdStuck(env, email, confirmedEmail) {
+  if (confirmedEmail === undefined) return holdPasswordSignIn(env, email);
+  if (typeof confirmedEmail === "string" && confirmedEmail) await holdPasswordSignIn(env, confirmedEmail.toLowerCase());
 }
 
 /** The record for this wait id, only in the browser that started it and on the host that started it (else null). */

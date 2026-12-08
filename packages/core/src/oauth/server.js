@@ -8,8 +8,9 @@ import { callbackHost, recordSignup } from "../identity/signup-source.js";
 import { randomToken } from "../identity/jwt.js";
 import { EMAIL_RE, checkEmailPage, consentHopKey, limitSigninStart, startFailure } from "../identity/browser.js";
 import { TURNSTILE_ORIGIN, requireHuman, turnstileSiteKey } from "../identity/turnstile.js";
-import { PASSWORD_MIN, checkPasswordHold, limitPassword, passwordFailure, readCredentials } from "../identity/password.js";
+import { PASSWORD_MIN, checkPasswordHold, limitPassword, passwordFailure, readCredentials, retryPasswordRotation } from "../identity/password.js";
 import { clearSignupCookie, signupLinkLanded, signupRoute, startSignup } from "../identity/signup-wait.js";
+import { ALMOST_DONE, finishTokenHashLink, tokenHashLink } from "../identity/email-link.js";
 import { limitGuard } from "../limits.js";
 import { HttpError } from "../util.js";
 import { __name } from "../runtime.js";
@@ -724,7 +725,8 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
     }
     catch (e) { const f = startFailure(e); return errorPage(`${f.title}. ${f.msg}`, f.status); }
     const approved = await oauth.approveConsent(req, handle, { scope: [SCOPES.read] });
-    const secrets = { verifier: randomToken(64), nonce: randomToken(32), risk_accepted: risk.state === "accepted", method: picked?.id ?? null };
+    // emailSha256: an email link that comes back with a token hash must be for this address (identity/email-link.js).
+    const secrets = { verifier: randomToken(64), nonce: randomToken(32), risk_accepted: risk.state === "accepted", method: picked?.id ?? null, ...email ? { emailSha256: await sha(email) } : {} };
     const { state, headers } = await oauth.beginUpstream(approved.request, { data: secrets, headers: approved.headers });
     let target;
     try { target = await upstreamFor(env).start({ redirectUri: `${origin}/callback`, state, nonce: secrets.nonce, verifier: secrets.verifier, choice: picked?.id ?? null, email, mayCreateAccount: (e) => mayCreateAccount(env, e) }); }
@@ -745,6 +747,8 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
       await limitPassword(env, req, new URL(req.url).hostname, email, String(form.get("cf-turnstile-response") ?? ""));
       await checkPasswordHold(env, email);
       ident = await up.passwordSignIn({ email, password });
+      // Again after the grant: a hold placed while it ran (a confirmation replacing the password) wins.
+      await checkPasswordHold(env, email);
     } catch (e) {
       if (e instanceof HttpError && e.code === "email_unverified") return errorPage("Confirm your email first: open the confirmation link we sent when you created your account, then try again.", 403);
       const f = passwordFailure(e); return errorPage(`${f.title}. ${f.msg} Go back to try again.`, f.status);
@@ -1014,19 +1018,43 @@ async function callback(req, env, as, origin) {
   const oauth = as.getOAuthApi(env);
   const resumed = await oauth.finishUpstream(req);
   const url = new URL(req.url);
-  if (url.searchParams.get("error") || !url.searchParams.get("code")) {
+  // An email link with a token hash instead of a code (identity/email-link.js); finishUpstream above already checked
+  // the state, this browser's binding cookie, and used the transaction up.
+  const viaTokenHash = tokenHashLink(env, url);
+  if (!viaTokenHash && (url.searchParams.get("error") || !url.searchParams.get("code"))) {
     resumed.headers.set("location", authorizationErrorRedirect(resumed.request, "access_denied"));
     return new Response(null, { status: 302, headers: resumed.headers });
   }
   let ident;
   try {
-    ident = await upstreamFor(env).finish({ url, redirectUri: `${origin}/callback`, verifier: resumed.data.verifier, nonce: resumed.data.nonce });
+    ident = viaTokenHash ? await finishTokenHashLink(env, url, resumed.data?.emailSha256)
+      : await upstreamFor(env).finish({ url, redirectUri: `${origin}/callback`, verifier: resumed.data.verifier, nonce: resumed.data.nonce });
+    await retryPasswordRotation(env, ident);
   } catch (e) {
+    if (e instanceof HttpError && e.code === "password_not_set") {
+      // The authorization ends here (finishUpstream used it up): say so, and offer the way on (reset in the app).
+      const app = cxAppOrigin(env);
+      return page(ALMOST_DONE.title, cxShell(`<div class="state off"><span class="big" aria-hidden="true">${cxIcon("alert")}</span><h1>${esc(ALMOST_DONE.title)}</h1>
+<p class="lede">Your email is confirmed, but we couldn't finish setting your password, and the connection wasn't completed. Nothing was shared.</p>
+<p class="fine">Start connecting again from ${esc(await almostDoneFrom(oauth, resumed.request))}, and sign in with an email link there. To use a password, set one with Forgot password? first.</p></div>
+${app ? `<div class="bar center"><a class="btnlink primary" href="${esc(app)}/#/reset-password">Set a password</a></div>` : ""}`, false), resumed.headers, 502);
+    }
     console.log("upstream_signin_failed", e?.code ?? "error");
     resumed.headers.set("location", authorizationErrorRedirect(resumed.request, "access_denied", "Sign-in failed"));
     return new Response(null, { status: 302, headers: resumed.headers });
   }
   return signedInConsent(env, oauth, resumed, ident, origin);
+}
+/**
+ * Where "Almost done" sends the person to start connecting again: the app's own host only when the consent page could
+ * vouch for it (verified, known, or a local app); "your app" for an unverified or impersonating one, so the page never
+ * points at a host the person was warned about (or that was never checked).
+ */
+async function almostDoneFrom(oauth, request) {
+  try {
+    const d = await cxDescribe(oauth, request), t = cxTrust(d);
+    return t.kind === "verified" || t.kind === "known" || t.kind === "local" ? d.redirectHost : "your app";
+  } catch { return "your app"; }
 }
 /**
  * After the person signed in on the consent flow (upstream callback, or a password checked in place): map the identity

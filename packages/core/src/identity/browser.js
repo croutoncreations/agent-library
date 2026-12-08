@@ -14,8 +14,9 @@ import { mayCreateAccount, principalForIdentity } from "./accounts.js";
 import { parseSignupSource, recordSignup } from "./signup-source.js";
 import { randomToken } from "./jwt.js";
 import { requireHuman } from "./turnstile.js";
-import { EMAIL_RE, PASSWORD_MAX, PASSWORD_MIN, checkPasswordHold, limitPassword, limitPasswordAddress, passwordFailure, readCredentials, releasePasswordSignIn } from "./password.js";
+import { EMAIL_RE, PASSWORD_MAX, PASSWORD_MIN, checkPasswordHold, limitPassword, limitPasswordAddress, passwordFailure, readCredentials, releasePasswordSignIn, retryPasswordRotation } from "./password.js";
 import { clearSignupCookie, signupLinkLanded, signupRoute, startSignup } from "./signup-wait.js";
+import { ALMOST_DONE, finishTokenHashLink, tokenHashLink } from "./email-link.js";
 
 const TX_COOKIE = "al_signin";
 const TX_TTL = 600;
@@ -135,6 +136,8 @@ export async function passwordStart(req, env, url) {
     }
     await checkPasswordHold(env, email);
     const ident = await up.passwordSignIn({ email, password });
+    // Again after the grant: a hold placed while it ran (a confirmation replacing the password) wins.
+    await checkPasswordHold(env, email);
     const who = await personFor(env, ident, choice.id, source);
     return await sessionRedirect(env, url, who.principalId, next);
   } catch (e) {
@@ -244,7 +247,7 @@ export async function signinStart(req, env, url) {
     // Email links only: the human check runs before anything is counted, stored or sent.
     if (email) await requireHuman(env, params.get("cf-turnstile-response"), req.headers.get("cf-connecting-ip"), url.hostname, email);
     await limitSigninStart(env, req, email);
-    await env.OAUTH_KV.put(`signin:${await sha256Hex(state)}`, JSON.stringify({ bind: await sha256Hex(bind), verifier, nonce, next, method: picked?.id ?? null, source }), { expirationTtl: TX_TTL });
+    await env.OAUTH_KV.put(`signin:${await sha256Hex(state)}`, JSON.stringify({ bind: await sha256Hex(bind), verifier, nonce, next, method: picked?.id ?? null, source, ...email ? { emailSha256: await sha256Hex(email) } : {} }), { expirationTtl: TX_TTL });
     target = await up.start({ redirectUri: `${url.origin}/auth/callback`, state, verifier, nonce, choice: picked?.id ?? null, email, mayCreateAccount: (e) => mayCreateAccount(env, e) });
   } catch (e) {
     const f = startFailure(e);
@@ -339,16 +342,21 @@ export async function signinCallback(req, env, url) {
   if (!tx || !bind || await sha256Hex(bind) !== tx.bind)
     return page(400, "Open the link where you started", "This sign-in was started in another browser, or it expired. If you asked for the email on another device, request a new link from this one.", url);
   await env.OAUTH_KV.delete(key);
-  if (url.searchParams.get("error") || !url.searchParams.get("code")) {
+  // An email link with a token hash instead of a code (identity/email-link.js), for the address it was asked for.
+  const viaTokenHash = tx.kind !== "recovery" && tokenHashLink(env, url);
+  if (!viaTokenHash && (url.searchParams.get("error") || !url.searchParams.get("code"))) {
     const f = callbackError(url);
     return page(401, f.title, f.msg, url, { next: tx.next });
   }
   let ident, who;
   try {
     if (tx.kind === "recovery") return await recoveryLanded(env, url, adapters(env).identity.upstream(env), tx);
-    ident = await adapters(env).identity.upstream(env).finish({ url, redirectUri: `${url.origin}/auth/callback`, verifier: tx.verifier, nonce: tx.nonce });
+    ident = viaTokenHash ? await finishTokenHashLink(env, url, tx.emailSha256)
+      : await adapters(env).identity.upstream(env).finish({ url, redirectUri: `${url.origin}/auth/callback`, verifier: tx.verifier, nonce: tx.nonce });
+    await retryPasswordRotation(env, ident);
     who = await personFor(env, ident, tx.method ?? null, tx.source ?? null);
   } catch (e) {
+    if (e instanceof HttpError && e.code === "password_not_set") return page(502, ALMOST_DONE.title, ALMOST_DONE.msg, url, { next: tx.next });
     if (e instanceof HttpError && e.status < 500) {
       console.log("browser_signin_refused", e.code);
       if (e.code === "signup_closed" || e.code === "no_account") return page(403, "No account for this sign-in", e.message, url, { actions: [{ href: "/", label: "Use a different account", primary: true }] });
