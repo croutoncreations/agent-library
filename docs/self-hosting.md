@@ -116,7 +116,7 @@ For a brand-new Worker, `secret put` may offer to create it first. That's expect
 
 1. Open `https://YOUR-APP-HOST` and sign in through Access. You should land in an empty library. A private window with a different email should be denied.
 2. Create a project and a Markdown document. Edit it on your phone too.
-3. Connect an agent ([agent-setup.md](agent-setup.md)): add `https://YOUR-MCP-HOST/mcp` as a remote MCP server. Approve one project read-only, ask the agent to list files, and confirm it can't write or see other projects. Then revoke it under Settings → Connections and confirm it loses access.
+3. Connect an agent ([agent-setup.md](agent-setup.md)): add `https://YOUR-MCP-HOST/mcp` as a remote MCP server. Approve one project read-only, ask the agent to list files, and confirm it can't write or see other projects. Then revoke it under Connections and confirm it loses access.
 4. Upload an image or PDF and download it again.
 
 If sign-in fails, check the Access audience, team domain, owner email, OIDC client ID, issuer and secret, and the exact `/callback` URL. Don't work around a failure by widening Access policies or disabling checks.
