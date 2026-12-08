@@ -4,27 +4,61 @@ var esc2 = /* @__PURE__ */ __name((s) => s.replace(/&/g, "&amp;").replace(/</g, 
 function imageRefs(src) {
   return [...new Set([...src.matchAll(/!\[[^\]]*\]\((art_[A-Za-z0-9_-]{1,64})\)/g)].map((m) => m[1]))].slice(0, 50);
 }
+var LINK_ATTRS = 'rel="noopener noreferrer nofollow" target="_blank"';
+var anchor = (url, html) => `<a href="${esc2(url)}" ${LINK_ATTRS}>${html}</a>`;
+// Emphasis on already-escaped text. Every pattern's content is a negated class of its own delimiter, so each attempt
+// stops at the next delimiter (linear, no catastrophic backtracking). Delimiters must hug non-space text; "_"/"__"
+// must not touch a letter, digit or "_" outside (snake_case_names stay literal); "*" may be intraword like GFM.
+function emphasis(s) {
+  return s
+    .replace(/\*\*(?=[^\s*])([^*]*[^\s*])\*\*/g, "<strong>$1</strong>")
+    .replace(/(?<![\p{L}\p{N}_])__(?=[^\s_])([^_]*[^\s_])__(?![\p{L}\p{N}_])/gu, "<strong>$1</strong>")
+    .replace(/\*(?=[^\s*])([^*]*[^\s*])\*/g, "<em>$1</em>")
+    .replace(/(?<![\p{L}\p{N}_])_(?=[^\s_])([^_]*[^\s_])_(?![\p{L}\p{N}_])/gu, "<em>$1</em>")
+    .replace(/(?<!~)~~(?=[^\s~])([^~]*[^\s~])~~(?!~)/g, "<del>$1</del>");
+}
+// GFM extended autolink end: trailing punctuation is not part of the URL; a ")" only when it is unbalanced.
+function trimUrl(u) {
+  let end = u.length, open = 0, close = 0;
+  for (const c of u) { if (c === "(") open++; else if (c === ")") close++; }
+  while (end > 0) {
+    const c = u[end - 1];
+    if (".,:;!?*_~'\"".includes(c)) end--;
+    else if (c === ")" && close > open) { close--; end--; }
+    else break;
+  }
+  return u.slice(0, end);
+}
+// Escape-first inline renderer. Code spans, backslash escapes, images, links and autolinks are rendered from the raw
+// text into finished HTML and parked behind \0N\0 placeholders (source NULs are replaced first, so they cannot forge
+// one); the remaining text is escaped, gets emphasis, and the placeholders are restored. No source markup is emitted.
 function inline(raw, image) {
-  const codes = [];
-  let s = raw.replace(/`([^`]+)`/g, (_, c) => {
-    codes.push(`<code>${esc2(c)}</code>`);
-    return `\0${codes.length - 1}\0`;
+  const holds = [], plains = [];
+  const hold = (html, text) => `\0${holds.push(html) - 1, plains.push(text) - 1}\0`;
+  const restore = (s) => s.replace(/\0(\d+)\0/g, (_, i) => holds[Number(i)]);
+  const unhold = (s) => s.replace(/\0(\d+)\0/g, (_, i) => plains[Number(i)]);
+  const span = (s) => restore(emphasis(esc2(s)));
+  let s = raw.replace(/\0/g, "\uFFFD");
+  s = s.replace(/`([^`]+)`/g, (m, c) => hold(`<code>${esc2(c)}</code>`, m));
+  s = s.replace(/\\([!-\/:-@\[-`{-~])/g, (_, c) => hold(esc2(c), c));
+  s = s.replace(/!\[([^\[\]]*)\]\(([^()\s]+)\)/g, (m, altRaw, refRaw) => {
+    const alt = esc2(unhold(altRaw)), ref = unhold(refRaw);
+    const m2 = image && /^art_[A-Za-z0-9_-]{1,64}$/.test(ref) ? image(ref) : null;
+    if (!m2) return hold(`[image: ${alt}]`, m);
+    if (m2.mime.startsWith("video/"))
+      return hold(`<video src="${esc2(m2.url)}" controls playsinline preload="metadata" title="${alt}" data-artifact="${ref}"></video>`, m);
+    return hold(`<img src="${esc2(m2.url)}" alt="${alt}" loading="lazy" data-artifact="${ref}">`, m);
   });
-  s = esc2(s);
-  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, ref) => {
-    const m = image && /^art_[A-Za-z0-9_-]{1,64}$/.test(ref) ? image(ref) : null;
-    if (!m) return `[image: ${alt}]`;
-    if (m.mime.startsWith("video/"))
-      return `<video src="${esc2(m.url)}" controls playsinline preload="metadata" title="${alt}" data-artifact="${ref}"></video>`;
-    return `<img src="${esc2(m.url)}" alt="${alt}" loading="lazy" data-artifact="${ref}">`;
+  s = s.replace(/\[([^\[\]]+)\]\(([^()\s]+(?:\([^()\s]*\)[^()\s]*)?)\)/g, (m, text, urlRaw) => {
+    const url = unhold(urlRaw);
+    return /^(https?:|mailto:)/i.test(url) ? hold(anchor(url, span(text)), unhold(text)) : text;
   });
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text, url) => {
-    const u = url.replace(/&amp;/g, "&");
-    if (!/^(https?:|mailto:)/i.test(u)) return text;
-    return `<a href="${esc2(u)}" rel="noopener noreferrer nofollow" target="_blank">${text}</a>`;
+  s = s.replace(/<(https?:\/\/[^\s<>\0]+)>/gi, (_, url) => hold(anchor(url, esc2(url)), url));
+  s = s.replace(/(?<![A-Za-z0-9])https?:\/\/[A-Za-z0-9][^\s<>\0]*/gi, (m) => {
+    const url = trimUrl(m);
+    return hold(anchor(url, esc2(url)), url) + m.slice(url.length);
   });
-  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\*([^*]+)\*/g, "<em>$1</em>");
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => codes[Number(i)]);
+  return span(s);
 }
 // GFM pipe tables. A table is a header row, a delimiter row (---, :--, --:, :-:) with the same number of
 // cells, then body rows until a blank or non-pipe line. Cells split on unescaped "|" outside inline code;
