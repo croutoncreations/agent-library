@@ -36,18 +36,30 @@ account** page and on an assistant's connect page (**Create an account** under t
 same tab instead of a new one). After **Create account** the tab shows **Check your email** and continues by itself
 (`identity/signup-wait.js`):
 
-- **The link, in the same browser.** It confirms the address and the waiting tab notices within a few seconds (a small
-  same-origin script checks `GET /auth/signup/status`), then continues: into the app, or on the connect page to
-  choosing what the assistant can use. The link's own tab says so and offers to continue there instead.
+- **The link, in the same browser.** The waiting tab notices within a few seconds (a small same-origin script checks
+  `GET /auth/signup/status`), then continues: into the app, or on the connect page to choosing what the assistant can
+  use. The link's own tab says so and offers to continue there instead.
 - **The code from the email.** Typed into the waiting tab, from any device. It needs the upstream's
   `passwordSignUpVerify` (hosted: Supabase `POST /verify`, with `{{ .Token }}` in the confirmation email template; its
-  length is the project's Email OTP length). Each try counts against the address like a password attempt.
-- **The link on another device.** It confirms the address but signs nobody in (someone could have started a sign-up with
-  another person's address). The waiting tab then asks for the password once.
+  length is the project's Email OTP length, 8 on hosted). Each try counts against the address like a password attempt,
+  and five wrong codes end the sign-up.
+- **The link in another browser** (another device, or a mail scanner opening links) confirms nothing and signs nobody
+  in: someone could have started a sign-up with another person's address. The page says to open it where the sign-up
+  started, or to use the code there. There is no password fallback: it would let whoever started the sign-up finish it
+  once anyone confirmed the address.
 
-Every step needs the browser's binding cookie (`__Host-al_signup`), so the id in the URL alone does nothing. The record
-(KV `sgn:<hash>`, an hour) holds the PKCE verifier and, on the connect page, the approved authorization request, so a
-slow email doesn't run into the OAuth library's 10-minute consent transaction.
+For this, the link must not confirm the address when it's opened. With an upstream that implements
+`passwordSignUpConfirm`, the email links straight to our callback with a token hash (hosted template:
+`{{ .RedirectTo }}&token_hash={{ .TokenHash }}`), and core confirms it (Supabase `POST /verify {type: "signup",
+token_hash}`) only in the browser holding the binding cookie. Links in the upstream's default form (its own `/verify`
+first, then `?code=`) still finish in the same browser, but the upstream has already confirmed the address by then.
+
+Every step needs the browser's binding cookie (`__Host-al_signup`) and the host the sign-up started on, so the id in the
+URL alone does nothing. The record (KV `sgn:<hash>`, an hour from the start, never extended) holds the PKCE verifier
+and, on the connect page, the approved authorization request, so a slow email doesn't run into the OAuth library's
+10-minute consent transaction. On the connect page the consent is used before the account is created, so an expired or
+foreign consent creates and emails nothing; a fixable mistake (a weak password) comes back with a fresh consent for the
+same request. Status polling has its own rate counter, so waiting tabs never use up `/authorize`'s.
 
 ## Already signed in on the connect page
 
@@ -56,7 +68,8 @@ unflagged app's connect page first sends the browser to `APP_HOST/auth/consent-s
 the app's SameSite=Strict cookie is sent) and straight back to `MCP_HOST/authorize/resume`. A signed-in person gets a
 single-use code (KV, 2 minutes) bound to that consent's handle and goes straight to choosing what to share; everyone else
 sees the sign-in options as before. The code only works in the browser that holds the consent's own binding cookie, and
-the person still chooses projects and clicks Connect. A flagged app (impersonation warning) never skips sign-in.
+the person still chooses projects and clicks Connect. The app host mints a code only for a live, unflagged consent
+(its `cxrisk` record), at most 30 a minute per IP. A flagged app (impersonation warning) never skips sign-in.
 
 ## The welcome document
 

@@ -593,7 +593,8 @@ function cxSignupPage(env, handle, d, { error = "", status = 200, headers } = {}
   const ts = cxTurnstile(env) ? `<div class="cf-turnstile" data-sitekey="${esc(cxTurnstile(env))}" data-size="flexible"></div>` : "";
   const min = PASSWORD_MIN;
   return page("Create your account", cxShell(`${cxPair(d.clientName)}
-<h1>Create your account</h1><p class="lede">Then choose what ${esc(d.clientName)} can use. Nothing is shared yet.</p>${cxErr(error)}
+<h1>Create your account</h1><p class="lede">Then choose what ${esc(d.clientName)} can use. Nothing is shared yet.</p>
+${clientFacts(d)}${cxErr(error)}
 <form method="post" action="/authorize" class="cx-signin"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signup"><input type="hidden" name="decision" value="approve">
 <div class="fld"><label class="fine" for="cx-email">Email</label><input id="cx-email" name="email" type="email" required autocomplete="username" placeholder="you@example.com" pattern="[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}" title="Enter an address like you@example.com"></div>
 <div class="fld"><label class="fine" for="cx-pw">Password (at least ${min} characters)</label><input id="cx-pw" name="password" type="password" required minlength="${min}" maxlength="128" autocomplete="new-password"></div>${ts}<button class="primary">Create account</button>
@@ -628,7 +629,7 @@ async function authorizeGet(req, env, as, origin) {
     if (hint) await env.OAUTH_KV.put(`pubhint:${await sha(parsed.clientId + " " + parsed.codeChallenge)}`, JSON.stringify(hint), { expirationTtl: 900 });
     const consent2 = await oauth.beginConsent(parsed);
     // Owner-registered publisher: never gated (its name and callbacks were set by the owner).
-    await env.OAUTH_KV.put(`cxrisk:${await sha(consent2.handle)}`, JSON.stringify({ state: "clear" }), { expirationTtl: 900 });
+    await env.OAUTH_KV.put(`cxrisk:${await sha(consent2.handle)}`, JSON.stringify({ state: "clear" }), { expirationTtl: 600 });
     const targets2 = upstreamFor(env).origins();
     const app = pubCheck.app;
     return page("Connect an app to Agent Library", cxShell(`${cxPair(app.display_name)}
@@ -644,7 +645,7 @@ ${cxStart(consent2.handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(
   // Every reader consent gets a record: "gated" (sign-in refused until "continue anyway", step=risk) or "clear". A
   // missing record refuses sign-in, so a lost write fails closed.
   const view = { clientName: details.clientName, clientDomain: details.clientDomain ?? null, redirectHost: details.redirectHost, redirectUri: details.redirectUri, redirectIsLoopback: details.redirectIsLoopback };
-  await env.OAUTH_KV.put(`cxrisk:${await sha(consent.handle)}`, JSON.stringify({ state: gated ? "gated" : "clear", view }), { expirationTtl: 900 });
+  await env.OAUTH_KV.put(`cxrisk:${await sha(consent.handle)}`, JSON.stringify({ state: gated ? "gated" : "clear", view }), { expirationTtl: 600 });
   if (gated) console.log("oauth_impersonation_warning " + JSON.stringify({ shown: true, client_name: String(details.clientName).slice(0, 100), redirect_host: details.redirectHost }));
   // Not flagged: check for an app session first (cxHop). A flagged app always shows its warning and the sign-in options.
   const hop = gated ? null : await cxHop(env, consent, origin);
@@ -678,7 +679,7 @@ async function authorizePost(req, env, as, origin) {
     const key = `cxrisk:${await sha(handle)}`;
     const risk = await env.OAUTH_KV.get(key, "json");
     if (risk?.state !== "gated") return errorPage("This consent page expired. Start connecting again from the app.");
-    await env.OAUTH_KV.put(key, JSON.stringify({ ...risk, state: "accepted" }), { expirationTtl: 900 });
+    await env.OAUTH_KV.put(key, JSON.stringify({ ...risk, state: "accepted" }), { expirationTtl: 600 });
     const d = risk.view;
     console.log("oauth_impersonation_warning " + JSON.stringify({ accepted: true, client_name: d ? String(d.clientName).slice(0, 100) : null, redirect_host: d?.redirectHost ?? null }));
     return page("Connect an app to Agent Library", cxShell(`${d ? cxPair(d.clientName) : ""}
@@ -746,14 +747,21 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
       ({ email, password } = readCredentials(new URLSearchParams([["email", String(form.get("email") ?? "")], ["password", String(form.get("password") ?? "")]]), "signup"));
       await limitPassword(env, req, new URL(req.url).hostname, email, String(form.get("cf-turnstile-response") ?? ""));
     } catch (e) { const f = passwordFailure(e); return again(f.msg, f.status); }
+    // The consent is used first (it checks this browser's binding cookie and that the transaction is still live), so
+    // nothing is created or emailed for a consent that can't finish. Its request then waits with the sign-up (an hour),
+    // not the library's 10-minute transaction. A fixable mistake gets a fresh consent for the same request.
+    const approved = await oauth.approveConsent(req, handle, { scope: [SCOPES.read] });
     let s;
     try { s = await startSignup(env, new URL(req.url), { email, password, callbackPath: "/callback" }); }
     catch (e) {
-      if (e instanceof HttpError && e.code === "weak_password") return again(e.message);
-      const f = passwordFailure(e); return again(f.msg, f.status);
+      const msg = e instanceof HttpError && e.code === "weak_password" ? { msg: e.message, status: 400 } : passwordFailure(e);
+      const consent = await oauth.beginConsent(approved.request);
+      await env.OAUTH_KV.put(`cxrisk:${await sha(consent.handle)}`, JSON.stringify(risk), { expirationTtl: 600 });
+      const headers = new Headers({ "cache-control": "no-store" });
+      for (const [k, v] of approved.headers) if (k.toLowerCase() === "set-cookie") headers.append("set-cookie", v);
+      for (const [k, v] of consent.headers) if (k.toLowerCase() === "set-cookie") headers.append("set-cookie", v);
+      return cxSignupPage(env, consent.handle, risk.view, { error: msg.msg, status: msg.status, headers });
     }
-    // The consent is used now; its request waits with the sign-up (an hour), not the library's 10-minute transaction.
-    const approved = await oauth.approveConsent(req, handle, { scope: [SCOPES.read] });
     const res = await s.save({ host: "consent", request: approved.request, risk_accepted: risk.state === "accepted", method: pwc.id });
     for (const [k, v] of approved.headers) if (k.toLowerCase() === "set-cookie") res.headers.append("set-cookie", v);
     return res;
@@ -1257,8 +1265,10 @@ async function handleOAuthHost(req, env, ctx, host) {
     }
     // Creating an account from the consent page, without leaving it (identity/signup-wait.js).
     if (url.pathname.startsWith("/auth/signup")) {
-      await rateLimit(env, "oauthauthz:" + ip, lim(env, "authorize") * (url.pathname === "/auth/signup/status" ? 10 : 1));
-      const r = await signupRoute(req, env, url, (rec, ident) => consentSignupDone(env, as, origin, url, rec, ident));
+      // The waiting tab polls status every few seconds: its own counter, so polling never uses up /authorize's.
+      if (url.pathname === "/auth/signup/status") await rateLimit(env, "oauthsgnst:" + ip, lim(env, "authorize") * 10);
+      else await rateLimit(env, "oauthauthz:" + ip, lim(env, "authorize"));
+      const r = await signupRoute(req, env, url, "consent", (rec, ident) => consentSignupDone(env, as, origin, url, rec, ident));
       if (r) return r;
     }
     // "Check your email" after asking for a sign-in link from the consent page (same page as on the app host).

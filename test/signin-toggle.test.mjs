@@ -425,6 +425,63 @@ async function signupMail(email) {
   throw new Error("no sign-up logged for " + email);
 }
 
+/** Starts a sign-up on the consent page (step=signup) in cookie browser b: { b, t, email, handle }. */
+async function consentSignup(email) {
+  const { b, handle } = await consentPage();
+  const r = await b.go(`${MCP}/authorize`, { ...form({ handle, step: "signup", decision: "approve", email, password: "a long synthetic passphrase", "cf-turnstile-response": HUMAN }), headers: { "content-type": "application/x-www-form-urlencoded", origin: MCP } });
+  assert.equal(r.status, 302, await r.clone().text().then((x) => x.slice(0, 300)));
+  const loc = new URL(r.headers.get("location"));
+  assert.equal(loc.pathname, "/auth/signup/wait");
+  return { b, t: loc.searchParams.get("t"), handle };
+}
+const codePost = (b, t, code, base = MCP) => b.go(`${base}/auth/signup/code`, { ...form({ t, code }), headers: { "content-type": "application/x-www-form-urlencoded", origin: base } });
+
+test("sign-up link opened in another browser (or by a mail scanner) confirms nothing; the waiting tab still finishes with the code", async () => {
+  const email = `scan-${randomBytes(3).toString("hex")}@example.test`;
+  const { b, t } = await consentSignup(email);
+  const { link, code } = await signupMail(email);
+  assert.match(link, /token_hash=/);
+  const other = cookieBrowser();
+  let r = await other.go(link);
+  assert.equal(r.status, 400); assert.match(await r.text(), /Open this link where you signed up/);
+  assert.equal((await (await b.go(`${MCP}/auth/signup/status?t=${t}`)).json()).done, false, "not confirmed by the other browser");
+  // No password fallback any more.
+  r = await b.go(`${MCP}/auth/signup/password`, { ...form({ t, password: "a long synthetic passphrase" }), headers: { "content-type": "application/x-www-form-urlencoded", origin: MCP } });
+  assert.notEqual(r.status, 302);
+  r = await codePost(b, t, code);
+  assert.equal(r.status, 200, "the code finishes on the consent page"); assert.match(await r.text(), /Choose what Synthetic Agent can use/);
+  // The code also spent the link.
+  assert.equal((await b.go(link)).status, 400);
+});
+
+test("sign-up: five wrong codes stop it, even for the right code afterwards", async () => {
+  const email = `guess-${randomBytes(3).toString("hex")}@example.test`;
+  const { b, t } = await consentSignup(email);
+  const { code } = await signupMail(email);
+  const wrong = code === "11111111" ? "22222222" : "11111111";
+  for (let i = 0; i < 4; i++) assert.match(await (await codePost(b, t, wrong)).text(), /didn(&#39;|')t work/);
+  const fifth = await codePost(b, t, wrong);
+  assert.equal(fifth.status, 400); assert.match(await fifth.text(), /Too many wrong codes/);
+  assert.equal((await codePost(b, t, code)).status, 400);
+});
+
+test("consent sign-up uses the consent first: an expired or foreign consent creates and emails nothing", async () => {
+  const { handle } = await consentPage();
+  // Another browser (no consent binding cookie) posting this handle: refused before any account is made.
+  const email = `nocookie-${randomBytes(3).toString("hex")}@example.test`;
+  const r = await cookieBrowser().go(`${MCP}/authorize`, { ...form({ handle, step: "signup", decision: "approve", email, password: "a long synthetic passphrase", "cf-turnstile-response": HUMAN }), headers: { "content-type": "application/x-www-form-urlencoded", origin: MCP } });
+  assert.notEqual(r.status, 302);
+  await new Promise((res) => setTimeout(res, 300));
+  assert.equal(readFileSync(s.logPath, "utf8").includes(`synthetic_signup ${email} `), false, "no sign-up started");
+});
+
+test("the sign-up page shows the app's trust facts like the sign-in page", async () => {
+  const { b, handle } = await consentPage();
+  const html = await (await b.go(`${MCP}/authorize/signup?h=${encodeURIComponent(handle)}`)).text();
+  assert.match(html, /Create your account/);
+  assert.match(html, /class="chips"|Returns to/);
+});
+
 test("Chrome, consent page: create an account in the same tab; the link opened in another tab lets the first continue by itself", { skip: !haveChrome && "Chrome/puppeteer not installed", timeout: 90000 }, async () => {
   const { page, errors, close } = await chromePage("desktop");
   try {

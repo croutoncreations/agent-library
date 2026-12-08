@@ -259,7 +259,7 @@ export async function signinStart(req, env, url) {
 /** /auth/signup/* on the app host: the waiting sign-up tab, finishing with an app session. Null for other paths. */
 export async function appSignupRoute(req, env, url) {
   if (!browserSignInEnabled(env) || !signinChoices(env).some((c) => c.password && c.signup)) return null;
-  return signupRoute(req, env, url, async (rec, ident) => {
+  return signupRoute(req, env, url, "app", async (rec, ident) => {
     const who = await personFor(env, ident, rec.method ?? null, rec.source ?? null);
     const res = await sessionRedirect(env, url, who.principalId, safeNext(rec.next));
     res.headers.append("set-cookie", clearSignupCookie(url));
@@ -287,11 +287,16 @@ export async function consentSession(req, env, url) {
     return statusPage("Checking your sign-in\u2026", "One moment.", { icon: "check", headers: new Headers({ refresh: `0;url=${again}` }), actions: [{ href: again, label: "Continue" }] });
   }
   const sid = (url.protocol === "https:" ? cookie(req, "__Host-al_session") : null) ?? cookie(req, "al_session");
-  if (sid) {
+  // Only for a live, unflagged reader consent (its record in the shared KV, written by authorizeGet); same budget as sign-in.
+  const risk = sid ? await env.OAUTH_KV.get(`cxrisk:${await sha256Hex(handle)}`, "json") : null;
+  if (sid && risk?.state === "clear" && risk.view) {
+    // Over the limit: no code, so the connect page just shows its sign-in options.
+    const ip = req.headers.get("cf-connecting-ip") ?? "local";
+    const allowed = await rateLimit(env, "cxhop:" + ip, 30).then(() => true, () => false);
     const row = await env.DB.prepare(`SELECT p.id, p.email FROM sessions s JOIN principals p ON p.id = s.principal_id
       WHERE s.id_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND p.kind = 'human'`).bind(await sha256Hex(sid), nowMs()).first();
     // Self-host providers that check every request (Access) never use this hop: browserSignIn is off there.
-    if (row && browserSignInEnabled(env)) {
+    if (allowed && row && browserSignInEnabled(env)) {
       const code = randomToken(32);
       await env.OAUTH_KV.put(await consentHopKey(code), JSON.stringify({ principal_id: row.id, email: row.email ?? null, h: await sha256Hex(handle) }), { expirationTtl: HOP_TTL });
       back.searchParams.set("c", code);
