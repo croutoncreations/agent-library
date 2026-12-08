@@ -6,6 +6,7 @@ import { onboardingStatus, refreshWelcome, startOnboarding, updateOnboarding } f
 import { TEXT_WRITE_BODY_BYTES } from "./text-limits.js";
 import { adapters, afterResponse, notify, resolveAdapters, withAdapters, withWaitUntil } from "./adapters.js";
 import { PASSWORD_MIN } from "./identity/password.js";
+import { UTM } from "./identity/signup-source.js";
 import { appSignupRoute, browserSignInEnabled, checkEmailPage, consentSession, passwordStart, signinCallback, signinChoices, signinStart } from "./identity/browser.js";
 import { TURNSTILE_ORIGIN, turnstileSiteKey } from "./identity/turnstile.js";
 import { disableAppClient, listAppClients, registerAppClient, revokePublisher, setPublisherSharing, updateAppClient } from "./api/app-clients.js";
@@ -223,7 +224,7 @@ function legalLinks(env) {
     // claimed the path first. The app resolves the address (and the server checks access) once signed in.
     if (e instanceof HttpError && e.status === 404 && m === "GET" && ADDRESS_ROUTE.test(path) && !RESERVED_HANDLES.has(path.split("/")[1]))
       return appPage(env);
-    const notFoundPage = e instanceof HttpError && e.status === 404 ? pageNotFound(req, path) : null;
+    const notFoundPage = e instanceof HttpError && e.status === 404 ? pageNotFound(req, url) : null;
     if (notFoundPage) return notFoundPage;
     throw e;
   });
@@ -469,12 +470,19 @@ async function extraRoute(req, env, url, requestId, ctx) {
 var NOT_A_PAGE = /^\/(?:api|v1|mcp|oauth|authorize|\.well-known|assets|icons|files)(?:\/|$)|^\/favicon|\.[A-Za-z0-9]{1,8}$/;
 /**
  * A browser navigation (GET or HEAD accepting text/html) to an app-host path nothing claimed: /signup and /login go into
- * the app, anything else gets a "Page not found" page. Null otherwise, so API clients keep the JSON 404.
+ * the app (keeping only the campaign tags, which the app records with sign-up), anything else gets a "Page not found"
+ * page. Null otherwise, so API clients keep the JSON 404.
  */
-function pageNotFound(req, path) {
+function pageNotFound(req, url) {
+  const path = url.pathname;
   if (req.method !== "GET" && req.method !== "HEAD" || !/text\/html/i.test(req.headers.get("accept") ?? "") || NOT_A_PAGE.test(path)) return null;
-  const to = /^\/signup\/?$/.test(path) ? "/#/signup" : /^\/login\/?$/.test(path) ? "/" : null;
-  if (to) return new Response(null, { status: 302, headers: { location: to, "cache-control": "no-store" } });
+  const hash = /^\/signup\/?$/.test(path) ? "#/signup" : /^\/login\/?$/.test(path) ? "" : null;
+  if (hash !== null) {
+    const utm = new URLSearchParams();
+    for (const k of UTM) { const v = url.searchParams.get(k); if (v !== null) utm.set(k, v); }
+    const q = utm.toString();
+    return new Response(null, { status: 302, headers: { location: "/" + (q ? "?" + q : "") + hash, "cache-control": "no-store" } });
+  }
   const res = statusPage("Page not found", "There's nothing at this address. Check the link, or go to your library.", { status: 404, actions: [{ href: "/", label: "Go to Agent Library", primary: true }] });
   return req.method === "HEAD" ? new Response(null, res) : res;
 }

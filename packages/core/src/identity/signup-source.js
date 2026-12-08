@@ -9,7 +9,7 @@ import { notifyLater } from "../adapters.js";
 import { nowIso } from "../util.js";
 import { invitedEmail } from "./accounts.js";
 
-const UTM = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"];
+export const UTM = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"];
 // Bigger than anything the app sends (web/app.js.txt keeps src under 900 form-encoded bytes); over it, src is ignored.
 const MAX_SRC = 1000;
 /** At most max code points (never half a surrogate pair). */

@@ -36,7 +36,12 @@ test("a browser opening an unknown app path gets an HTML 404 page linking to the
 
 test("/signup and /login redirect a browser into the app", async () => {
   const w = W.createWorker({});
-  for (const [path, to] of [["/signup", "/#/signup"], ["/login", "/"], ["/signup/", "/#/signup"], ["/login?x=1", "/"]]) {
+  for (const [path, to] of [["/signup", "/#/signup"], ["/login", "/"], ["/signup/", "/#/signup"], ["/login?x=1", "/"],
+    // Only the five utm_* campaign tags carry over (re-encoded); any other key, and the path, are dropped.
+    ["/signup?utm_source=news&utm_medium=email&utm_campaign=launch%20day&utm_term=a%26b&utm_content=hero&x=1&next=%2F%2Fevil.example",
+      "/?utm_source=news&utm_medium=email&utm_campaign=launch+day&utm_term=a%26b&utm_content=hero#/signup"],
+    ["/login?x=1&utm_source=%22%3E%3Cscript%3E", "/?utm_source=%22%3E%3Cscript%3E"],
+    ["/login/?utm_campaign=c&utm_bogus=1", "/?utm_campaign=c"]]) {
     const r = await call(w, APP + path, browser());
     assert.equal(r.status, 302, path); assert.equal(r.headers.get("location"), to, path);
   }
