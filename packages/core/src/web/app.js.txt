@@ -4006,9 +4006,16 @@ async function viewArtifact(pid, aid, initialTab) {
         while (!again && openRev && cursor && !revs.some(function (x) { return x.rev === openRev; }) && openRev < revs[revs.length - 1].rev) await fetchPage(true);
         // A confirmation opened while this was loading: draw once it's answered (the deferred load fetches again).
         if (!again && root.querySelector(".inline-confirm")) { loadDeferred = true; return; }
+        // A focused restore button (e.g. after Cancel) is rebuilt by the redraw: focus its new copy, not <body>.
+        var f = document.activeElement, metaRow = f && root.contains(f) && f.closest("[data-meta]");
+        var refocus = !f || !root.contains(f) ? null : metaRow ? '[data-meta="' + metaRow.dataset.meta + '"] .vh-side button' : detail.contains(f) && f.textContent === "Restore this version" ? "restore" : null;
         draw();
         if (again) fillPicker();
         if (openRev && !again) await open(openRev, true);
+        if (refocus && (!document.activeElement || document.activeElement === document.body)) {
+          var nb = refocus === "restore" ? [].filter.call(detail.querySelectorAll("button"), function (b) { return b.textContent === "Restore this version"; })[0] : list.querySelector(refocus);
+          if (nb) nb.focus({ preventScroll: true });
+        }
       } catch (err) { list.removeAttribute("aria-busy"); showErr(msg, err); }
       finally { loading = false; more.disabled = false; }
       if (loadDeferred && !root.querySelector(".inline-confirm")) load();

@@ -128,24 +128,58 @@ async function holdRequests(match) {
   };
 }
 
-test("an open restore confirmation survives a background reload of History (tab shown again, window focus) and still works", { skip }, async () => {
+test("an open restore confirmation (details and version) survives a background reload of History, still works, and Cancel returns focus after the deferred redraw", { skip }, async () => {
   const id = await threeVersions("Survives");
   const mv = (await owner.req("GET", docUrl(id))).body.artifact.meta_version;
   assert.equal((await owner.req("PATCH", docUrl(id), { expected_meta_version: mv, title: "Survives renamed" })).status, 200);
+  // Background redraw triggers: showing History again reloads its list; window focus refreshes the document.
+  const backgroundReload = async () => { await tab("History"); await page.evaluate(() => window.dispatchEvent(new Event("focus"))); await page.waitForNetworkIdle({ idleTime: 500 }); };
+  const stillOpen = () => page.evaluate(() => window.__box.isConnected && document.querySelector(".inline-confirm") === window.__box);
   await page.goto(`${APP}/#/p/lqa/a/${id}?tab=history`);
   await page.waitForSelector(`.vh-row[data-meta="${mv}"] button`);
   await page.waitForNetworkIdle({ idleTime: 300 });
-  await page.evaluate((n) => document.querySelector(`.vh-row[data-meta="${n}"] button`).click(), mv);
-  await page.waitForSelector(".inline-confirm button.confirm-go");
-  await page.evaluate(() => { window.__box = document.querySelector(".inline-confirm"); });
-  // Background redraw triggers: showing History again reloads its list; window focus refreshes the document.
-  await tab("History");
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const openMeta = async () => {
+    await page.evaluate((n) => document.querySelector(`.vh-row[data-meta="${n}"] button`).click(), mv);
+    await page.waitForSelector(".inline-confirm button.confirm-go");
+    await page.evaluate(() => { window.__box = document.querySelector(".inline-confirm"); });
+  };
+  // Details restore: Cancel after a deferred reload returns focus to the (redrawn) Restore button of that row.
+  await openMeta();
+  await backgroundReload();
+  assert.equal(await stillOpen(), true, "the details confirmation is still open");
+  await page.evaluate(() => [...document.querySelectorAll(".inline-confirm button")].find((b) => b.textContent === "Cancel").click());
+  await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
   await page.waitForNetworkIdle({ idleTime: 500 });
-  assert.equal(await page.evaluate(() => window.__box.isConnected && document.querySelector(".inline-confirm") === window.__box), true, "the same confirmation is still open");
+  assert.equal(await page.evaluate((n) => document.activeElement === document.querySelector(`.vh-row[data-meta="${n}"] .vh-side button`), mv), true, "focus is on the row's Restore button");
+  // Again, and this time confirm it: it still works after the background reload.
+  await openMeta();
+  await backgroundReload();
+  assert.equal(await stillOpen(), true);
   await page.click(".inline-confirm button.confirm-go");
   await page.waitForSelector(`.vh-row[data-meta="${mv + 2}"]`);
   assert.equal((await owner.req("GET", docUrl(id))).body.artifact.title, "Survives");
+  // Version restore: the same for the box in the open version.
+  await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`);
+  await page.waitForSelector(".vh-body .muted.small");
+  await page.waitForNetworkIdle({ idleTime: 300 });
+  const openRev = async () => {
+    await page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
+    await page.waitForSelector(".inline-confirm button.confirm-go");
+    await page.evaluate(() => { window.__box = document.querySelector(".inline-confirm"); });
+  };
+  await openRev();
+  await backgroundReload();
+  assert.equal(await stillOpen(), true, "the version confirmation is still open");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
+  await page.waitForNetworkIdle({ idleTime: 500 });
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Restore this version", "focus is on the redrawn Restore button");
+  await openRev();
+  await backgroundReload();
+  assert.equal(await stillOpen(), true);
+  await page.click(".inline-confirm button.confirm-go");
+  await page.waitForFunction(() => /Restored version 2 as version 4/.test(document.querySelector(".vh .msg").textContent));
+  assert.equal((await owner.req("GET", docUrl(id))).body.body, "one\ntwo");
 });
 
 test("a restore confirmed after the document changed underneath (another writer, picked up by a refresh) is refused", { skip }, async () => {
