@@ -20,14 +20,16 @@ class KV {
 }
 
 /** A Worker whose upstream sends email links; finishTokenHash answers from `links` (token -> email). */
-function setup({ withTokenHash = true, rotationFails = false, rotate = null } = {}) {
+function setup({ withTokenHash = true, rotationFails = false, rotate = null, duringPassword = null } = {}) {
   const world = W.mkWorld();
   const links = new Map(), calls = [];
   let lastState = null;
   const ident = (email) => ({ issuer: "https://idp.example.test", subject: "synthetic-" + email, email, emailVerified: true, ...rotate ? { rotatePassword: () => rotate(email) } : {} });
   const upstream = {
     origins: () => [],
-    choices: () => [{ id: "email", label: "Email me a sign-in link", email: true }],
+    choices: () => [{ id: "password", label: "Sign in", password: true }, { id: "email", label: "Email me a sign-in link", email: true }],
+    // Any password works; duringPassword runs while the grant is in flight (a hold placed meanwhile).
+    async passwordSignIn({ email }) { await duringPassword?.(email); return ident(email); },
     async start({ choice, email, state }) {
       if (choice !== "email") throw new lib.HttpError(400, "bad_choice", "Unknown sign-in option");
       lastState = state;
@@ -52,7 +54,7 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null } = 
     } : {})
   };
   const worker = lib.createWorker({ identity: { name: "synthetic-link", multiUser: () => true, upstream: () => upstream, browserSignIn: () => true, createAccounts: () => true, linkVerifiedEmail: () => true } });
-  const env = { DB: world.DB, OAUTH_KV: new KV(), APP_HOST: "localhost", RATE_READS_PER_MIN: "100000", RATE_WRITES_PER_MIN: "100000", RATE_AUTHFAIL_PER_MIN: "100000", OAUTH_RATE_MULTIPLIER: "100" };
+  const env = { DB: world.DB, OAUTH_KV: new KV(), APP_HOST: "localhost", MCP_HOST: "127.0.0.1", RATE_READS_PER_MIN: "100000", RATE_WRITES_PER_MIN: "100000", RATE_AUTHFAIL_PER_MIN: "100000", OAUTH_RATE_MULTIPLIER: "100" };
   const jar = new Map();
   const go = async (path, init = {}) => {
     const headers = { ...(init.headers ?? {}) };
@@ -67,8 +69,27 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null } = 
     return lastState;
   };
   const me = async () => { const r = await go("/api/me"); return r.status === 200 ? (await r.json()).principal : null; };
+  const mcp = async (path, init = {}) => {
+    const headers = { ...(init.headers ?? {}) };
+    if (mjar.size) headers.cookie = [...mjar].map(([k, v]) => `${k}=${v}`).join("; ");
+    const r = await worker.fetch(new Request("http://127.0.0.1" + path, { ...init, headers, redirect: "manual" }), env, { waitUntil() {} });
+    for (const sc of r.headers.getSetCookie()) { const [kv] = sc.split(";"); const i = kv.indexOf("="); if (/max-age=0/i.test(sc)) mjar.delete(kv.slice(0, i)); else mjar.set(kv.slice(0, i), kv.slice(i + 1)); }
+    return r;
+  };
+  const mjar = new Map();
   const holds = () => W.all(world, "SELECT k, win FROM rate_counters WHERE k LIKE 'pwhold:%'");
-  return { world, env, go, jar, askLink, me, calls, links, holds };
+  /** A reader consent page on the OAuth host for a fresh client: its handle (app-session hop skipped: no app cookie). */
+  const consent = async () => {
+    const reg = await (await mcp("/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Synthetic Agent", redirect_uris: ["http://127.0.0.1:5995/cb"], token_endpoint_auth_method: "none" }) })).json();
+    const q = new URLSearchParams({ response_type: "code", client_id: reg.client_id, redirect_uri: "http://127.0.0.1:5995/cb", scope: "agentlib:read", state: "s1", resource: "http://127.0.0.1/mcp", code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", code_challenge_method: "S256" });
+    let r = await mcp(`/authorize?${q}`);
+    // Not signed in: the hop to the app host comes straight back with no code.
+    if (r.status === 302 && /consent-session/.test(r.headers.get("location"))) r = await mcp(`/authorize/resume?h=${new URL(r.headers.get("location")).searchParams.get("h")}`);
+    const html = await r.text();
+    assert.equal(r.status, 200, html.slice(0, 200));
+    return html.match(/name="handle" value="([^"]+)"/)[1];
+  };
+  return { world, env, go, mcp, jar, mjar, askLink, me, calls, links, holds, consent };
 }
 
 test("a new address's confirm-sign-up link (token_hash, no code) lands signed in, once, as type signup by default", async () => {
@@ -170,4 +191,18 @@ test("a token for another address whose replacement fails holds the address that
   const sha = async (v) => Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v))).toString("hex");
   const keys = t.holds().map((h) => h.k).sort();
   assert.deepEqual(keys, [`pwhold:${await sha("mine@example.test")}`, `pwhold:${await sha("theirs@example.test")}`].sort());
+});
+
+test("a password sign-in whose grant succeeded while a hold was placed gets no session (app host and consent page)", async () => {
+  let t;
+  t = setup({ duringPassword: async (email) => { t.world.sql.prepare("INSERT INTO rate_counters (k, win, n) VALUES (?, ?, 1)").run(`pwhold:${Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(email))).toString("hex")}`, 2147483647); } });
+  const r = await t.go("/auth/password", { method: "POST", headers: { origin: APP, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ mode: "signin", email: "race@example.test", password: "any synthetic passphrase" }).toString() });
+  assert.equal(r.status, 401);
+  assert.equal(await t.me(), null);
+  t.world.sql.prepare("DELETE FROM rate_counters WHERE k LIKE 'pwhold:%'").run();
+  const handle = await t.consent();
+  const c = await t.mcp("/authorize", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ handle, step: "password", decision: "approve", choice: "password", email: "race2@example.test", password: "any synthetic passphrase" }).toString() });
+  const html = await c.text();
+  assert.equal(c.status, 401, html.slice(0, 200));
+  assert.doesNotMatch(html, /name="step" value="grant"/);
 });
