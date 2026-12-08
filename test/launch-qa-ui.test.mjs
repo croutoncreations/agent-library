@@ -288,6 +288,27 @@ test("text typed while a restore is being saved is kept (not replaced by the res
   } finally { await reqs.stop(); }
 });
 
+test("after a reload, restoring the saved scroll position stops once something else scrolls the page (it doesn't pull the page back)", { skip }, async () => {
+  const uid = (await owner.req("GET", "/api/me")).body.principal.id;
+  const p2 = await browser.newPage();
+  try {
+    await p2.setViewport({ width: 1280, height: 700 });
+    // As after a reload: a saved scroll position the page can't reach yet, so the app keeps retrying it for ~2s.
+    // (The page is made tall so the retries really move it.)
+    await p2.evaluateOnNewDocument((key) => {
+      try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), hash: location.hash, y: 100000 })); } catch (e) {}
+      document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.minHeight = "20000px"; });
+    }, "al:resume:" + uid);
+    await p2.goto(`${APP}/#/p/lqa/a/${DOC}`);
+    await p2.waitForSelector(".doc-meta");
+    await p2.waitForFunction(() => window.scrollY > 1000, { timeout: 1500 });
+    // Something else scrolls the page (the person, or a control scrolled into view): it must stay where it was put.
+    await p2.evaluate(() => window.scrollTo(0, 0));
+    await sleep(500);
+    assert.ok(await p2.evaluate(() => window.scrollY) < 10, "the page was not pulled back to the saved position");
+  } finally { await p2.close(); }
+});
+
 test("a project root with only folders says there are no documents here (not a blank area, not 'project is empty')", { skip }, async () => {
   await page.goto(`${APP}/#/p/lq-folders`);
   await page.waitForFunction(() => [...document.querySelectorAll(".fd-sub a")].some((a) => a.textContent === "Reports"));
