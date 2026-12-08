@@ -467,7 +467,7 @@ async function extraRoute(req, env, url, requestId, ctx) {
   throw new HttpError(404, "not_found", "Not found");
 }
 // Paths that are never browser pages: API, MCP, OAuth, well-known, asset and icon paths (anything with a file extension).
-var NOT_A_PAGE = /^\/(?:api|v1|mcp|oauth|authorize|\.well-known|assets|icons|files)(?:\/|$)|^\/favicon|\.[A-Za-z0-9]{1,8}$/;
+var NOT_A_PAGE = /^\/(?:api|v1|mcp|oauth|authorize|\.well-known|assets|icons|files)(?:\/|$)|^\/favicon(?:\.|$)|\.[A-Za-z0-9]{1,8}$/;
 /**
  * A browser navigation (GET or HEAD accepting text/html) to an app-host path nothing claimed: /signup and /login go into
  * the app (keeping only the campaign tags, which the app records with sign-up), anything else gets a "Page not found"

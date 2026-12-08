@@ -19,7 +19,7 @@ const browser = (method = "GET") => ({ method, headers: { accept: HTML }, redire
 
 test("a browser opening an unknown app path gets an HTML 404 page linking to the library", async () => {
   const w = W.createWorker({});
-  for (const path of ["/anything", "/auth/signup", "/some/deep/path"]) {
+  for (const path of ["/anything", "/auth/signup", "/some/deep/path", "/faviconography", "/favicon/x"]) {
     const r = await call(w, APP + path, browser());
     assert.equal(r.status, 404, path);
     assert.match(r.headers.get("content-type"), /^text\/html/, path);
@@ -63,7 +63,7 @@ test("API clients, other methods and non-page paths keep the JSON 404", async ()
     [APP + "/signup", { headers: { accept: "application/json" } }],
     [APP + "/anything", { method: "POST", headers: { accept: HTML } }],
     [APP + "/login", { method: "POST", headers: { accept: HTML } }],
-    ...["/api/nope", "/v1/nope", "/oauth/nope", "/authorize/nope", "/.well-known/nope", "/icons/nope.png", "/favicon.svg",
+    ...["/api/nope", "/v1/nope", "/oauth/nope", "/authorize/nope", "/.well-known/nope", "/icons/nope.png", "/favicon.svg", "/favicon",
       "/assets/app.js", "/nope.css", "/mcp/nope", "/files/nope"].map((p) => [APP + p, { headers: { accept: HTML } }])
   ];
   for (const [url, init] of jsonOnly) {
