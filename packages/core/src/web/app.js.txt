@@ -2403,7 +2403,7 @@ async function viewWelcome(pick) {
     a.steps.forEach(function (t, i) {
       var li = h("li", null, h("span", { text: t }));
       if (i === 0 && a.directory_url) li.append(" ", h("a", { class: "btn", href: a.directory_url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), "Open " + a.name + " listing"));
-      if (i === 0 && a.command) li.append(onbCopyBox(a.command, "Command"));
+      if (i === 0 && a.command) li.append(onbCopyBox(a.command, a.command_label || "Command"));
       if (i === 0 && a.message) li.append(onbCopyBox(a.message, "Message for " + a.name));
       if (i === 0 && a.how === "api-key") li.append(" ", h("a", { class: "btn", href: "#/settings/api-keys" }, icon("key"), "Create an API key"));
       ol.append(li);

@@ -145,15 +145,21 @@ export async function startOnboarding(ctx, { projectTitle = "Agent Artifacts", a
   const row = await stateRow(env, me);
   if (row?.welcome_artifact_id) return { project_id: row.welcome_project_id, artifact_id: row.welcome_artifact_id };
   const wsId = personalWorkspaceId(me);
+  // Progress for the welcome checklist doesn't depend on the starter project (its box is ticked anyway), so it's read
+  // while the project is made rather than after (this runs behind the agent picker; each D1 round trip counts).
+  const progress = onboardingProgress(env, me);
+  progress.catch(() => {});
   // Reuse the person's starter project if it exists (a retry after a partial failure), else make it. Two concurrent
   // starts both pass the check above, so creating it is claimed first (welcome_project_id = 'claim:<token>', set only
   // when empty or a claim older than a minute): only the claimant creates the project, the other waits for its id.
   let pid = row?.welcome_project_id ?? null;
   if (!pid || pid.startsWith("claim:")) {
     const claim = "claim:" + randomId("c", 12);
-    await env.DB.prepare("INSERT INTO onboarding (principal_id, updated_at) VALUES (?, ?) ON CONFLICT (principal_id) DO NOTHING").bind(me, nowIso()).run();
-    const won = await env.DB.prepare(`UPDATE onboarding SET welcome_project_id = ?, updated_at = ? WHERE principal_id = ?
-        AND (welcome_project_id IS NULL OR (welcome_project_id LIKE 'claim:%' AND updated_at < ?))`).bind(claim, nowIso(), me, new Date(Date.now() - 60e3).toISOString()).run();
+    // The row and the claim in one batch (one round trip; a batch runs as a single transaction).
+    const [, won] = await env.DB.batch([
+      env.DB.prepare("INSERT INTO onboarding (principal_id, updated_at) VALUES (?, ?) ON CONFLICT (principal_id) DO NOTHING").bind(me, nowIso()),
+      env.DB.prepare(`UPDATE onboarding SET welcome_project_id = ?, updated_at = ? WHERE principal_id = ?
+        AND (welcome_project_id IS NULL OR (welcome_project_id LIKE 'claim:%' AND updated_at < ?))`).bind(claim, nowIso(), me, new Date(Date.now() - 60e3).toISOString())]);
     if ((won.meta?.changes ?? 0) === 1) {
       // A claim whose project was made but never recorded (a cut-off request) left it behind: reuse it, never make a
       // second. The starter project is the person's first project, named projectTitle, in their own workspace.
@@ -167,8 +173,8 @@ export async function startOnboarding(ctx, { projectTitle = "Agent Artifacts", a
       if (again?.welcome_artifact_id) return { project_id: again.welcome_project_id, artifact_id: again.welcome_artifact_id };
     }
   }
-  const status = await onboardingStatus(ctx);
-  const made = await createMarkdown(ctx, pid, { title: WELCOME_TITLE, body: welcomeMarkdown({ ...status.steps, project: true }, { appUrl, mcpUrl }) }, "onboarding-welcome:" + me);
+  const { steps } = await progress;
+  const made = await createMarkdown(ctx, pid, { title: WELCOME_TITLE, body: welcomeMarkdown({ ...steps, project: true }, { appUrl, mcpUrl }) }, "onboarding-welcome:" + me);
   const artId = made.body?.artifact_id;
   if (!artId) throw new HttpError(500, "internal", "Welcome document was not created");
   await upsert(env, me, { welcome_project_id: pid, welcome_artifact_id: artId });

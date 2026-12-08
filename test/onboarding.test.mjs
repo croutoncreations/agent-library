@@ -50,6 +50,13 @@ test('progress is derived from real data; the welcome document ticks itself and 
   assert.ok(st.catalog.find((a) => a.key === 'chatgpt').steps.join(' ').includes(`${API}/mcp`));
   assert.ok(!JSON.stringify(st).includes('javascript:'), 'a bad directory link is dropped');
   assert.ok(st.catalog.find((a) => a.key === 'instinct').message.includes(`${API}/agent-connect`));
+  const hermes = st.catalog.find((a) => a.key === 'hermes'), cursor = st.catalog.find((a) => a.key === 'cursor');
+  assert.equal(hermes.command, `hermes mcp add agent-library --url ${API}/mcp --auth oauth`, 'Hermes: its CLI with OAuth');
+  assert.equal(hermes.command_label, 'Command');
+  assert.deepEqual(JSON.parse(cursor.command), { mcpServers: { 'agent-library': { url: `${API}/mcp` } } }, 'Cursor: an mcp.json entry');
+  assert.equal(cursor.command_label, 'mcp.json');
+  assert.equal(st.catalog.find((a) => a.key === 'claude').command_label, null);
+  assert.match(st.catalog.find((a) => a.key === 'grok-bot').steps[0], /grok\.com\/connectors/);
 
   // Start: "Agent Artifacts" and the welcome document, once.
   const a = await h.req('POST', '/api/onboarding/start', {});
