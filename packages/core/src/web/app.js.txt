@@ -3992,14 +3992,17 @@ async function viewArtifact(pid, aid, initialTab) {
     };
     // A reload while a restore confirmation is open (History shown again, a review list refresh) would redraw the
     // list and detail under it and remove it: wait until it is answered (restoring reloads anyway).
-    var loadDeferred = false;
+    var loadDeferred = false, loadWaiters = [];
     // The flag is cleared only when a load actually starts (load() does that), so one asked for during another
     // load (e.g. "Show older versions") isn't lost: it runs when that load finishes.
     function runDeferredLoad() { if (loadDeferred && !loading) load(); }
     root.addEventListener("inlineconfirmclosed", runDeferredLoad);
     async function load(again) {
       if (!again && root.querySelector(".inline-confirm")) { loadDeferred = true; return; }
-      if (loading) return; loading = true; more.disabled = true; if (!again) loadDeferred = false;
+      // A full reload asked for while another load runs (e.g. a restore finishing while History is still loading) is
+      // queued, not dropped: it runs once that load ends, and the caller waits for it. At most one is queued.
+      if (loading) { if (!again) { loadDeferred = true; return new Promise(function (res) { loadWaiters.push(res); }); } return; }
+      loading = true; more.disabled = true; if (!again) loadDeferred = false;
       try {
         await Promise.all([again ? null : rvLoadPending(A, pid, aid), fetchPage(again)]);
         // A requested version older than the loaded pages: keep paging until it is loaded (or the history ends).
@@ -4018,8 +4021,10 @@ async function viewArtifact(pid, aid, initialTab) {
         }
       } catch (err) { list.removeAttribute("aria-busy"); showErr(msg, err); }
       finally { loading = false; more.disabled = false; }
-      if (loadDeferred && !root.querySelector(".inline-confirm")) load();
+      if (loadDeferred && !root.querySelector(".inline-confirm")) return load();
+      settleWaiters();
     }
+    function settleWaiters() { loadWaiters.splice(0).forEach(function (res) { res(); }); }
     more.onclick = function () { load(true); };
     function link(n) { return docUrl(pid, aid) + "?v=" + n; }
     function busy(btn, on) { if (btn) btn.disabled = on; }
