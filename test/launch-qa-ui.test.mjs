@@ -182,6 +182,44 @@ test("an open restore confirmation (details and version) survives a background r
   assert.equal((await owner.req("GET", docUrl(id))).body.body, "one\ntwo");
 });
 
+test("a restore confirmed while History is still reloading (tab shown again) shows the restored version once that load ends", { skip }, async () => {
+  const id = await threeVersions("Mid-load");
+  const mv = (await owner.req("GET", docUrl(id))).body.artifact.meta_version;
+  assert.equal((await owner.req("PATCH", docUrl(id), { expected_meta_version: mv, title: "Mid-load renamed" })).status, 200);
+  const historyGet = (r) => r.method() === "GET" && new URL(r.url()).pathname === docUrl(id) + "/history";
+  const latest = async () => (await owner.req("GET", docUrl(id) + "/history")).body;
+  for (const kind of ["details", "version"]) {
+    // Version 2 open (its Restore button), details rows listed (theirs).
+    await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`);
+    await page.waitForSelector(".vh-body .muted.small");
+    await page.waitForSelector(`.vh-row[data-meta="${mv}"] button`);
+    await page.waitForNetworkIdle({ idleTime: 300 });
+    const before = await latest();
+    const want = kind === "details" ? `.vh-row[data-meta="${before.meta_versions[0].version + 1}"]` : `.vh-row[data-rev="${before.revisions[0].rev + 1}"]`;
+    // Showing History again starts a second load; its list request is held while the person restores.
+    const held = await holdRequests(historyGet);
+    try {
+      await tab("History");
+      for (let i = 0; i < 100 && !held.held.length; i++) await sleep(50);
+      assert.equal(held.held.length, 1, "the second History load is in flight");
+      if (kind === "details") await page.evaluate((n) => document.querySelector(`.vh-row[data-meta="${n}"] button`).click(), mv);
+      else await page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
+      await page.waitForSelector(".inline-confirm button.confirm-go");
+      await page.evaluate(() => document.querySelector(".inline-confirm button.confirm-go").click());
+      // The restore itself is not held: wait until the server has it, then let the stale list through.
+      for (let i = 0; i < 100; i++) {
+        const now = await latest();
+        if (kind === "details" ? now.meta_versions[0].version > before.meta_versions[0].version : now.revisions[0].rev > before.revisions[0].rev) break;
+        await sleep(50);
+      }
+      await held.release();
+    } finally { await held.stop(); }
+    await page.waitForSelector(want, { timeout: 10000 });
+  }
+  const end = await latest();
+  assert.equal(end.meta_versions[0].title, "Mid-load");
+});
+
 test("a restore confirmed after the document changed underneath (another writer, picked up by a refresh) is refused", { skip }, async () => {
   const id = await threeVersions("Underneath");
   await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`);
