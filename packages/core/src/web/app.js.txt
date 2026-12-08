@@ -3070,14 +3070,15 @@ function connHead(sub) {
   return pageHead("Connections", { sub: sub || "Apps and keys that can use your library. Signing in to an app never grants access by itself: an app can only use the projects you approved, and you can revoke it at any time." });
 }
 // Safe owner-side comparison; this is a saved grant view, never a remote client probe.
-function connectionSummary(type, id, label, projects, expires, activity, status, checkedAt, ownerNamed) {
+// summaryText (optional) replaces "Connection ID: <id>" when several rows need telling apart (publishing connections).
+function connectionSummary(type, id, label, projects, expires, activity, status, checkedAt, ownerNamed, summaryText) {
   var value = JSON.stringify({ connection: { type: type, id: id, display_label: label, label_source: !ownerNamed && (type === "oauth" || type === "publisher") ? "registered app name (self-reported)" : "owner-assigned label" }, status: status,
     saved_access_checked_at: checkedAt || null, expires_at: expires || null, last_activity_at: activity || null,
     projects: projects, successful_operations: "not measured",
     check: "Saved access checked. Ask the intended client to " + (type === "publisher" ? "GET /v1/app/connection-info" : type === "api_key" ? "GET /v1/connection-info" : "run connection_info") + " and compare IDs. This does not prove the client is connected or test reads, rendering, transfers or writes." }, null, 2);
   var field = h("textarea", { readOnly: true, rows: 9, class: "full-w", "aria-label": "Safe connection summary", value: value });
   var feedback = h("p", { class: "msg", role: "status", "aria-live": "polite" });
-  return h("details", { class: "connection-summary" }, h("summary", { text: "Connection ID: " + id }),
+  return h("details", { class: "connection-summary" }, h("summary", { text: summaryText || "Connection ID: " + id }),
     h("p", { class: "small muted", text: "Saved access checked · successful operations: not measured. Last activity is authentication/request telemetry, not proof of a file operation." }), field,
     h("button", { type: "button", class: "secondary", onclick: function () { field.select(); copyText(value, feedback); } }, icon("copy"), "Copy safe summary"), feedback);
 }
@@ -3249,7 +3250,9 @@ function viewPublishingApps() {
       status:statusBadge(c.disabled?"disabled":active.length?"active":"registered"),inactive:!!c.disabled,
       accessLabel:active.length?"Publishes into:":"Not connected to any project yet. Connect from the app and choose a destination; you approve it on a consent page.",
       access:active.length?active.map(function(p){return {title:projectTitles[p.project_id]||p.project_id,access:(p.folder_id?"own folder":"project root")+(p.shared_edit?" · shared editing":"")};}):undefined,
-      diagnostic: h("div", null, active.map(function(p) { return sharingToggle(c, p); }), pubs.map(function(p) { return connectionSummary("publisher", p.publisher_id, c.display_name, [{ project_id: p.project_id, folder_id: p.folder_id, access: p.shared_edit ? "own files, also editable by people and agents" : "own files only" }], null, null, c.disabled ? "disabled" : p.status, c.checked_at); })),
+      diagnostic: h("div", null, active.map(function(p) { return sharingToggle(c, p); }), pubs.length > 1 ? h("p", { class: "small muted connection-count", text: pubs.length + " connections" }) : null, pubs.map(function(p) { return connectionSummary("publisher", p.publisher_id, c.display_name, [{ project_id: p.project_id, folder_id: p.folder_id, access: p.shared_edit ? "own files, also editable by people and agents" : "own files only" }], null, null, c.disabled ? "disabled" : p.status, c.checked_at, false,
+        // Each connection says where it publishes and when it was made, so several rows can be told apart.
+        (projectTitles[p.project_id] || p.project_id) + " · " + (p.folder_id ? "own folder" : "project root") + " · connected " + fmtDate(p.created_at) + (p.status === "revoked" ? " (revoked)" : "") + " · ID " + p.publisher_id); })),
       foot:["Callbacks: "+(c.redirect_uris||[]).join(", ")].concat(c.suggested_project||c.suggested_folder?["Suggests: "+(c.suggested_project||"first project")+" / "+(c.suggested_folder||"app name")]:[]).concat(["Registered "+fmtDate(c.created_at)])}),
       h("details",null,h("summary",{text:"Public client ID (not a secret)"}),h("div",{class:"row"},id,h("button",{type:"button",class:"secondary",onclick:function(){id.select();copyText(c.client_id,msg);}},icon("copy"),"Copy"))));
   });}
