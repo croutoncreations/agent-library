@@ -34,7 +34,11 @@ function trimUrl(u) {
 // one); the remaining text is escaped, gets emphasis, and the placeholders are restored. No source markup is emitted.
 function inline(raw, image) {
   const holds = [], plains = [];
-  const hold = (html, text) => `\0${holds.push(html) - 1, plains.push(text) - 1}\0`;
+  const hold = (html, text) => {
+    holds.push(html);
+    plains.push(text);
+    return `\0${holds.length - 1}\0`;
+  };
   const restore = (s) => s.replace(/\0(\d+)\0/g, (_, i) => holds[Number(i)]);
   const unhold = (s) => s.replace(/\0(\d+)\0/g, (_, i) => plains[Number(i)]);
   const span = (s) => restore(emphasis(esc2(s)));
