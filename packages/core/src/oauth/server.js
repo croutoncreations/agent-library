@@ -1460,6 +1460,8 @@ svg{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:
 .mark.lg{width:44px;height:44px;border-radius:var(--r3);font-size:21px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r3);padding:28px;box-shadow:var(--shadow);animation:rise .28s cubic-bezier(.2,.8,.2,1) both}
 .card:has(.bar){padding-bottom:0;overflow:clip}
+/* A centered action bar (status pages) is not a sticky footer: the card keeps its normal bottom padding under it. */
+.card:has(.bar.center){padding-bottom:28px}
 @keyframes rise{from{opacity:0;transform:translateY(6px)}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .foot{margin:16px 0 0;font-size:12.5px;color:var(--faint);text-align:center;text-wrap:balance}
@@ -1610,7 +1612,7 @@ button.linkbtn:hover{background:none;text-decoration:underline}
 .cx-wait{margin:18px 0 0;text-align:center}
 @media (max-width:400px){.cx-digits{gap:6px}.cx-digits input.cx-digit{width:40px;height:50px;font-size:22px}}
 @keyframes pop{from{transform:scale(.6);opacity:0}}
-@media (max-width:480px){body{justify-content:flex-start;padding-top:max(16px,env(safe-area-inset-top))}.card{padding:22px 18px}.bar{margin:20px -18px 0;padding:12px 18px;flex-wrap:wrap}.count{flex-basis:100%}.bar button{flex:1}h1{font-size:20px}.proj{flex-wrap:wrap}}
+@media (max-width:480px){body{justify-content:flex-start;padding-top:max(16px,env(safe-area-inset-top))}.card{padding:22px 18px}.card:has(.bar.center){padding-bottom:22px}.bar{margin:20px -18px 0;padding:12px 18px;flex-wrap:wrap}.count{flex-basis:100%}.bar button{flex:1}h1{font-size:20px}.proj{flex-wrap:wrap}}
 @media (pointer:coarse){.seg span{min-height:40px;display:flex;align-items:center;justify-content:center;padding:0 12px}.more summary,button,input[type=text],select{min-height:44px}}
 @supports not selector(:has(*)){.fresh optgroup[data-i]{display:block}.newp .seg{opacity:1}.has-prev .fresh h2::after{content:" (used only for Somewhere new)";text-transform:none;letter-spacing:0}.aud{display:block}.count{visibility:hidden}}</style>${body2}`, { status, headers: h });
 };

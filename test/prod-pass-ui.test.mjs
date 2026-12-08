@@ -394,3 +394,40 @@ test("Search counts results in the singular for one ('1 result shown') and the p
   assert.equal(await until("quillwort", /3 results/), "3 results shown");
   assert.equal(await until("marmalade nonexistentwordzz", /some of them/), "Nothing has all of those words. Showing documents with some of them: 1 result shown");
 });
+
+// Status pages (oauth/server.js statusPage): the centered action link keeps the card's bottom padding under it; the
+// consent page's sticky footer bar still reaches the card's bottom edge.
+test("status pages: space under the centered action (Page not found, and a sign-in status page); the consent page's sticky bar still meets the card's bottom", { skip }, async () => {
+  const { loadWorker } = await import("./load-worker.mjs");
+  const { statusPage } = await loadWorker({ "oauth/server.js": ["statusPage"] });
+  // A second status page with an action, rendered by the real code (the same one sign-in uses for "Check your email").
+  const otherHtml = await statusPage("Check your email", "If there's an account for that address, we've sent a link.", { icon: "check", actions: [{ href: "/", label: "Back to sign in", primary: true }] }).text();
+  const app = await h.registerApp({ display_name: "Bar check", redirect_uris: ["http://localhost:5173/cb"], origins: ["http://localhost:5173"] });
+  const { consentHtml } = await h.authorize(app, {}, { stopAtConsent: true });
+  assert.match(consentHtml, /<div class="bar">/, "the consent page has the sticky bar");
+  const gap = () => page.evaluate(() => {
+    const card = document.querySelector("main.card").getBoundingClientRect(), a = document.querySelector(".bar.center a").getBoundingClientRect();
+    return Math.round(card.bottom - a.bottom);
+  });
+  const p2 = await browser.newPage();
+  try {
+    for (const vp of [{ width: 1280, height: 900 }, PHONE_390]) {
+      await page.setViewport(vp); await p2.setViewport(vp);
+      const r = await page.goto(`${APP}/definitely-not-here`, { waitUntil: "load" });
+      assert.equal(r.status(), 404);
+      assert.equal(await page.$eval(".bar.center a", (a) => a.textContent), "Go to Agent Library");
+      const g1 = await gap(); assert.ok(g1 >= 16, `${vp.width}: Page not found link is ${g1}px above the card's bottom`);
+      await page.setContent(otherHtml, { waitUntil: "load" });
+      const g2 = await gap(); assert.ok(g2 >= 16, `${vp.width}: status page link is ${g2}px above the card's bottom`);
+      await p2.setContent(consentHtml, { waitUntil: "load" });
+      const sticky = await p2.evaluate(() => {
+        // Scrolled to the end, so a card taller than the viewport shows its real bottom edge.
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        const bar = [...document.querySelectorAll(".bar")].find((b) => !b.classList.contains("center")), card = bar.closest(".card").getBoundingClientRect(), b = bar.getBoundingClientRect();
+        return { pos: getComputedStyle(bar).position, cardPad: getComputedStyle(bar.closest(".card")).paddingBottom, gap: Math.round(card.bottom - b.bottom) };
+      });
+      assert.equal(sticky.pos, "sticky"); assert.equal(sticky.cardPad, "0px");
+      assert.ok(sticky.gap <= 1, `${vp.width}: the sticky bar is ${sticky.gap}px above the card's bottom`);
+    }
+  } finally { await p2.close(); await page.setViewport(DESKTOP); }
+});
