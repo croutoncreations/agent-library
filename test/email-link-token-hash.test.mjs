@@ -20,7 +20,7 @@ class KV {
 }
 
 /** A Worker whose upstream sends email links; finishTokenHash answers from `links` (token -> email). */
-function setup({ withTokenHash = true, rotationFails = false, rotate = null, duringPassword = null, duringVerify = null } = {}) {
+function setup({ withTokenHash = true, rotationFails = false, rotate = null, duringPassword = null, duringVerify = null, confirmedAs = (email) => email } = {}) {
   const world = W.mkWorld();
   const links = new Map(), calls = [];
   let lastState = null;
@@ -49,7 +49,7 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null, dur
         const email = links.get(tokenHash);
         if (!email) throw new lib.HttpError(401, "upstream_denied", "This sign-in link has expired or was already used.");
         links.delete(tokenHash);
-        if (type === "signup" && rotationFails) throw Object.assign(new lib.HttpError(502, "password_not_set", "Finishing your account isn't available right now."), { confirmedEmail: email });
+        if (type === "signup" && rotationFails) throw Object.assign(new lib.HttpError(502, "password_not_set", "Finishing your account isn't available right now."), { confirmedEmail: confirmedAs(email) });
         return ident(email);
       }
     } : {})
@@ -291,4 +291,20 @@ test("consent page 'Almost done' for an unverified app says 'from your app' inst
   const html = await r.text();
   assert.match(html, /Start connecting again from your app/);
   assert.doesNotMatch(html, /agent-unverified\.example\.com/);
+});
+
+test("an upstream that verified a token but can't say for which address (confirmedEmail null) gets no hold on the typed address", async () => {
+  const t = setup({ rotationFails: true, confirmedAs: () => null });
+  const state = await t.askLink("victim3@example.test");
+  t.links.set("pkce_unknown", "someone-else@example.test");
+  assert.equal((await t.go(`/auth/callback?state=${state}&token_hash=pkce_unknown`)).status, 502);
+  assert.deepEqual(t.holds(), [], "nothing held for the typed address");
+  t.jar.clear();
+  const pw = await t.go("/auth/password", { method: "POST", headers: { origin: APP, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ mode: "signin", email: "victim3@example.test", password: "victim's own passphrase" }).toString() });
+  assert.equal(pw.status, 302);
+  // An upstream that never says (confirmedEmail undefined): the typed address is held, as documented.
+  const u = setup({ rotationFails: true, confirmedAs: () => undefined });
+  const s2 = await u.askLink("legacy3@example.test");
+  assert.equal((await u.go(`/auth/callback?state=${s2}&token_hash=pkce_legacy3exampletest`)).status, 502);
+  assert.equal(u.holds().length, 1);
 });
