@@ -14,7 +14,8 @@ import { mayCreateAccount, principalForIdentity } from "./accounts.js";
 import { parseSignupSource, recordSignup } from "./signup-source.js";
 import { randomToken } from "./jwt.js";
 import { requireHuman } from "./turnstile.js";
-import { EMAIL_RE, PASSWORD_MAX, PASSWORD_MIN, limitPassword, limitPasswordAddress, passwordFailure, readCredentials } from "./password.js";
+import { EMAIL_RE, PASSWORD_MAX, PASSWORD_MIN, checkPasswordHold, limitPassword, limitPasswordAddress, passwordFailure, readCredentials, releasePasswordSignIn } from "./password.js";
+import { clearSignupCookie, signupLinkLanded, signupRoute, startSignup } from "./signup-wait.js";
 
 const TX_COOKIE = "al_signin";
 const TX_TTL = 600;
@@ -128,10 +129,11 @@ export async function passwordStart(req, env, url) {
     const { email, password } = readCredentials(params, mode);
     await limitPassword(env, req, url.hostname, email, params.get("cf-turnstile-response"));
     if (mode === "signup") {
-      const tx = await emailTransaction(env, url, next, "signup", { method: choice.id, source });
-      await up.passwordSignUp({ email, password, redirectUri: `${url.origin}/auth/callback`, state: tx.state, verifier: tx.verifier, mayCreateAccount: (e) => mayCreateAccount(env, e) });
-      return tx.respond(`${url.origin}/auth/check-email?signup=1`);
+      // The tab waits for the confirmation (identity/signup-wait.js): the link in this browser, or the emailed code.
+      const s = await startSignup(env, url, { email, password, callbackPath: "/auth/callback" });
+      return await s.save({ host: "app", next, method: choice.id, source });
     }
+    await checkPasswordHold(env, email);
     const ident = await up.passwordSignIn({ email, password });
     const who = await personFor(env, ident, choice.id, source);
     return await sessionRedirect(env, url, who.principalId, next);
@@ -177,7 +179,7 @@ async function passwordSet(req, env, url, up, params) {
   if (password.length > PASSWORD_MAX) return retry(`Use at most ${PASSWORD_MAX} characters.`);
   // Each attempt counts against the address, like a sign-in.
   await limitPasswordAddress(env, rec.ident.email);
-  try { await up.passwordSet({ token: rec.token, password }); }
+  try { await up.passwordSet({ token: rec.token, password }); await releasePasswordSignIn(env, rec.ident.email); }
   catch (e) {
     // The upstream refused the password itself (too weak, found in a breach): fixable on the same form.
     if (e instanceof HttpError && e.code === "weak_password") return retry(e.message);
@@ -255,6 +257,55 @@ export async function signinStart(req, env, url) {
     "set-cookie": `${TX_COOKIE}=${bind}; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=${TX_TTL}${secure(url)}` } });
 }
 
+/** /auth/signup/* on the app host: the waiting sign-up tab, finishing with an app session. Null for other paths. */
+export async function appSignupRoute(req, env, url) {
+  if (!browserSignInEnabled(env) || !signinChoices(env).some((c) => c.password && c.signup)) return null;
+  return signupRoute(req, env, url, "app", async (rec, ident) => {
+    const who = await personFor(env, ident, rec.method ?? null, rec.source ?? null);
+    const res = await sessionRedirect(env, url, who.principalId, safeNext(rec.next));
+    res.headers.append("set-cookie", clearSignupCookie(url));
+    return res;
+  });
+}
+
+// Signed in to the app already when an assistant's connect page opens (oauth/server.js authorizeGet): the consent page
+// on the OAuth host can't read the app's session cookie, so it sends the browser here once. A signed-in person gets a
+// single-use code (2 minutes) bound to that consent's handle; either way the browser goes straight back to
+// MCP_HOST/authorize/resume. The code only works in the browser holding the consent's own binding cookie, and the
+// person still chooses what to share and clicks Connect.
+const HOP_TTL = 120;
+export const consentHopKey = async (code) => `cxhop:${await sha256Hex(code)}`;
+export async function consentSession(req, env, url) {
+  const handle = url.searchParams.get("h") ?? "";
+  if (!/^[A-Za-z0-9_-]{20,200}$/.test(handle) || !env.MCP_HOST) return page(400, "Can't continue", "Start connecting again from the app.", url);
+  const back = new URL(`${/^(127\.0\.0\.1|([a-z0-9-]+\.)?localhost)(:\d+)?$/.test(env.MCP_HOST) ? "http" : "https"}://${env.MCP_HOST}/authorize/resume`);
+  back.searchParams.set("h", handle);
+  // The app's session cookie is SameSite=Strict, and this request comes from a chain started on another site (the
+  // assistant opened the consent page), so the browser leaves it out. One instant refresh from this page makes the
+  // next request same-site, and then it's sent.
+  if (url.searchParams.get("go") !== "1") {
+    const again = `/auth/consent-session?h=${encodeURIComponent(handle)}&go=1`;
+    return statusPage("Checking your sign-in\u2026", "One moment.", { icon: "check", headers: new Headers({ refresh: `0;url=${again}` }), actions: [{ href: again, label: "Continue" }] });
+  }
+  const sid = (url.protocol === "https:" ? cookie(req, "__Host-al_session") : null) ?? cookie(req, "al_session");
+  // Only for a live, unflagged reader consent (its record in the shared KV, written by authorizeGet); same budget as sign-in.
+  const risk = sid ? await env.OAUTH_KV.get(`cxrisk:${await sha256Hex(handle)}`, "json") : null;
+  if (sid && risk?.state === "clear" && risk.view) {
+    // Over the limit: no code, so the connect page just shows its sign-in options.
+    const ip = req.headers.get("cf-connecting-ip") ?? "local";
+    const allowed = await rateLimit(env, "cxhop:" + ip, 30).then(() => true, () => false);
+    const row = await env.DB.prepare(`SELECT p.id, p.email FROM sessions s JOIN principals p ON p.id = s.principal_id
+      WHERE s.id_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND p.kind = 'human'`).bind(await sha256Hex(sid), nowMs()).first();
+    // Self-host providers that check every request (Access) never use this hop: browserSignIn is off there.
+    if (allowed && row && browserSignInEnabled(env)) {
+      const code = randomToken(32);
+      await env.OAUTH_KV.put(await consentHopKey(code), JSON.stringify({ principal_id: row.id, email: row.email ?? null, h: await sha256Hex(handle) }), { expirationTtl: HOP_TTL });
+      back.searchParams.set("c", code);
+    }
+  }
+  return new Response(null, { status: 302, headers: { location: back.toString(), "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+}
+
 /** After an email link was requested (served on both hosts, so the consent sign-in can use it too). */
 export function checkEmailPage(url) {
   if (url?.searchParams.get("reset") === "1")
@@ -279,6 +330,9 @@ export async function signinCallback(req, env, url) {
   if (!browserSignInEnabled(env)) throw new HttpError(404, "not_found", "Not found");
   const state = url.searchParams.get("state") ?? "";
   if (!/^[A-Za-z0-9_-]{20,100}$/.test(state)) return page(400, "Sign-in didn't complete", "The sign-in link is incomplete. Start again.", url);
+  // A sign-up confirmation link (identity/signup-wait.js) carries the waiting tab's id as its state.
+  const landed = await signupLinkLanded(req, env, url, "/auth/callback");
+  if (landed) return landed;
   const key = `signin:${await sha256Hex(state)}`;
   const tx = await env.OAUTH_KV.get(key, "json");
   const bind = cookie(req, TX_COOKIE);

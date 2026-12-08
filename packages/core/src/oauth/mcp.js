@@ -8,6 +8,7 @@ import { addressLinks, projectPaths, resolveProjectRef } from "../paths.js";
 import { SCOPES, liveConnection } from "./server.js";
 import { __name } from "../runtime.js";
 import { FILE_BYTES_CEILING } from "../limits.js";
+import { gettingStarted } from "../onboarding/service.js";
 import { BINARY_TYPES, IMAGE_TYPES, RS_SCHEMA, RT_ID_TOO_LONG, RT_KINDS_ALL, RT_KINDS_DOCS, appConnectEnabled, connectionInfo, createMarkdown, db, diffRevisions, getArtifact, history, listArtifacts, listChanges, loadArtifact, provenance, readRecords, readTextChunk, restoreMetadata, restoreRevision, rsToolReady, rtChunkLimit, rtFit, rtIdBytes, saveMarkdown, searchArtifacts, tplTools } from "../service.js";
 import { RV_REVIEWED_ARG, rvReviewedArgs, rvTools } from "../review/tools.js";
 import { FD_FOLDER_PROP, FD_LIST_PROPS, fdTools } from "../folders.js";
@@ -90,11 +91,15 @@ async function handleOAuthMcp(req, env, ctx) {
     case "initialize": {
       const want = msg.params?.protocolVersion;
       await rememberClientInfo(env, "oauth_connections", conn.id, msg.params);
+      // While nothing an agent saved is in this connection's projects, the instructions end with a getting-started
+      // note (docs/onboarding.md#agent-side-hint): the agent offers a first save; it never saves on its own.
+      // Without project titles: the instructions are server guidance, and a title is text anyone in the workspace chose.
+      const gsInit = await gettingStarted(env, conn.projects.map((p) => ({ ...p, can_write: projectWrite(p) })), { titles: false }).catch(() => null);
       return reply(rpc(msg.id, {
         protocolVersion: SUPPORTED.includes(want) ? want : SUPPORTED[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "agent-library", title: "Agent Library", version: "0.3.0", icons: mcpIcons(new URL(req.url).origin) },
-        instructions: conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. list_projects shows the connected projects, all in one workspace; this connection cannot reach other workspaces, so never claim to; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made."
+        instructions: (conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. list_projects shows the connected projects, all in one workspace; this connection cannot reach other workspaces, so never claim to; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made.") + (gsInit ? " Getting started: " + gsInit : "")
       }));
     }
     case "ping":
@@ -116,7 +121,9 @@ async function handleOAuthMcp(req, env, ctx) {
       const allowed = new Set(Object.keys(tool.inputSchema.properties));
       for (const k of Object.keys(args)) if (!allowed.has(k)) return reply(rpcErr(msg.id, -32602, `Unknown argument ${k}`));
       if (tool.name === "connection_info") {
-        const result = connectionInfo("oauth", conn.id, conn.display_name, conn.projects.map((p) => ({ ...p, can_write: projectWrite(p) })), conn.expires_at, conn.last_used_at, { files: conn.file_access === 1, owner_named: conn.label != null });
+        const ps = conn.projects.map((p) => ({ ...p, can_write: projectWrite(p) }));
+        const gs = await gettingStarted(env, ps).catch(() => null);
+        const result = connectionInfo("oauth", conn.id, conn.display_name, ps, conn.expires_at, conn.last_used_at, { files: conn.file_access === 1, owner_named: conn.label != null, ...gs ? { getting_started: gs } : {} });
         return reply(rpc(msg.id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false }));
       }
       // A project may be named by its address (<handle>/<slug>) as well as its id.

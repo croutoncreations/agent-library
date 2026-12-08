@@ -506,6 +506,7 @@ function route() {
   var p = location.hash.replace(/^#\/?/, "").replace(/\?.*$/, "").split("/").filter(Boolean).map(decodeURIComponent);
   if (S.offline) return offlineRoute();
   if (!S.me) { var n = S.note || ""; S.note = ""; return viewLogin(n); }
+  if (p[0] === "welcome") return viewWelcome(p[1] || "");
   if (p[0] === "cli") return viewCliLogin(p[1]);
   if (p[0] === "settings" && p[1] === "publishing") return viewPublishingApps();
   if (p[0] === "settings" && p[1] === "device") return viewDevice();
@@ -592,13 +593,16 @@ function legalFoot() {
 // Password forms (when the installation offers a password choice): sign in on the card; #/signup and #/reset-password
 // show the same card with one form each. All are plain same-origin form posts to /auth/password.
 var PW_MODES = { "#/signup": "signup", "#/reset-password": "reset" };
+// The email typed on the sign-in card, carried to Create an account / Forgot password (this tab only, not stored).
+var TYPED_EMAIL = "";
+function keepEmail(input) { if (TYPED_EMAIL) input.value = input.value || TYPED_EMAIL; input.addEventListener("input", function () { TYPED_EMAIL = input.value.trim(); }); return input; }
 function passwordForm(c, mode, nextHash) {
   var human = AUTH && AUTH.turnstile_site_key ? h("div", { class: "signin-human" }) : null;
   var label = mode === "signup" ? "Create account" : mode === "reset" ? "Email me a reset link" : c.label;
   var send = h("button", { type: "submit" }, label);
   if (human) renderTurnstile(human, AUTH.turnstile_site_key, send);
-  var em = h("input", { type: "email", id: "signin-pw-email", name: "email", required: true, autocomplete: mode === "reset" ? "email" : "username", placeholder: "you@example.com",
-    pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" });
+  var em = keepEmail(h("input", { type: "email", id: "signin-pw-email", name: "email", required: true, autocomplete: mode === "reset" ? "email" : "username", placeholder: "you@example.com",
+    pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" }));
   var pw = mode === "reset" ? null : h("input", { type: "password", id: "signin-pw", name: "password", required: true, maxlength: "128",
     autocomplete: mode === "signup" ? "new-password" : "current-password" });
   if (pw && mode === "signup") pw.setAttribute("minlength", String(AUTH.password_min || 12));
@@ -619,8 +623,8 @@ function emailSignInForm(pwc, emc, nextHash) {
   var human = AUTH && AUTH.turnstile_site_key ? h("div", { class: "signin-human" }) : null;
   var send = h("button", { type: "submit" });
   if (human) renderTurnstile(human, AUTH.turnstile_site_key, send);
-  var em = h("input", { type: "email", id: "signin-email", name: "email", required: true, autocomplete: "username", placeholder: "you@example.com",
-    pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" });
+  var em = keepEmail(h("input", { type: "email", id: "signin-email", name: "email", required: true, autocomplete: "username", placeholder: "you@example.com",
+    pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" }));
   var pw = h("input", { type: "password", id: "signin-pw", name: "password", required: true, maxlength: "128", autocomplete: "current-password" });
   var pwLabel = h("label", { for: "signin-pw", class: "small muted", text: "Password" });
   var modeIn = h("input", { type: "hidden", name: "mode", value: "signin" }), choiceIn = h("input", { type: "hidden", name: "choice", value: emc.id });
@@ -723,8 +727,8 @@ function viewLogin(note) {
         if (parts.length) parts.push(h("div", { class: "signin-or", "aria-hidden": "true" }, "or"));
         parts.push(passwordForm(c, "signin", nextHash), passwordLinks(c));
       } else if (c.email) {
-        var em = h("input", { type: "email", id: "signin-email", name: "email", required: true, autocomplete: "email", placeholder: "you@example.com",
-          pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" });
+        var em = keepEmail(h("input", { type: "email", id: "signin-email", name: "email", required: true, autocomplete: "email", placeholder: "you@example.com",
+          pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" }));
         var send = h("button", { type: "submit" }, icon("mail"), c.label);
         // Human check (Cloudflare Turnstile) when the installation turns it on; the widget adds cf-turnstile-response.
         var human = AUTH && AUTH.turnstile_site_key ? h("div", { class: "signin-human" }) : null;
@@ -2258,6 +2262,207 @@ function favoriteButton(pid, aid, changed, title, row) {
   });
   return b;
 }
+// ---------- Getting started (docs/onboarding.md) ----------
+// Guided setup (#/welcome): pick the agents you use, connect one (steps for that agent; the page notices the connection
+// by itself), try a first save, then add another. Direct sign-ups land here once; everyone can open it from Home.
+var ONB = { data: null, at: 0 };
+async function onbLoad(force) {
+  if (!force && ONB.data && Date.now() - ONB.at < 5000) return ONB.data;
+  ONB.data = await api("GET", "/api/onboarding"); ONB.at = Date.now();
+  return ONB.data;
+}
+function onbAgentLogo(a, size) {
+  return h("img", { class: "onb-logo" + (size ? " " + size : ""), src: a.icon, alt: "", width: 40, height: 40, loading: "lazy", decoding: "async" });
+}
+function onbCopyBox(text, label) {
+  var m = sectionMsg();
+  return h("div", { class: "onb-copy" },
+    h("code", { class: "onb-copy-text", text: text, "aria-label": label }),
+    h("button", { type: "button", class: "secondary", onclick: function () { copyText(text, m); } }, icon("copy"), "Copy"), m);
+}
+var ONB_STEPS = [["project", "Project ready"], ["agent", "Connect an agent"], ["first_save", "First save"], ["second_agent", "Add another agent"]];
+function onbProgress(steps) {
+  // A numbered sequence with arrows between steps; the first unfinished step is "now".
+  var now = -1; ONB_STEPS.forEach(function (st, i) { if (now < 0 && !(steps && steps[st[0]])) now = i; });
+  var ol = h("ol", { class: "onb-progress", "aria-label": "Setup steps" });
+  ONB_STEPS.forEach(function (st, i) {
+    var on = !!(steps && steps[st[0]]);
+    if (i) ol.append(h("li", { class: "arrow", "aria-hidden": "true" }, icon("chevron")));
+    ol.append(h("li", { class: on ? "done" : i === now ? "now" : "", "aria-current": i === now ? "step" : null },
+      h("span", { class: "dot", "aria-hidden": "true" }, on ? icon("check") : String(i + 1)), h("span", { text: st[1] }),
+      h("span", { class: "sr", text: on ? " (done)" : i === now ? " (current step)" : " (to do)" })));
+  });
+  return ol;
+}
+
+async function viewWelcome(pick) {
+  var uid = S.me.id, alive = true, timer = 0, pollStop = 0;
+  var msg = sectionMsg(), body = h("div", { class: "onb" });
+  S.cleanups.push(function () { alive = false; clearTimeout(timer); });
+  shell([{ t: "Home", href: "#/" }, { t: "Get started" }], body);
+  skeletonRows(body, 3);
+  var d;
+  // Home just loaded it when it sent a new sign-up here, so a fresh copy is reused (onbLoad keeps it 5 s).
+  try { d = await onbLoad(false); } catch (e) {
+    if (!alive) return;
+    doneLoading(body);
+    body.replaceChildren(stateBox("error", "alert", "Setup couldn't load", "Check your connection and try again.", h("button", { type: "button", class: "secondary", onclick: function () { viewWelcome(pick); } }, icon("refresh"), "Try again")));
+    return;
+  }
+  if (!alive || !S.me || S.me.id !== uid) return;
+  doneLoading(body);
+  // The starter project and welcome document, so an agent has somewhere to save. Made behind the agent picker (it takes
+  // a second or two the first time); connecting waits for it, so the connect page never makes a second project.
+  var starting = null;
+  if (!d.steps.project && !d.welcome) {
+    starting = api("POST", "/api/onboarding/start", {}).then(function (st) {
+      ONB.data = st.status; ONB.at = Date.now();
+      if (!alive) return;
+      d = st.status;
+      var bar = body.querySelector(".onb-progress"); if (bar) bar.replaceWith(onbProgress(d.steps));
+      var eb = body.querySelector(".page-head .eyebrow"); if (eb) eb.textContent = stepLabel();
+    }, function (e) { if (alive) showMsg(msg, "Your starter project couldn't be created: " + (e.message || "error") + ". You can still connect an agent."); });
+  }
+  var cat = d.catalog || [];
+  var byKey = {}; cat.forEach(function (a) { byKey[a.key] = a; });
+  var connectedAt = d.connections;
+  // Preselect the agent the person signed up through, if it's one we know.
+  var chosen = pick && byKey[pick] ? pick : null;
+  if (!chosen && d.signup && d.signup.client_name) {
+    var cn = String(d.signup.client_name).toLowerCase();
+    cat.forEach(function (a) { if (!chosen && !a.generic && cn.indexOf(a.name.toLowerCase()) >= 0) chosen = a.key; });
+  }
+  function save(patch) { return api("PATCH", "/api/onboarding", patch).then(function (r) { ONB.data = Object.assign({}, ONB.data, r); return r; }, function () {}); }
+  function finish(href) { save({ setup_done: true }).then(function () { location.hash = href || "#/"; }); }
+
+  function stepLabel() {
+    var at = 0; ONB_STEPS.forEach(function (st, i) { if (!at && !(d.steps && d.steps[st[0]])) at = i + 1; });
+    return at ? "Get started · Step " + at + " of " + ONB_STEPS.length : "Get started · All steps done";
+  }
+  function head(title, sub) {
+    return pageHead(title, { eyebrow: stepLabel(), sub: sub, actions: h("button", { type: "button", class: "ghost", onclick: function () { finish("#/"); } }, "Skip setup") });
+  }
+
+  // Step 1: pick an agent.
+  function drawPicker() {
+    clearTimeout(timer);
+    var grid = h("div", { class: "onb-grid", role: "list" });
+    cat.forEach(function (a) {
+      grid.append(h("div", { role: "listitem" }, h("a", { class: "onb-agent" + (a.generic ? " generic" : ""), href: "#/welcome/" + enc(a.key), onclick: function (e) { e.preventDefault(); chosen = a.key; save({ agents: [a.key] }); drawConnect(); } },
+        a.generic ? h("span", { class: "onb-logo generic", "aria-hidden": "true" }, icon(a.key === "script" ? "key" : "plug")) : onbAgentLogo(a),
+        h("span", { class: "onb-agent-text" }, h("strong", { text: a.name })))));
+    });
+    body.replaceChildren(head("Connect your first agent", "Agent Library keeps what your agents make in one place, with every version saved. Pick the agent you use most; you can add more later."),
+      onbProgress(d.steps), msg, grid,
+      h("p", { class: "muted small onb-foot" }, "Don't see yours? Choose Another agent: it works with anything that can add an MCP server or browse the web."));
+    applyRouteFocus();
+  }
+
+  // Step 2: connect it. The page checks for a new connection every few seconds while it's open.
+  function drawConnect() {
+    var a = byKey[chosen]; if (!a) return drawPicker();
+    if (starting) { var wait = starting, sk = h("ul", { class: "onb-card" }); starting = null; body.replaceChildren(head("Connect " + a.name), onbProgress(d.steps), msg, sk); skeletonRows(sk, 2); return wait.then(function () { if (alive) drawConnect(); }); }
+    clearTimeout(timer);
+    var status = h("p", { class: "onb-wait", role: "status", "aria-live": "polite" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Waiting for " + a.name + " to connect…");
+    // "I've connected it" sits with the waiting line (the page also notices by itself).
+    var checkNow = h("button", { type: "button", class: "secondary", onclick: function () { onbLoad(true).then(function (r) { d = r; if (r.connections > connectedAt) drawTry(); else showMsg(msg, "No new connection yet. Finish the steps in " + a.name + ", then check again."); }, function () { showMsg(msg, "Couldn't check. Try again."); }); } }, "I've connected it");
+    var waitRow = h("div", { class: "onb-wait-row" }, status, checkNow);
+    var ol = h("ol", { class: "onb-steps" });
+    a.steps.forEach(function (t, i) {
+      var li = h("li", null, h("span", { text: t }));
+      if (i === 0 && a.directory_url) li.append(" ", h("a", { class: "btn", href: a.directory_url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), "Open " + a.name + " listing"));
+      if (i === 0 && a.command) li.append(onbCopyBox(a.command, "Command"));
+      if (i === 0 && a.message) li.append(onbCopyBox(a.message, "Message for " + a.name));
+      if (i === 0 && a.how === "api-key") li.append(" ", h("a", { class: "btn", href: "#/settings/api-keys" }, icon("key"), "Create an API key"));
+      ol.append(li);
+    });
+    var alt = a.mcp_url && a.how !== "api-key" ? h("details", { class: "onb-alt" }, h("summary", null, "Other ways to connect"),
+      h("p", { class: "small" }, "Any agent that can add a remote MCP server can use this address. It will ask you to sign in and choose projects:"), onbCopyBox(a.mcp_url, "MCP address"),
+      a.how !== "agent-connect" ? h("p", { class: "small" }, "Agent can't add MCP servers? Ask it to open " + a.mcp_url.replace(/\/mcp$/, "/agent-connect") + " instead; it will send you a link and a code to approve.") : null) : null;
+    body.replaceChildren(head("Connect " + a.name, a.how === "agent-connect" ? a.name + " connects itself; you approve it and choose what it can see." : "You'll sign in to Agent Library and choose which projects " + a.name + " can use. Start with one project; you can change it any time."),
+      onbProgress(d.steps), msg,
+      h("div", { class: "card onb-card" }, h("div", { class: "onb-card-head" }, a.generic ? null : onbAgentLogo(a), h("h2", { text: a.name })), ol, waitRow, alt),
+      h("div", { class: "row onb-card-foot" }, h("button", { type: "button", class: "ghost", onclick: drawPicker }, "Choose a different agent")));
+    applyRouteFocus();
+    poll(function (r) { return r.connections > connectedAt; }, function () { drawTry(); });
+  }
+
+  // Step 3: try it. Done when an agent saves a document (the welcome document doesn't count).
+  function drawTry() {
+    var a = byKey[chosen] || { name: "your agent", prompt: 'Save a short note called "Hello" to my Agent Library.' };
+    var status = h("p", { class: "onb-wait", role: "status", "aria-live": "polite" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Waiting for the first save…");
+    body.replaceChildren(head(a.name + " is connected", "Now ask it to save something. Every save is kept as a version with the agent's name on it."),
+      onbProgress(d.steps), msg,
+      h("div", { class: "card onb-card" }, h("div", { class: "onb-card-head" }, a.icon && !a.generic ? onbAgentLogo(a) : null, h("h2", { text: "Try it" })),
+        a.prompt ? [h("p", null, "Send " + a.name + " this:"), onbCopyBox(a.prompt, "Prompt")] : h("p", null, "Save a document with your agent or script, then come back here."),
+        status),
+      h("div", { class: "row onb-card-foot" }, h("button", { type: "button", class: "ghost", onclick: drawAnother }, "Skip this")));
+    applyRouteFocus();
+    if (d.steps.first_save) return drawSaved();
+    poll(function (r) { return r.steps.first_save; }, drawSaved);
+  }
+  function drawSaved() {
+    var s = d.last_save;
+    body.replaceChildren(head("It worked", "Your agent saved its first document."),
+      onbProgress(d.steps), msg,
+      h("div", { class: "card onb-card" }, h("div", { class: "onb-card-head" }, icon("check"), h("h2", { text: s ? s.title : "First document saved" })),
+        s ? h("p", { class: "muted", text: (s.agent ? "Saved by " + s.agent + ". " : "") + "Open it to see its history, or edit it yourself." }) : null,
+        h("div", { class: "row" }, s ? h("a", { class: "btn", href: "#/p/" + enc(s.project_id) + "/a/" + enc(s.artifact_id) }, icon("doc"), "Open it") : null,
+          h("button", { type: "button", class: "secondary", onclick: drawAnother }, icon("plus"), "Add another agent"))));
+    applyRouteFocus();
+  }
+  // Step 4: add another (the real payoff: two agents sharing one library).
+  function drawAnother() {
+    clearTimeout(timer);
+    var grid = h("div", { class: "onb-grid", role: "list" });
+    cat.filter(function (a) { return a.key !== chosen && a.key !== "script"; }).forEach(function (a) {
+      grid.append(h("div", { role: "listitem" }, h("a", { class: "onb-agent" + (a.generic ? " generic" : ""), href: "#/welcome/" + enc(a.key), onclick: function (e) { e.preventDefault(); chosen = a.key; connectedAt = d.connections; drawConnect(); } },
+        a.generic ? h("span", { class: "onb-logo generic", "aria-hidden": "true" }, icon("plug")) : onbAgentLogo(a), h("span", { class: "onb-agent-text" }, h("strong", { text: a.name })))));
+    });
+    body.replaceChildren(head("Add another agent", "Agents in one library can build on each other's work: draft in ChatGPT, refine in Claude, ship from Codex."),
+      onbProgress(d.steps), msg, grid,
+      h("div", { class: "row onb-foot" }, h("span", { class: "spacer" }), h("button", { type: "button", onclick: function () { finish(d.welcome ? "#/p/" + enc(d.welcome.project_id) + "/a/" + enc(d.welcome.artifact_id) : "#/"); } }, "Finish setup")));
+    applyRouteFocus();
+  }
+  // Poll /api/onboarding while the page is visible (every 3 s for 10 minutes, then stop and offer a check button).
+  function poll(test, next) {
+    clearTimeout(timer); pollStop = Date.now() + 10 * 60 * 1000;
+    (function tick() {
+      timer = setTimeout(async function () {
+        if (!alive) return;
+        if (document.hidden) return tick();
+        try { var r = await onbLoad(true); if (!alive) return; d = r; if (test(r)) return next(); } catch (e) {}
+        if (Date.now() < pollStop) tick();
+        else { var w = body.querySelector(".onb-wait"); if (w) w.replaceChildren("Still waiting. ", h("button", { type: "button", class: "ghost", onclick: function () { poll(test, next); w.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), "Checking…"); } }, "Check again")); }
+      }, 3000);
+    })();
+  }
+  if (chosen && pick) drawConnect();
+  else if (d.connections > 0 && !d.steps.first_save) { chosen = chosen || (d.agents && d.agents[0]) || null; drawTry(); }
+  else if (d.connections > 0) drawAnother();
+  else drawPicker();
+}
+
+// Home's setup card: shown until every step is done or the person hides it.
+function onbHomeCard() {
+  var box = h("div", { hidden: true });
+  var from = location.hash;
+  onbLoad(false).then(function (d) {
+    // A new direct sign-up goes straight into guided setup (once: finishing or skipping it turns this off). Only while
+    // the person is still on this Home view (which also renders for #/signup right after creating the account).
+    if (d.guided && !ONB.sent && location.hash === from) { ONB.sent = true; location.replace("#/welcome"); return; }
+    if (d.done || d.dismissed) return;
+    var next = !d.steps.agent ? ["Connect your first agent", "#/welcome"] : !d.steps.first_save ? ["Have an agent save something", "#/welcome"] : ["Add another agent", "#/welcome"];
+    var n = ONB_STEPS.filter(function (s) { return d.steps[s[0]]; }).length;
+    box.className = "card onb-home"; box.hidden = false;
+    box.replaceChildren(
+      h("div", { class: "onb-home-text" }, h("strong", { text: "Finish setting up · " + n + " of " + ONB_STEPS.length }), onbProgress(d.steps)),
+      h("div", { class: "row" }, h("a", { class: "btn", href: next[1] }, next[0]),
+        h("button", { type: "button", class: "icon onb-hide", title: "Hide setup", "aria-label": "Hide setup", onclick: function () { box.hidden = true; api("PATCH", "/api/onboarding", { dismissed: true }).then(function (r) { ONB.data = r; }, function () {}); } }, icon("x"))));
+  }, function () {});
+  return box;
+}
+
 async function viewHome() {
   var uid = S.me.id, alive = true, seq = 0, rows = [], visible = HOME.EARLY, failed = 0, partial = false, loadedAt = 0;
   var pref = HOME.read(uid), tab = pref.tab, mode = pref.sort, ftype = pref.type, typing = typeFilterSelect(pref.type);
@@ -2361,6 +2566,7 @@ async function viewHome() {
   S.cleanups.push(function () { alive = false; ++seq; window.removeEventListener("storage", changed); document.removeEventListener("visibilitychange", foreground); });
   shell([{ t: "Home" }], pageHead("Home", { sub: "Recently edited documents across your projects. Favorites follow you to every device.",
       actions: [searchEntry(), h("a", { class: "btn secondary", href: "#/projects" }, icon("folder"), "All projects")] }),
+    onbHomeCard(),
     rvHome,
     h("div", { class: "toolbar" }, homeTabs, h("span", { class: "spacer" }),
       h("label", { class: "row small muted" }, "Type", typing), h("label", { class: "row small muted" }, "Sort", sorting), refresh),
@@ -3150,14 +3356,34 @@ async function viewCliLogin(code) {
         picker={value:function(){return [];}};
         return;
       }
-      picker=scopePicker(projects.filter(function(p){return p.workspace_id===ws.value;}),[]);host.replaceChildren(picker.el);
+      var inWs=projects.filter(function(p){return p.workspace_id===ws.value;});
+      // One project (a new account's Agent Artifacts): preselect it for an agent, so the person only has to confirm.
+      picker=scopePicker(inWs,agent&&projects.length===1?[{project_id:inWs[0].id,access:inWs[0].can_write===false?"read":"read_write"}]:[]);host.replaceChildren(picker.el);
     }
     ws.onchange=function(){fill();loadLife();};fill();
     async function loadLife(){var selected=ws.value;try{var usage=await api("GET","/api/workspaces/"+enc(selected)+"/usage");if(ws.value!==selected)return;var max=usage.max_key_lifetime_days?usage.max_key_lifetime_days.limit:null;var keep=life.value;life.replaceChildren.apply(life,[1,7,30,90,365,"never"].filter(function(d){return max==null||(d!=="never"&&d<=max);}).map(function(d){return h("option",{value:String(d),text:d==="never"?"Never expires":d+" days"});}));life.value=keep;if(!life.value){var opts=Array.from(life.options).map(function(o){return o.value;}).filter(function(v){return v!=="never"&&Number(v)<=Number(agent?"90":"7");});life.value=opts.length?opts[opts.length-1]:"1";}}catch(err){/* approval still validates the plan */}}
 
-    var confirmed=h("input",{type:"checkbox",required:true,"aria-label":agent?"Code matches the one my agent gave me":"Code matches my CLI"});
+    // Two steps: 1) recognise the agent and its code (one big button that turns green), 2) choose what it can use.
+    var confirmed={checked:false};
     var life=h("select",{"aria-label":"Connection lifetime"},[1,7,30,90,365,"never"].map(function(d){return h("option",{value:String(d),text:d==="never"?"Never expires":d+" days"});}));life.value=agent?"90":"7";loadLife();
-    var msg=h("p",{class:"msg",role:"status"}), approve=h("button",{type:"submit"},agent?"Connect "+agent:"Connect CLI");
+    var msg=h("p",{class:"msg",role:"status"}), approve=h("button",{type:"submit",class:"cx-go"},agent?"Connect "+agent:"Connect CLI");
+    var deny=h("button",{type:"button",class:"ghost",onclick:async function(){try{await api("POST","/api/cli/device/"+enc(code)+"/deny",{});box.replaceChildren(h("div",{class:"cx-done"},h("h2",null,agent?"Declined":"Sign-in cancelled"),h("p",{class:"muted"},agent?agent+" can't use your library.":"Nothing was shared.")));}catch(err){msg.textContent=err.message;}}},agent?"I don't recognize it":"Cancel");
+    var step2=h("div",{class:"cx-step2",hidden:true});
+    var yes=h("button",{type:"button",class:"cx-yes",onclick:function(){
+      confirmed.checked=true; yes.classList.add("ok"); yes.disabled=true; yes.replaceChildren(icon("check"),"Recognized");
+      deny.hidden=true; step2.hidden=false; step2.scrollIntoView({block:"nearest",behavior:"smooth"});
+      var first=step2.querySelector("select,input"); if(first) first.focus({preventScroll:true});
+    }},agent?"Yes, I recognize it":"Yes, that's my CLI");
+    var step1=h("section",{class:"cx-step1"},
+      h("p",{class:"cx-lede"},agent?["An agent calling itself ",h("strong",{text:agent})," asked to connect to your library."]:"A CLI on a computer asked to connect to your library."),
+      h("p",{class:"muted"},agent?"Anyone can pick a name, so it isn't verified. Do you recognize this agent, and does it show the same code?":"Does your terminal show the same code?"),
+      h("div",{class:"cx-code",text:request.code,"aria-label":"Code "+request.code}),
+      // A name that claims a well-known brand gets the same strong warning as OAuth consent: anyone can start this flow.
+      agent && (request.claims_brands||[]).length ? h("div",{class:"callout warn",role:"alert"},icon("alert"),h("span",null,h("strong",{text:"Be careful: this name claims to be "+request.claims_brands.join(" or ")+". "}),"Agent Library can't confirm that, and those apps connect through their own connectors, not this page. Only continue if you set this agent up yourself and it gave you this code.")) : null,
+      h("div",{class:"row cx-yes-row"},yes,deny),
+      h("details",{class:"cx-more"},h("summary",null,"Details"),
+        h("p",{class:"small muted"},"Signed in as ",h("strong",{text:request.account.email}),". Requested from ",h("span",{text:request.requester.ip})," at ",h("span",{text:new Date(request.requester.created_at).toLocaleString()}),"."),
+        null));
     var form=h("form",{onsubmit:async function(e){e.preventDefault();if(!confirmed.checked)return;approve.disabled=true;try{
       var scope=picker.value();
       // The new project is created once; a retry after a failed approval reuses it.
@@ -3165,18 +3391,17 @@ async function viewCliLogin(code) {
       if(made)scope=[{project_id:made.id,access:freshAccess.value}];
       if(!scope.length)throw new Error("Select at least one project.");
       await api("POST","/api/cli/device/"+enc(code)+"/approve",{confirm_code:true,projects:scope,lifetime_days:life.value==="never"?"never":Number(life.value)});
-      box.replaceChildren(h("h2",null,agent?agent+" is connected":"CLI connected"),h("p",null,agent?"Tell "+agent+" you've approved it; it can check and start using Agent Library. You can change its projects or revoke it under Connections → API keys.":"Return to your terminal. You can manage this connection under Connections → API keys."));
+      box.replaceChildren(h("div",{class:"cx-done"},h("span",{class:"cx-done-icon","aria-hidden":"true"},icon("check")),h("h2",null,agent?agent+" is connected":"CLI connected"),h("p",{class:"muted"},agent?"Tell "+agent+" you've approved it. You can change its projects or disconnect it any time under Connections.":"Return to your terminal. You can manage this connection under Connections → API keys.")));
     }catch(err){msg.textContent=err.message;approve.disabled=false;}}},
-      h("p",null,"Signed in as ",h("strong",{text:request.account.email})),
-      agent ? h("p",null,"An agent calling itself ",h("strong",{text:agent})," asked to connect. The name comes from the agent and isn't verified.") : null,
-      // A name that claims a well-known brand gets the same strong warning as OAuth consent: anyone can start this flow.
-      agent && (request.claims_brands||[]).length ? h("div",{class:"callout warn",role:"alert"},icon("alert"),h("span",null,h("strong",{text:"Be careful: this name claims to be "+request.claims_brands.join(" or ")+". "}),"Agent Library can't confirm that, and those apps connect through their own connectors, not this page. Only continue if you set this agent up yourself and it gave you this code.")) : null,
-      h("p",null,"Requested from ",h("strong",{text:request.requester.ip})," at ",h("span",{text:new Date(request.requester.created_at).toLocaleString()})),
-      h("p",null,agent?"Only continue if you asked your agent to connect. Match this code with the one it gave you:":"Only continue if you started this sign-in. Match this code with the code in your terminal:"),h("pre",{class:"token",text:request.code}),
-      h("p",null,h("label",{class:"check"},confirmed,h("span",null,agent?"This code matches the one my agent gave me":"This code matches my CLI"))),
-      projects.length ? h("label",null,"Workspace",ws) : null,host,h("label",null,"Connection lifetime",life),
-      h("p",{class:"muted"},"Your account email will be shared with "+who+". It gets only the project access you select. Review permission is separate and can be granted in Connections."),msg,
-      h("div",{class:"row"},approve,h("button",{type:"button",class:"secondary",onclick:async function(){try{await api("POST","/api/cli/device/"+enc(code)+"/deny",{});box.replaceChildren(h("h2",null,agent?"Declined: "+agent+" can't use your library":"Sign-in cancelled"));}catch(err){msg.textContent=err.message;}}},agent?"Decline":"Cancel")));
+      step2);
+    add(step2,[
+      h("h2",{class:"cx-h"},agent?"What can "+agent+" use?":"What can the CLI use?"),
+      projects.length && groups.length>1 ? h("label",null,"Workspace",ws) : null,host,
+      h("details",{class:"cx-more"},h("summary",null,"Connection lifetime: ",h("span",{class:"cx-life-now"})),h("label",null,"Expires after",life)),
+      h("p",{class:"small muted"},"Your account email is shared with "+who+". It only gets the projects you choose here."),msg,
+      h("div",{class:"row"},approve)]);
+    var lifeNow=step2.querySelector(".cx-life-now"); var showLife=function(){lifeNow.textContent=life.value==="never"?"never expires":life.value+" days";}; life.addEventListener("change",showLife); showLife(); new MutationObserver(showLife).observe(life,{childList:true});
+    form.prepend(step1);
     box.replaceChildren(form);
   } catch(err) {box.replaceChildren(stateBox("error","alert","Can't connect the CLI",err.message));}
 }

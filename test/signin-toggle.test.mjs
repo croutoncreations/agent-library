@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { startServer, ROOT } from "./helpers.mjs";
 import { SERVER_PORTS, AUX_PORTS } from "./ports.mjs";
-import { browser as cookieBrowser } from "./fixtures/app-connect-harness.mjs";
+import { browser as cookieBrowser, consentGet } from "./fixtures/app-connect-harness.mjs";
 import { loadWorker } from "./load-worker.mjs";
 import { buildWorker } from "../scripts/build.mjs";
 
@@ -82,7 +82,7 @@ async function authorizeUrl() {
 }
 async function consentPage() {
   const b = cookieBrowser();
-  const r = await b.go(await authorizeUrl());
+  const r = await consentGet(b, await authorizeUrl());
   const html = await r.text();
   assert.equal(r.status, 200, html.slice(0, 300));
   return { b, html, handle: html.match(/name="handle" value="([^"]+)"/)[1] };
@@ -101,8 +101,11 @@ test("cxStart: both email methods share one form, one email field and one Turnst
   assert.equal(count(both, /name="choice" value="email"/g), 1, "link mode sends the email choice");
   assert.equal(count(both, /class="or"/g), 1, "one separator, after the provider button");
   const form = both.match(/<form[^>]*class="email-signin"[\s\S]*?<\/form>/)[0];
-  assert.equal(count(form, /<button/g), 1, "one submit button (Enter never lands on a hidden one)");
-  assert.match(form, /#\/signup[\s\S]*#\/reset-password/, "Create an account and Forgot password? links");
+  // Enter submits with the first button: the sign-in one. "Create an account" comes after it (it submits the same
+  // form to /authorize/signup so the email typed carries over).
+  assert.match(form.match(/<button[^>]*>/)[0], /class="primary"/, "Enter lands on the sign-in button");
+  assert.equal(count(form, /<button/g), 2);
+  assert.match(form, /formaction="\/authorize\/signup"[\s\S]*#\/reset-password/, "Create an account (same tab) and Forgot password? links");
   assert.doesNotMatch(form, /name="password"[^>]*required/, "the password can't be required: it is hidden in link mode");
   // Either order in choices() gives one combined form.
   assert.equal(count(W.cxStart("h1", [em, pw], SITE_KEY), /name="email"/g), 1);
@@ -193,14 +196,14 @@ test("Chrome, consent page: one widget, the switch shows each mode's fields, and
     // Password mode (default): password, Sign in, account links.
     assert.equal(await visible(page, "#cx-pw"), 1);
     assert.equal(await page.$eval("form.email-signin button.primary", (b) => b.innerText.trim()), "Sign in");
-    assert.equal(await visible(page, "form.email-signin a[href$='#/signup']"), 1);
+    assert.equal(await visible(page, "form.email-signin button.linkbtn"), 1);
     await page.type("#cx-email", EMAIL);
     await shot(page, `consent-password-${view}`);
     if (view === "mobile") await shotLight(page, `consent-password-${view}`);
     // Link mode: no password, "Email me a sign-in link"; the typed email stays.
     await page.click("form.email-signin .modes label:nth-child(2)");
     assert.equal(await visible(page, "#cx-pw"), 0);
-    assert.equal(await visible(page, "form.email-signin a[href$='#/signup']"), 0);
+    assert.equal(await visible(page, "form.email-signin button.linkbtn"), 0);
     assert.equal(await page.$eval("form.email-signin button.primary", (b) => b.innerText.trim()), "Email me a sign-in link");
     assert.equal(await page.$eval("#cx-email", (e) => e.value), EMAIL);
     await shot(page, `consent-link-${view}`);
@@ -404,7 +407,7 @@ test("Chrome, consent page: the human check keeps its height, so the form below 
     const { page, errors, releaseWidget, close } = await chromePage(view, { holdWidget: true });
     await page.goto(await authorizeUrl(), { waitUntil: "domcontentloaded" });
     await page.waitForSelector(".cf-turnstile");
-    const link = { sel: "form.email-signin a", text: "Create an account" };
+    const link = { sel: "form.email-signin .linkbtn", text: "Create an account" };
     const before = await layout(page, { card: "main", box: ".cf-turnstile", link });
     assert.equal(before.box, 65, `${view}: room for the widget before it renders`);
     releaseWidget();
@@ -413,4 +416,168 @@ test("Chrome, consent page: the human check keeps its height, so the form below 
     assert.deepEqual(errors, []);
     await close();
   }
+});
+
+/** The newest synthetic sign-up for an address in the server log: { code, link }. */
+async function signupMail(email) {
+  for (let i = 0; i < 60; i++) {
+    const lines = readFileSync(s.logPath, "utf8").split("\n").filter((l) => l.includes(`synthetic_signup ${email} `));
+    if (lines.length) { const [, , code, link] = lines.at(-1).trim().split(/\s+/).slice(-4); return { code, link }; }
+    await new Promise((res) => setTimeout(res, 100));
+  }
+  throw new Error("no sign-up logged for " + email);
+}
+
+/** Starts a sign-up on the consent page (step=signup) in cookie browser b: { b, t, email, handle }. */
+async function consentSignup(email) {
+  const { b, handle } = await consentPage();
+  const r = await b.go(`${MCP}/authorize`, { ...form({ handle, step: "signup", decision: "approve", email, password: "a long synthetic passphrase", "cf-turnstile-response": HUMAN }), headers: { "content-type": "application/x-www-form-urlencoded", origin: MCP } });
+  assert.equal(r.status, 302, await r.clone().text().then((x) => x.slice(0, 300)));
+  const loc = new URL(r.headers.get("location"));
+  assert.equal(loc.pathname, "/auth/signup/wait");
+  return { b, t: loc.searchParams.get("t"), handle };
+}
+const codePost = (b, t, code, base = MCP) => b.go(`${base}/auth/signup/code`, { ...form({ t, code }), headers: { "content-type": "application/x-www-form-urlencoded", origin: base } });
+
+test("sign-up link opened in another browser (or by a mail scanner) confirms nothing; the waiting tab still finishes with the code", async () => {
+  const email = `scan-${randomBytes(3).toString("hex")}@example.test`;
+  const { b, t } = await consentSignup(email);
+  const { link, code } = await signupMail(email);
+  assert.match(link, /token_hash=/);
+  const other = cookieBrowser();
+  let r = await other.go(link);
+  assert.equal(r.status, 400); assert.match(await r.text(), /Open this link where you signed up/);
+  assert.equal((await (await b.go(`${MCP}/auth/signup/status?t=${t}`)).json()).done, false, "not confirmed by the other browser");
+  // No password fallback any more.
+  r = await b.go(`${MCP}/auth/signup/password`, { ...form({ t, password: "a long synthetic passphrase" }), headers: { "content-type": "application/x-www-form-urlencoded", origin: MCP } });
+  assert.notEqual(r.status, 302);
+  r = await codePost(b, t, code);
+  assert.equal(r.status, 200, "the code finishes on the consent page"); assert.match(await r.text(), /Choose what Synthetic Agent can use/);
+  // The code also spent the link.
+  assert.equal((await b.go(link)).status, 400);
+});
+
+test("confirming hands the upstream the password typed in the waiting browser (link and code)", async () => {
+  for (const how of ["link", "code"]) {
+    const email = `pw-${how}-${randomBytes(3).toString("hex")}@example.test`;
+    const { b, t } = await consentSignup(email);
+    const { link, code } = await signupMail(email);
+    // No waiting tab polling here: the link's tab finishes itself (redirect to continue).
+    if (how === "link") { const l = await b.go(link); assert.equal(l.status, 302); assert.equal((await b.go(l.headers.get("location"))).status, 200); }
+    else assert.equal((await codePost(b, t, code)).status, 200);
+    // The fixture's upstream stores whatever password confirmation gave it: the consent-page password form now works with it.
+    const { b: b2, handle } = await consentPage();
+    const r = await b2.go(`${MCP}/authorize`, { ...form({ handle, step: "password", decision: "approve", email, password: "a long synthetic passphrase", "cf-turnstile-response": HUMAN }), headers: { "content-type": "application/x-www-form-urlencoded", origin: MCP } });
+    assert.equal(r.status, 200, `${how}`); assert.match(await r.text(), /Choose what Synthetic Agent can use/);
+  }
+});
+
+test("sign-up: five wrong codes stop it, even for the right code afterwards", async () => {
+  const email = `guess-${randomBytes(3).toString("hex")}@example.test`;
+  const { b, t } = await consentSignup(email);
+  const { code } = await signupMail(email);
+  const wrong = code === "111111" ? "222222" : "111111";
+  for (let i = 0; i < 4; i++) assert.match(await (await codePost(b, t, wrong)).text(), /didn(&#39;|')t work/);
+  const fifth = await codePost(b, t, wrong);
+  assert.equal(fifth.status, 400); assert.match(await fifth.text(), /Too many wrong codes/);
+  assert.equal((await codePost(b, t, code)).status, 400);
+});
+
+test("consent sign-up uses the consent first: an expired or foreign consent creates and emails nothing", async () => {
+  const { handle } = await consentPage();
+  // Another browser (no consent binding cookie) posting this handle: refused before any account is made.
+  const email = `nocookie-${randomBytes(3).toString("hex")}@example.test`;
+  const r = await cookieBrowser().go(`${MCP}/authorize`, { ...form({ handle, step: "signup", decision: "approve", email, password: "a long synthetic passphrase", "cf-turnstile-response": HUMAN }), headers: { "content-type": "application/x-www-form-urlencoded", origin: MCP } });
+  assert.notEqual(r.status, 302);
+  await new Promise((res) => setTimeout(res, 300));
+  assert.equal(readFileSync(s.logPath, "utf8").includes(`synthetic_signup ${email} `), false, "no sign-up started");
+});
+
+test("the sign-up page shows the app's trust facts like the sign-in page", async () => {
+  const { b, handle } = await consentPage();
+  const html = await (await b.go(`${MCP}/authorize/signup?h=${encodeURIComponent(handle)}`)).text();
+  assert.match(html, /Create your account/);
+  assert.match(html, /class="chips"|Returns to/);
+});
+
+test("Chrome, consent page: create an account in the same tab; the link opened in another tab lets the first continue by itself", { skip: !haveChrome && "Chrome/puppeteer not installed", timeout: 90000 }, async () => {
+  const { page, errors, close } = await chromePage("desktop");
+  try {
+    await page.goto(await authorizeUrl());
+    await page.waitForSelector(".cf-turnstile input[name=cf-turnstile-response]");
+    // Not signed in to the app: after the quick check the sign-in options show, in this same tab.
+    assert.equal(new URL(page.url()).pathname, "/authorize/resume");
+    // The email typed on the sign-in form carries over to Create an account.
+    const email = `new-${randomBytes(3).toString("hex")}@example.test`;
+    await page.type("form.email-signin #cx-email", email);
+    await Promise.all([page.waitForNavigation(), page.click("form.email-signin button.linkbtn")]);
+    assert.equal(new URL(page.url()).origin, MCP, "Create an account stays on the connect page's host and tab");
+    await page.waitForSelector(".cf-turnstile input[name=cf-turnstile-response]");
+    assert.equal(await page.$eval("#cx-email", (e) => e.value), email);
+    await page.type("#cx-pw", "a long synthetic passphrase");
+    await shot(page, "consent-signup");
+    await Promise.all([page.waitForNavigation(), page.click("form.cx-signin button.primary")]);
+    assert.equal(new URL(page.url()).pathname, "/auth/signup/wait");
+    // The code boxes stay hidden for a moment (the link is the usual way), then show.
+    assert.equal(await page.$eval("#cx-codebox", (e) => e.hidden), true);
+    await shot(page, "consent-signup-wait");
+    await page.waitForSelector("#cx-codebox:not([hidden])", { timeout: 6000 });
+    assert.equal(await page.$$eval(".cx-digit", (e) => e.length), 6);
+    await shot(page, "consent-signup-wait-code");
+    // The email's link, opened in another tab of the same browser: it says the other tab carries on and closes itself.
+    const { link } = await signupMail(email);
+    const other = await page.browserContext().newPage();
+    await other.goto(link);
+    assert.match(await other.evaluate(() => document.body.innerText), /Your other tab is continuing/);
+    await shot(other, "consent-signup-confirmed");
+    await other.close();
+    // The waiting tab continues on its own to choosing what to share.
+    await page.waitForFunction(() => /Choose what Synthetic Agent can use/.test(document.body.innerText), { timeout: 15000 });
+    assert.match(await page.evaluate(() => document.body.innerText), new RegExp(`Signed in as ${email.replace(".", "\\.")}`));
+    await shot(page, "consent-signup-done");
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test("Chrome, consent page: the emailed code finishes in the waiting tab", { skip: !haveChrome && "Chrome/puppeteer not installed", timeout: 90000 }, async () => {
+  const { page, errors, close } = await chromePage("mobile");
+  try {
+    await page.goto(await authorizeUrl());
+    await page.waitForSelector("form.email-signin button.linkbtn");
+    await Promise.all([page.waitForNavigation(), page.click("form.email-signin button.linkbtn")]);
+    await page.waitForSelector(".cf-turnstile input[name=cf-turnstile-response]");
+    const email = `code-${randomBytes(3).toString("hex")}@example.test`;
+    await page.type("#cx-email", email); await page.type("#cx-pw", "a long synthetic passphrase");
+    await Promise.all([page.waitForNavigation(), page.click("form.cx-signin button.primary")]);
+    await page.waitForSelector("#cx-codebox:not([hidden])", { timeout: 6000 });
+    const { code } = await signupMail(email);
+    // Typing moves box to box and the last digit sends the form (no button press).
+    await page.focus("#cx-code");
+    await Promise.all([page.waitForNavigation(), page.keyboard.type("000000" === code ? "111111" : "000000", { delay: 30 })]);
+    assert.match(await page.evaluate(() => document.body.innerText), /didn.t work/);
+    assert.equal(await page.$eval("#cx-codebox", (e) => e.hidden), false, "after a wrong code the boxes show straight away");
+    await page.focus("#cx-code");
+    await Promise.all([page.waitForNavigation(), page.keyboard.type(code, { delay: 30 })]);
+    await page.waitForFunction(() => /Choose what Synthetic Agent can use/.test(document.body.innerText), { timeout: 15000 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, "no sideways scroll on a phone");
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test("Chrome, app: #/signup waits in the same tab and the link continues it to the app", { skip: !haveChrome && "Chrome/puppeteer not installed", timeout: 90000 }, async () => {
+  const { page, errors, close } = await chromePage("desktop");
+  try {
+    await page.goto(APP + "/#/signup");
+    await page.waitForSelector(".signin-human input[name=cf-turnstile-response]");
+    const email = `app-${randomBytes(3).toString("hex")}@example.test`;
+    await page.type("#signin-pw-email", email); await page.type("#signin-pw", "a long synthetic passphrase");
+    await Promise.all([page.waitForNavigation(), page.click("form.signin-password button[type=submit]")]);
+    assert.equal(new URL(page.url()).pathname, "/auth/signup/wait");
+    await shot(page, "app-signup-wait");
+    const { link } = await signupMail(email);
+    const other = await page.browserContext().newPage();
+    await other.goto(link); await other.close();
+    await page.waitForFunction(() => location.pathname === "/" && document.querySelector("#nav, nav, main"), { timeout: 15000 });
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
 });

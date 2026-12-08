@@ -6,9 +6,10 @@ import { adapters } from "../adapters.js";
 import { mayCreateAccount, principalForIdentity } from "../identity/accounts.js";
 import { callbackHost, recordSignup } from "../identity/signup-source.js";
 import { randomToken } from "../identity/jwt.js";
-import { EMAIL_RE, checkEmailPage, limitSigninStart, startFailure } from "../identity/browser.js";
+import { EMAIL_RE, checkEmailPage, consentHopKey, limitSigninStart, startFailure } from "../identity/browser.js";
 import { TURNSTILE_ORIGIN, requireHuman, turnstileSiteKey } from "../identity/turnstile.js";
-import { limitPassword, passwordFailure, readCredentials } from "../identity/password.js";
+import { PASSWORD_MIN, checkPasswordHold, limitPassword, passwordFailure, readCredentials } from "../identity/password.js";
+import { clearSignupCookie, signupLinkLanded, signupRoute, startSignup } from "../identity/signup-wait.js";
 import { limitGuard } from "../limits.js";
 import { HttpError } from "../util.js";
 import { __name } from "../runtime.js";
@@ -408,14 +409,17 @@ function cxStart(handle, choices = [], siteKey = null, gated = false, appOrigin 
   const opts = choices.map((c, i) => pwc && emc && (c === pwc || c === emc)
     ? (c === (choices.indexOf(pwc) < choices.indexOf(emc) ? pwc : emc) ? `${i ? '<div class="or" aria-hidden="true">or</div>' : ""}${cxEmailSignIn(handle, pwc, emc, ts, appOrigin)}` : "")
     : c.password
-    ? `${i ? '<div class="or" aria-hidden="true">or</div>' : ""}<form method="post" action="/authorize" class="cx-signin"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="password"><input type="hidden" name="decision" value="approve"><input type="hidden" name="choice" value="${esc(c.id)}"><div class="fld"><label class="fine" for="cx-pw-email">Email</label><input id="cx-pw-email" name="email" type="email" required autocomplete="username" placeholder="you@example.com"></div><div class="fld"><label class="fine" for="cx-pw">Password</label><input id="cx-pw" name="password" type="password" required autocomplete="current-password" maxlength="128"></div>${ts}<button class="primary">${esc(c.label)}</button>${cxPasswordLinks(c, appOrigin)}</form>`
+    ? `${i ? '<div class="or" aria-hidden="true">or</div>' : ""}<form method="post" action="/authorize" class="cx-signin"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="password"><input type="hidden" name="decision" value="approve"><input type="hidden" name="choice" value="${esc(c.id)}"><div class="fld"><label class="fine" for="cx-pw-email">Email</label><input id="cx-pw-email" name="email" type="email" required autocomplete="username" placeholder="you@example.com"></div><div class="fld"><label class="fine" for="cx-pw">Password</label><input id="cx-pw" name="password" type="password" required autocomplete="current-password" maxlength="128"></div>${ts}<button class="primary">${esc(c.label)}</button>${cxPasswordLinks(c, appOrigin, handle)}</form>`
     : c.email
     ? `${i ? '<div class="or" aria-hidden="true">or</div>' : ""}${head}<input type="hidden" name="choice" value="${esc(c.id)}"><div class="fld"><label class="fine" for="cx-email">Email</label><input id="cx-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" pattern="[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}" title="Enter an address like you@example.com"></div>${ts}<button class="primary">${esc(c.label)}</button></form>`
     : `${head}<input type="hidden" name="choice" value="${esc(c.id)}"><button>${CX_PROVIDER_MARKS[c.id] ?? ""}${esc(c.label)}</button></form>`).join("\n");
   return `${opts}
 <form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signin"><div class="bar"><button name="decision" value="deny">Cancel</button></div></form>`;
 }
-const cxPasswordLinks = (c, appOrigin) => appOrigin && (c.signup || c.reset) ? `<p class="fine cx-links">${c.signup ? `<a href="${esc(appOrigin)}/#/signup" target="_blank" rel="noopener">Create an account</a>` : ""}${c.signup && c.reset ? " · " : ""}${c.reset ? `<a href="${esc(appOrigin)}/#/reset-password" target="_blank" rel="noopener">Forgot password?</a>` : ""}</p>` : "";
+// Create an account stays on this page (authorize/signup, same tab); resetting a password still happens in the app.
+// "Create an account" submits the sign-in form to /authorize/signup (POST; only handle and email are read there), so the
+// email already typed is filled in; the page runs no script.
+const cxPasswordLinks = (c, appOrigin, handle) => (c.signup && handle) || (appOrigin && c.reset) ? `<p class="fine cx-links">${c.signup && handle ? `<button class="linkbtn" formaction="/authorize/signup" formmethod="post" formnovalidate>Create an account</button>` : ""}${c.signup && handle && appOrigin && c.reset ? " · " : ""}${appOrigin && c.reset ? `<a href="${esc(appOrigin)}/#/reset-password" target="_blank" rel="noopener">Forgot password?</a>` : ""}</p>` : "";
 // Password and email link both offered: one form, one email field and one human check, with a Password / Email me a
 // link switch. The page runs no script, so the switch is a pair of radios named step (password -> step=password,
 // link -> step=signin with the email choice; step=password ignores choice) and CSS shows the picked mode's fields.
@@ -426,7 +430,7 @@ function cxEmailSignIn(handle, pwc, emc, ts, appOrigin) {
   return `<form method="post" action="/authorize" class="email-signin"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="decision" value="approve"><input type="hidden" name="choice" value="${esc(emc.id)}">
 <span class="seg modes" role="radiogroup" aria-label="How to sign in with email">${mode("password", "Password")}${mode("signin", "Email me a link")}</span>
 <div class="fld"><label class="fine" for="cx-email">Email</label><input id="cx-email" name="email" type="email" required autocomplete="username" placeholder="you@example.com" pattern="[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}" title="Enter an address like you@example.com"></div>
-<div class="fld pw-only"><label class="fine" for="cx-pw">Password</label><input id="cx-pw" name="password" type="password" autocomplete="current-password" maxlength="128"></div>${ts}<button class="primary"><span class="pw-only">${esc(pwc.label)}</span><span class="link-only">${esc(emc.label)}</span></button><div class="pw-only">${cxPasswordLinks(pwc, appOrigin)}</div></form>`;
+<div class="fld pw-only"><label class="fine" for="cx-pw">Password</label><input id="cx-pw" name="password" type="password" autocomplete="current-password" maxlength="128"></div>${ts}<button class="primary"><span class="pw-only">${esc(pwc.label)}</span><span class="link-only">${esc(emc.label)}</span></button><div class="pw-only">${cxPasswordLinks(pwc, appOrigin, handle)}</div></form>`;
 }
 /** Turnstile site key for the consent page's email-link or password form (only when one of those is offered). */
 function cxTurnstile(env) {
@@ -505,10 +509,11 @@ function cxGrantPage(d, email, projects, prev, consent, values = null, error = "
   // workspace where the signer is an admin can be chosen, including ones without projects yet.
   const admin = projects.adminWorkspaces ?? [];
   const wsPick = admin.length > 1 ? `<label class="field"><span>New projects go in</span><select name="new_workspace"><option value="">Same as picked projects (else Personal)</option>${admin.map((w) => `<option value="${esc(w.id)}"${pick("new_workspace", "") === w.id ? " selected" : ""}>${esc(w.name ?? "Personal")}</option>`).join("")}</select></label>${admin.truncated ? '<p class="fine">Showing the first 50 workspaces.</p>' : ""}` : "";
-  // Rows reveal one at a time: every filled row stays visible, plus exactly one empty row (CSS).
+  // Rows reveal one at a time: every filled row stays visible, plus exactly one empty row (CSS). With no projects yet,
+  // the first row is filled in with the neutral starter name (docs/onboarding.md), which the person can change.
   const fresh = Array.from({ length: NEW_PROJECT_SLOTS }, (_, k) => {
     const sfx = k === 0 ? "" : `_${k + 1}`;
-    return `<div class="newp"><input type="text" name="new_title${sfx}" maxlength="200" pattern=".*\\S.*" value="${esc(pick(`new_title${sfx}`, ""))}" placeholder="${rows ? "New project (optional)" : "Project name"}" aria-label="New project ${k + 1} name">${cxSeg(`new_access${sfx}`, `Access to new project ${k + 1}`, pick(`new_access${sfx}`, "read"), false)}</div>`;
+    return `<div class="newp"><input type="text" name="new_title${sfx}" maxlength="200" pattern=".*\\S.*" value="${esc(pick(`new_title${sfx}`, k === 0 && !rows ? "Agent Artifacts" : ""))}" placeholder="${rows ? "New project (optional)" : "Project name"}" aria-label="New project ${k + 1} name">${cxSeg(`new_access${sfx}`, `Access to new project ${k + 1}`, pick(`new_access${sfx}`, "read"), false)}</div>`;
   }).join("");
   // The owner's name for the connection (the app's own name is only a suggestion), and where it lives when no project is picked.
   const nameValue = pick("label", (prev?.label ?? d.clientName).slice(0, CONNECTION_NAME_MAX));
@@ -549,6 +554,76 @@ async function checkPublisherRequest(env, parsed, origin) {
   if (!scopes.has(SCOPES.publish) || [...scopes].some((x) => x !== SCOPES.publish && x !== SCOPES.offline)) return { error: "Publishers may request only agentlib:publish and offline_access." };
   return { app };
 }
+// Already signed in to the app? Reader consents with browser sign-in check once, before showing sign-in options: the
+// browser goes to APP_HOST/auth/consent-session (identity/browser.js consentSession) and straight back here with a
+// single-use code when it has an app session. The consent's handle and its binding cookie (set on this redirect) are
+// what tie the answer to this tab; the code is useless without them.
+async function cxHop(env, consent, origin) {
+  const app = cxAppOrigin(env);
+  if (!app || !adapters(env).identity.browserSignIn(env) || new URL(app).host === new URL(origin).host) return null;
+  const h = consent.headers;
+  h.set("location", `${app}/auth/consent-session?h=${encodeURIComponent(consent.handle)}`);
+  h.set("cache-control", "no-store"); h.set("referrer-policy", "no-referrer");
+  return new Response(null, { status: 302, headers: h });
+}
+/** Back from the app host (cxHop): signed in -> the grant page; otherwise the sign-in options, as before. */
+async function authorizeResume(req, env, as, origin, url) {
+  const oauth = as.getOAuthApi(env);
+  const handle = url.searchParams.get("h") ?? "";
+  const risk = /^[A-Za-z0-9_-]{20,200}$/.test(handle) ? await env.OAUTH_KV.get(`cxrisk:${await sha(handle)}`, "json") : null;
+  if ((risk?.state !== "clear" && risk?.state !== "accepted") || !risk.view) return errorPage("This consent page expired. Start connecting again from the app.");
+  const code = url.searchParams.get("c") ?? "";
+  // Only an unflagged app skips sign-in (a flagged one never hops; "accepted" arrives here only from Sign in links).
+  if (risk.state === "clear" && /^[A-Za-z0-9_-]{20,100}$/.test(code)) {
+    const k = await consentHopKey(code), hop = await env.OAUTH_KV.get(k, "json");
+    if (hop) await env.OAUTH_KV.delete(k);
+    if (hop && hop.h === await sha(handle)) {
+      // approveConsent checks this browser's binding cookie for the handle, so a code copied into another browser fails here.
+      const approved = await oauth.approveConsent(req, handle, { scope: [SCOPES.read] });
+      return signedInConsent(env, oauth, { request: approved.request, data: { risk_accepted: false, method: "session" }, headers: approved.headers }, null, origin, { principalId: hop.principal_id, email: hop.email });
+    }
+  }
+  const d = risk.view;
+  return page("Connect an app to Agent Library", cxShell(`${cxPair(d.clientName)}
+<h1>Connect ${esc(d.clientName)}</h1><p class="lede">It wants to use documents in your library. Sign in to pick which projects. Nothing is shared yet.</p>
+${clientFacts(d)}
+${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${cxTurnstileScript(env)}`), new Headers({ "cache-control": "no-store" }), 200, upstreamFor(env).origins(), { turnstile: !!cxTurnstile(env) });
+}
+// Create an account without leaving the consent page (Create an account under the password form; the page runs no
+// script, so it's a plain page of its own). It posts step=signup to /authorize.
+function cxSignupPage(env, handle, d, { error = "", status = 200, headers, email = "" } = {}) {
+  const ts = cxTurnstile(env) ? `<div class="cf-turnstile" data-sitekey="${esc(cxTurnstile(env))}" data-size="flexible"></div>` : "";
+  const min = PASSWORD_MIN;
+  return page("Create your account", cxShell(`${cxPair(d.clientName)}
+<h1>Create your account</h1><p class="lede">Then choose what ${esc(d.clientName)} can use. Nothing is shared yet.</p>
+${clientFacts(d)}${cxErr(error)}
+<form method="post" action="/authorize" class="cx-signin"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signup"><input type="hidden" name="decision" value="approve">
+<div class="fld"><label class="fine" for="cx-email">Email</label><input id="cx-email" name="email" type="email" required autocomplete="username" value="${esc(email)}" placeholder="you@example.com" pattern="[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}" title="Enter an address like you@example.com"></div>
+<div class="fld"><label class="fine" for="cx-pw">Password (at least ${min} characters)</label><input id="cx-pw" name="password" type="password" required minlength="${min}" maxlength="128" autocomplete="new-password"></div>${ts}<button class="primary">Create account</button>
+<p class="fine cx-links">We'll email you a link and a code to confirm your address. Already have an account? <a href="/authorize/resume?h=${esc(encodeURIComponent(handle))}">Sign in</a></p></form>
+<form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signin"><div class="bar"><button name="decision" value="deny">Cancel</button></div></form>${cxTurnstileScript(env)}`),
+    headers ?? new Headers({ "cache-control": "no-store" }), status, [], { turnstile: !!cxTurnstile(env) });
+}
+async function authorizeSignupGet(env, url, req) {
+  let handle = url.searchParams.get("h") ?? "", email = "";
+  // From the sign-in form's Create an account button: the form's handle and the email typed so far (nothing else).
+  if (req?.method === "POST") {
+    if (Number(req.headers.get("content-length") ?? 0) > 16 * 1024) return errorPage("Request too large.", 413);
+    const f = new URLSearchParams(await req.text());
+    handle = String(f.get("handle") ?? "");
+    const e = String(f.get("email") ?? "").trim().toLowerCase();
+    if (EMAIL_RE.test(e) && e.length <= 254) email = e;
+  }
+  const risk = /^[A-Za-z0-9_-]{20,200}$/.test(handle) ? await env.OAUTH_KV.get(`cxrisk:${await sha(handle)}`, "json") : null;
+  if ((risk?.state !== "clear" && risk?.state !== "accepted") || !risk.view || !cxChoices(env).some((c) => c.password && c.signup)) return errorPage("This consent page expired. Start connecting again from the app.");
+  return cxSignupPage(env, handle, risk.view, { email });
+}
+/** The person confirmed their address (identity/signup-wait.js): on to choosing what to share, as after any sign-in. */
+function consentSignupDone(env, as, origin, url, rec, ident) {
+  const headers = new Headers({ "cache-control": "no-store" });
+  headers.append("set-cookie", clearSignupCookie(url));
+  return signedInConsent(env, as.getOAuthApi(env), { request: rec.request, data: { risk_accepted: !!rec.risk_accepted, method: rec.method ?? "password" }, headers }, ident, origin);
+}
 async function authorizeGet(req, env, as, origin) {
   const oauth = as.getOAuthApi(env);
   const parsed = await oauth.parseAuthRequest(req);
@@ -564,7 +639,7 @@ async function authorizeGet(req, env, as, origin) {
     if (hint) await env.OAUTH_KV.put(`pubhint:${await sha(parsed.clientId + " " + parsed.codeChallenge)}`, JSON.stringify(hint), { expirationTtl: 900 });
     const consent2 = await oauth.beginConsent(parsed);
     // Owner-registered publisher: never gated (its name and callbacks were set by the owner).
-    await env.OAUTH_KV.put(`cxrisk:${await sha(consent2.handle)}`, JSON.stringify({ state: "clear" }), { expirationTtl: 900 });
+    await env.OAUTH_KV.put(`cxrisk:${await sha(consent2.handle)}`, JSON.stringify({ state: "clear" }), { expirationTtl: 600 });
     const targets2 = upstreamFor(env).origins();
     const app = pubCheck.app;
     return page("Connect an app to Agent Library", cxShell(`${cxPair(app.display_name)}
@@ -580,8 +655,11 @@ ${cxStart(consent2.handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(
   // Every reader consent gets a record: "gated" (sign-in refused until "continue anyway", step=risk) or "clear". A
   // missing record refuses sign-in, so a lost write fails closed.
   const view = { clientName: details.clientName, clientDomain: details.clientDomain ?? null, redirectHost: details.redirectHost, redirectUri: details.redirectUri, redirectIsLoopback: details.redirectIsLoopback };
-  await env.OAUTH_KV.put(`cxrisk:${await sha(consent.handle)}`, JSON.stringify({ state: gated ? "gated" : "clear", view }), { expirationTtl: 900 });
+  await env.OAUTH_KV.put(`cxrisk:${await sha(consent.handle)}`, JSON.stringify({ state: gated ? "gated" : "clear", view }), { expirationTtl: 600 });
   if (gated) console.log("oauth_impersonation_warning " + JSON.stringify({ shown: true, client_name: String(details.clientName).slice(0, 100), redirect_host: details.redirectHost }));
+  // Not flagged: check for an app session first (cxHop). A flagged app always shows its warning and the sign-in options.
+  const hop = gated ? null : await cxHop(env, consent, origin);
+  if (hop) return hop;
   return page("Connect an app to Agent Library", cxShell(`${cxPair(details.clientName)}
 <h1>Connect ${esc(details.clientName)}</h1><p class="lede">It wants to use documents in your library. Sign in to pick which projects. Nothing is shared yet.</p>
 ${clientFacts(details)}
@@ -611,7 +689,7 @@ async function authorizePost(req, env, as, origin) {
     const key = `cxrisk:${await sha(handle)}`;
     const risk = await env.OAUTH_KV.get(key, "json");
     if (risk?.state !== "gated") return errorPage("This consent page expired. Start connecting again from the app.");
-    await env.OAUTH_KV.put(key, JSON.stringify({ ...risk, state: "accepted" }), { expirationTtl: 900 });
+    await env.OAUTH_KV.put(key, JSON.stringify({ ...risk, state: "accepted" }), { expirationTtl: 600 });
     const d = risk.view;
     console.log("oauth_impersonation_warning " + JSON.stringify({ accepted: true, client_name: d ? String(d.clientName).slice(0, 100) : null, redirect_host: d?.redirectHost ?? null }));
     return page("Connect an app to Agent Library", cxShell(`${d ? cxPair(d.clientName) : ""}
@@ -658,6 +736,7 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
     try {
       const { email, password } = readCredentials(new URLSearchParams([["email", String(form.get("email") ?? "")], ["password", String(form.get("password") ?? "")]]), "signin");
       await limitPassword(env, req, new URL(req.url).hostname, email, String(form.get("cf-turnstile-response") ?? ""));
+      await checkPasswordHold(env, email);
       ident = await up.passwordSignIn({ email, password });
     } catch (e) {
       if (e instanceof HttpError && e.code === "email_unverified") return errorPage("Confirm your email first: open the confirmation link we sent when you created your account, then try again.", 403);
@@ -666,6 +745,37 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
     const approved = await oauth.approveConsent(req, handle, { scope: [SCOPES.read] });
     const pwc = cxChoices(env).find((c) => c.password);
     return signedInConsent(env, oauth, { request: approved.request, data: { risk_accepted: risk.state === "accepted", method: pwc?.id ?? "password" }, headers: approved.headers }, ident, origin);
+  }
+  if (step === "signup") {
+    const risk = await env.OAUTH_KV.get(`cxrisk:${await sha(handle)}`, "json");
+    if ((risk?.state !== "clear" && risk?.state !== "accepted") || !risk.view) return errorPage("This consent page expired. Start connecting again from the app.", 400);
+    const pwc = cxChoices(env).find((c) => c.password && c.signup);
+    if (!pwc) return errorPage("Pick one of the sign-in options.");
+    const again = (msg, status = 400) => cxSignupPage(env, handle, risk.view, { error: msg, status });
+    // Checked before the consent handle is used, so a mistake is fixed on the same page.
+    let email, password;
+    try {
+      ({ email, password } = readCredentials(new URLSearchParams([["email", String(form.get("email") ?? "")], ["password", String(form.get("password") ?? "")]]), "signup"));
+      await limitPassword(env, req, new URL(req.url).hostname, email, String(form.get("cf-turnstile-response") ?? ""));
+    } catch (e) { const f = passwordFailure(e); return again(f.msg, f.status); }
+    // The consent is used first (it checks this browser's binding cookie and that the transaction is still live), so
+    // nothing is created or emailed for a consent that can't finish. Its request then waits with the sign-up (an hour),
+    // not the library's 10-minute transaction. A fixable mistake gets a fresh consent for the same request.
+    const approved = await oauth.approveConsent(req, handle, { scope: [SCOPES.read] });
+    let s;
+    try { s = await startSignup(env, new URL(req.url), { email, password, callbackPath: "/callback" }); }
+    catch (e) {
+      const msg = e instanceof HttpError && e.code === "weak_password" ? { msg: e.message, status: 400 } : passwordFailure(e);
+      const consent = await oauth.beginConsent(approved.request);
+      await env.OAUTH_KV.put(`cxrisk:${await sha(consent.handle)}`, JSON.stringify(risk), { expirationTtl: 600 });
+      const headers = new Headers({ "cache-control": "no-store" });
+      for (const [k, v] of approved.headers) if (k.toLowerCase() === "set-cookie") headers.append("set-cookie", v);
+      for (const [k, v] of consent.headers) if (k.toLowerCase() === "set-cookie") headers.append("set-cookie", v);
+      return cxSignupPage(env, consent.handle, risk.view, { error: msg.msg, status: msg.status, headers });
+    }
+    const res = await s.save({ host: "consent", request: approved.request, risk_accepted: risk.state === "accepted", method: pwc.id });
+    for (const [k, v] of approved.headers) if (k.toLowerCase() === "set-cookie") res.headers.append("set-cookie", v);
+    return res;
   }
   if (step === "publish") return publishConsentPost(req, env, oauth, form, handle, origin);
   if (step === "grant") {
@@ -915,14 +1025,18 @@ async function callback(req, env, as, origin) {
  * After the person signed in on the consent flow (upstream callback, or a password checked in place): map the identity
  * to a person and show the grant (or publish) page. resumed: { request, data, headers } from finishUpstream.
  */
-async function signedInConsent(env, oauth, resumed, ident, origin) {
+async function signedInConsent(env, oauth, resumed, ident, origin, known = null) {
   // The same account rules as browser sign-in (identity/accounts.js): an existing link, the single-user fallback, or
   // (hosted) a new account. Messages are fixable by the person; no account details are revealed.
-  let principalId, created;
-  try { ({ principalId, created } = await principalForIdentity(env, ident)); }
-  catch (e) {
-    if (e instanceof HttpError && e.status === 403) return errorPage(e.message, 403);
-    throw e;
+  // known: { principalId, email } when the person is already signed in to the app (authorizeResume), not a new sign-in.
+  let principalId, created = false;
+  if (known) { principalId = known.principalId; ident = { email: known.email }; }
+  else {
+    try { ({ principalId, created } = await principalForIdentity(env, ident)); }
+    catch (e) {
+      if (e instanceof HttpError && e.status === 403) return errorPage(e.message, 403);
+      throw e;
+    }
   }
   const pubApp = await appClientFor(env, resumed.request.clientId);
   const isPub = !!pubApp && resumed.request.resource === `${origin}/v1`;
@@ -1152,10 +1266,29 @@ async function handleOAuthHost(req, env, ctx, host) {
       if (req.method === "POST") return await authorizePost(req, env, as, origin);
       return new Response(null, { status: 405, headers: { allow: "GET, POST" } });
     }
+    if (url.pathname === "/authorize/signup" && (req.method === "GET" || req.method === "POST")) {
+      await rateLimit(env, "oauthauthz:" + ip, lim(env, "authorize"));
+      return await authorizeSignupGet(env, url, req);
+    }
+    if (url.pathname === "/authorize/resume" && req.method === "GET") {
+      await rateLimit(env, "oauthauthz:" + ip, lim(env, "authorize"));
+      return await authorizeResume(req, env, as, origin, url);
+    }
+    // Creating an account from the consent page, without leaving it (identity/signup-wait.js).
+    if (url.pathname.startsWith("/auth/signup")) {
+      // The waiting tab polls status every few seconds: its own counter, so polling never uses up /authorize's.
+      if (url.pathname === "/auth/signup/status") await rateLimit(env, "oauthsgnst:" + ip, lim(env, "authorize") * 10);
+      else await rateLimit(env, "oauthauthz:" + ip, lim(env, "authorize"));
+      const r = await signupRoute(req, env, url, "consent", (rec, ident) => consentSignupDone(env, as, origin, url, rec, ident));
+      if (r) return r;
+    }
     // "Check your email" after asking for a sign-in link from the consent page (same page as on the app host).
     if (url.pathname === "/auth/check-email" && req.method === "GET") return checkEmailPage(url);
     if (url.pathname === "/callback" && req.method === "GET") {
       await rateLimit(env, "oauthauthz:" + ip, lim(env, "authorize"));
+      // A sign-up confirmation link started on the consent page carries its waiting tab's id as state.
+      const landed = await signupLinkLanded(req, env, url, "/callback");
+      if (landed) return landed;
       return await callback(req, env, as, origin);
     }
     if (AS_PATHS.has(url.pathname)) {
@@ -1259,7 +1392,8 @@ page = (title, body2, headers, status = 200, formTargets = [], opts = {}) => {
   h.set("content-type", "text/html; charset=utf-8");
   const targets = ["'self'", ...formTargets.filter((o) => /^https:\/\/[a-z0-9.-]+$|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(o))].join(" ");
   // Pages with the Turnstile widget may load Cloudflare's script and frame, nothing else.
-  const ts = opts.turnstile ? `; script-src ${TURNSTILE_ORIGIN}; frame-src ${TURNSTILE_ORIGIN}` : "";
+  // opts.script: the page loads one of this host's own scripts (the sign-up waiting page, identity/signup-wait.js).
+  const ts = opts.turnstile ? `; script-src ${TURNSTILE_ORIGIN}; frame-src ${TURNSTILE_ORIGIN}` : opts.script ? `; script-src 'self'; connect-src 'self'` : "";
   h.set("content-security-policy", `default-src 'none'; style-src 'unsafe-inline'; form-action ${targets}; frame-ancestors 'none'; base-uri 'none'${ts}`);
   h.set("x-frame-options", "DENY");
   h.set("cache-control", "no-store");
@@ -1398,6 +1532,8 @@ a.btnlink.primary{border-color:var(--accent);background:var(--accent);color:var(
 .cx-signin :is(input[type=email],input[type=password]),.email-signin :is(input[type=email],input[type=password]){min-height:44px;border-radius:10px}
 .cx-signin button,.email-signin button{width:100%;min-height:44px;border-radius:10px}
 .cx-links{margin:-4px 0 0;text-align:center}
+.cx-signin button.linkbtn,.email-signin button.linkbtn,button.linkbtn{display:inline;width:auto;min-height:0;padding:0;border:0;background:none;color:var(--accent);font:inherit;font-weight:inherit;cursor:pointer}
+button.linkbtn:hover{background:none;text-decoration:underline}
 :is(.cx-signin,.email-signin)~form .bar{margin-top:24px}
 /* The Password / Email me a link switch: a soft track with the picked mode raised, no outline. */
 .email-signin .modes{--seg-on:var(--card);display:flex;padding:4px;gap:4px;border-radius:12px}.email-signin .modes label{flex:1}
@@ -1412,6 +1548,21 @@ a.btnlink.primary{border-color:var(--accent);background:var(--accent);color:var(
 .state.neutral .big{color:var(--muted);background:var(--sunk)}
 .state.off .big{color:var(--bad);background:color-mix(in srgb,var(--bad) 12%,transparent)}
 .state .lede{margin-bottom:8px}
+/* Status pages: actions sit centred under the message, no footer strip. */
+.bar.center{position:static;justify-content:center;border-top:0;background:none;margin:8px 0 0;padding:0}
+.cx-center{text-align:center;margin:16px 0 0}
+/* "Check your email": the code from the email, one box per digit, revealed after a moment. */
+.cx-codebox{margin:20px 0 4px;padding:18px 0 0;border-top:1px solid var(--line)}
+.cx-codebox.in{animation:cx-fade .25s ease-out both}
+@keyframes cx-fade{from{opacity:0;transform:translateY(4px)}}
+.cx-codehint{margin:0 0 12px;text-align:center;color:var(--muted);font-size:14px}
+.cx-codeform{display:flex;flex-direction:column;align-items:stretch;gap:16px}
+.cx-digits{display:flex;justify-content:center;gap:8px}
+.cx-digits input.cx-digit{width:46px;min-width:0;height:54px;padding:0;text-align:center;font-size:24px;font-weight:650;font-variant-numeric:tabular-nums;border:1px solid var(--line2);border-radius:10px;background:var(--field);color:var(--fg);outline:none}
+.cx-digits input.cx-digit:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.cx-codeform button{min-height:44px;border-radius:10px}
+.cx-wait{margin:18px 0 0;text-align:center}
+@media (max-width:400px){.cx-digits{gap:6px}.cx-digits input.cx-digit{width:40px;height:50px;font-size:22px}}
 @keyframes pop{from{transform:scale(.6);opacity:0}}
 @media (max-width:480px){body{justify-content:flex-start;padding-top:max(16px,env(safe-area-inset-top))}.card{padding:22px 18px}.bar{margin:20px -18px 0;padding:12px 18px;flex-wrap:wrap}.count{flex-basis:100%}.bar button{flex:1}h1{font-size:20px}.proj{flex-wrap:wrap}}
 @media (pointer:coarse){.seg span{min-height:40px;display:flex;align-items:center;justify-content:center;padding:0 12px}.more summary,button,input[type=text],select{min-height:44px}}
@@ -1444,11 +1595,12 @@ function openaiAppsChallenge(req, env) {
 function statusPage(title, msg, { status = 200, icon = "alert", actions = [], headers } = {}) {
   const links = actions.filter((a) => typeof a.href === "string" && a.href.startsWith("/") && !a.href.startsWith("//"))
     .map((a) => `<a class="btnlink${a.primary ? " primary" : ""}" href="${esc(a.href)}">${esc(a.label)}</a>`).join("");
-  return page(title, cxShell(`<div class="state${icon === "alert" ? " off" : icon === "check" ? " on" : " neutral"}"><span class="big" aria-hidden="true">${cxIcon(icon)}</span><h1>${esc(title)}</h1><p class="lede">${esc(msg)}</p></div>${links ? `<div class="bar">${links}</div>` : ""}`, false), headers, status);
+  return page(title, cxShell(`<div class="state${icon === "alert" ? " off" : icon === "check" ? " on" : " neutral"}"><span class="big" aria-hidden="true">${cxIcon(icon)}</span><h1>${esc(title)}</h1><p class="lede">${esc(msg)}</p></div>${links ? `<div class="bar center">${links}</div>` : ""}`, false), headers, status);
 }
 /** "Set a new password" form (app host, after a reset link): posts mode=set with the single-use handle. */
 function setPasswordPage({ handle, email, min, error = null, status = 200, headers }) {
   return page("Set a new password", cxShell(`<h1>Set a new password</h1><p class="lede">For ${esc(email ?? "your account")}. Use at least ${Number(min)} characters; a long passphrase is easiest.</p>${cxErr(error)}
 <form method="post" action="/auth/password"><input type="hidden" name="mode" value="set"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="email" value="${esc(email ?? "")}" autocomplete="username"><label class="fine" for="cx-newpw">New password</label><input id="cx-newpw" name="password" type="password" required minlength="${Number(min)}" maxlength="128" autocomplete="new-password" style="width:100%;min-height:44px;margin:4px 0 12px"><button class="primary" style="width:100%">Save password and sign in</button></form>`, false), headers, status);
 }
-export { MAX_CONN_PROJECTS, SCOPES, _servers, cxStart, watchedBrands, setPasswordPage, cleanConnectionName, handleOAuthHost, liveConnection, livePublisher, originFor, servers, statusPage };
+const cxPage = (...a) => page(...a);
+export { MAX_CONN_PROJECTS, SCOPES, _servers, cxErr, cxPage, cxShell, cxStart, esc, watchedBrands, setPasswordPage, cleanConnectionName, handleOAuthHost, liveConnection, livePublisher, originFor, servers, statusPage };

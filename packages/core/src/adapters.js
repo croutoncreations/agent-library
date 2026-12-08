@@ -76,7 +76,12 @@ export const noLifecycle = {
    * Every value but principal_id and created_at may be null, and all of them are untrusted: treat as plain text.
    * `stored` says whether the signup_sources row was written (best effort). Runs after the response (waitUntil).
    */
-  async accountCreated() {}
+  async accountCreated() {},
+  /**
+   * Runs on every cron tick (the Worker's scheduled event), after core's own cleanup jobs were queued, for the
+   * installation's periodic work (hosted: onboarding emails). Bounded by the installation; never throws into core.
+   */
+  async cron() {}
 };
 
 export const logMailer = { async send(m) { console.log("mail_not_sent", JSON.stringify({ to_domain: String(m?.to ?? "").split("@")[1] ?? null, subject: m?.subject ?? null })); } };
@@ -107,6 +112,17 @@ export async function notifyLater(env, hook, ...args) {
   const p = notify(env, hook, ...args);
   if (typeof env?.[WAIT_UNTIL] === "function") { env[WAIT_UNTIL](p); return null; }
   return p;
+}
+/** Work that must finish even if the client goes away (the runtime may cancel a request's work on disconnect):
+ *  registered with waitUntil when available, and awaited as usual. */
+export function keepRunning(env, p) {
+  if (typeof env?.[WAIT_UNTIL] === "function") env[WAIT_UNTIL](Promise.resolve(p).catch(() => {}));
+  return p;
+}
+/** Run work the response doesn't need after it when the runtime allows (waitUntil), else now. */
+export async function afterResponse(env, p) {
+  if (typeof env?.[WAIT_UNTIL] === "function") { env[WAIT_UNTIL](p); return; }
+  await p;
 }
 export function withAdapters(env, adapters) {
   return env && env[ADAPTERS] === adapters ? env : { ...env, [ADAPTERS]: adapters };

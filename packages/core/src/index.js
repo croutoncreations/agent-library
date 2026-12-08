@@ -1,15 +1,17 @@
 import { accountSummary } from "./account.js";
 import { cleanupDeviceRequests, deviceAction } from "./cli/device.js";
 import { handleAgentConnectPage } from "./cli/agent-connect.js";
+import { agentCatalog } from "./onboarding/agents.js";
+import { onboardingStatus, refreshWelcome, startOnboarding, updateOnboarding } from "./onboarding/service.js";
 import { TEXT_WRITE_BODY_BYTES } from "./text-limits.js";
-import { adapters, notify, resolveAdapters, withAdapters, withWaitUntil } from "./adapters.js";
+import { adapters, afterResponse, notify, resolveAdapters, withAdapters, withWaitUntil } from "./adapters.js";
 import { PASSWORD_MIN } from "./identity/password.js";
-import { browserSignInEnabled, checkEmailPage, passwordStart, signinCallback, signinChoices, signinStart } from "./identity/browser.js";
+import { appSignupRoute, browserSignInEnabled, checkEmailPage, consentSession, passwordStart, signinCallback, signinChoices, signinStart } from "./identity/browser.js";
 import { TURNSTILE_ORIGIN, turnstileSiteKey } from "./identity/turnstile.js";
 import { disableAppClient, listAppClients, registerAppClient, revokePublisher, setPublisherSharing, updateAppClient } from "./api/app-clients.js";
 import { createApiKey, listApiKeys, replaceApiKey, revokeApiKey, setApiKeyScope } from "./api/credentials.js";
 import { handleV1, isV1Path } from "./api/v1.js";
-import { authenticate, enforceRate, requireCsrf, requireHuman, sessionCookie } from "./auth.js";
+import { authenticate, enforceRate, rateLimit, requireCsrf, requireHuman, sessionCookie } from "./auth.js";
 import { exportBackup, importBackup, restoreBackup } from "./backup.js";
 import { pruneExpiredRows, reconcileUploads, recordDbSize } from "./cleanup.js";
 import { rebuildSearchIndex } from "./search/indexing.js";
@@ -160,6 +162,12 @@ async function openableProjects(ctx) {
   if (ctx.principal.kind !== "human") return ctx.grant?.project_id ? [ctx.grant.project_id] : [];
   return (await visibleProjects(ctx.env, ctx.principal.id)).map((p) => p.id);
 }
+// Per-IP limit for the app host's sign-in callback and sign-up routes (30 a minute, OAUTH_RATE_MULTIPLIER scales it as on
+// the OAuth host).
+async function authRate(env, req, k, times = 1) {
+  const mult = env.OAUTH_RATE_MULTIPLIER && /^\d{1,6}$/.test(env.OAUTH_RATE_MULTIPLIER) ? Number(env.OAUTH_RATE_MULTIPLIER) : 1;
+  await rateLimit(env, `${k}:${req.headers.get("cf-connecting-ip") ?? "local"}`, 30 * times * mult);
+}
 async function route3(req, env, url, requestId, seen = {}) {
   const path = url.pathname;
   const m = req.method;
@@ -194,11 +202,20 @@ function legalLinks(env) {
 // How this installation signs people in (public; the browser app picks its sign-in screen from it).
   if (m === "GET" && path === "/auth/methods") return json({ redirect: browserSignInEnabled(env), choices: signinChoices(env), password_min: PASSWORD_MIN, turnstile_site_key: emailTurnstile(env), legal: legalLinks(env), access: adapters(env).identity.enabled(env), local: !!env.LOCAL_DEV_LOGIN && ["localhost", "127.0.0.1"].includes(url.hostname) }, 200, { "cache-control": "no-store" });
   if ((m === "GET" || m === "POST") && path === "/auth/signin") return signinStart(req, env, url);
-  if (m === "GET" && path === "/auth/callback") return signinCallback(req, env, url);
+  if (m === "GET" && path === "/auth/callback") { await authRate(env, req, "authcb"); return signinCallback(req, env, url); }
   if (m === "POST" && path === "/auth/password") return passwordStart(req, env, url);
   if (m === "GET" && path === "/auth/check-email" && browserSignInEnabled(env)) return checkEmailPage(url);
+  if (m === "GET" && path === "/auth/consent-session" && browserSignInEnabled(env)) return consentSession(req, env, url);
+  if (path === "/auth/signup-wait.js" || path.startsWith("/auth/signup/")) {
+    // Per IP, like the OAuth host: status polls on their own counter, so a waiting tab never uses up the rest.
+    if (path.startsWith("/auth/signup/")) await authRate(env, req, path === "/auth/signup/status" ? "authsgnst" : "authsgn", path === "/auth/signup/status" ? 10 : 1);
+    const r = await appSignupRoute(req, env, url); if (r) return r;
+  }
   const origin = req.headers.get("origin");
-  if (origin && origin !== url.origin) throw new HttpError(403, "bad_origin", "Cross-origin requests are not allowed");
+  // A plain form on one of the installation's own pages posts `Origin: null` (the app sends no-referrer), so outside
+  // /api/ that counts as same-origin when the browser says so (Sec-Fetch-Site can't be set by a page), as sign-in does.
+  const nullSameOrigin = origin === "null" && !path.startsWith("/api/") && req.headers.get("sec-fetch-site") === "same-origin";
+  if (origin && origin !== url.origin && !nullSameOrigin) throw new HttpError(403, "bad_origin", "Cross-origin requests are not allowed");
   const tm = /^\/api\/transfers\/([A-Za-z0-9_-]+)$/.exec(path);
   if (tm && m === "PUT") return uploadPut(req, env, requestId, tm[1]);
   if (!path.startsWith("/api/")) return extraRoute(req, env, url, requestId, null).catch((e) => {
@@ -259,6 +276,16 @@ function legalLinks(env) {
   if (seg[0] === "invites" && seg.length === 2 && seg[1] === "accept" && m === "POST") return json(await acceptInvite(ctx, await body(req)));
   if (seg[0] === "restore" && m === "POST") return json(await restoreBackup(ctx, await body(req)), 201);
   if (seg[0] === "access" && seg.length === 1 && m === "GET") return json(await listAccess(ctx));
+  // Onboarding (docs/onboarding.md): progress is derived; POST start makes the starter project and welcome document.
+  if (seg[0] === "onboarding") {
+    const links = { appUrl: env.APP_HOST ? originFor(env.APP_HOST) : "", mcpUrl: env.MCP_HOST ? originFor(env.MCP_HOST) : "" };
+    // The welcome document's checklist is brought up to date after the response (it doesn't change the answer).
+    if (seg.length === 1 && m === "GET") { const st = await onboardingStatus(ctx); await afterResponse(env, refreshWelcome(ctx, links, st).catch((e) => console.error("onboarding_refresh_failed", e?.name ?? "Error"))); return json({ ...st, catalog: agentCatalog({ mcpUrl: links.mcpUrl, directory: st.directory }) }); }
+    if (seg.length === 1 && m === "PATCH") return json(await updateOnboarding(ctx, await body(req, 4096)));
+    // Also returns the updated status (as GET), so the page doesn't need another round trip.
+    if (seg.length === 2 && seg[1] === "start" && m === "POST") { const made = await startOnboarding(ctx, links); const st = await onboardingStatus(ctx); return json({ ...made, status: { ...st, catalog: agentCatalog({ mcpUrl: links.mcpUrl, directory: st.directory }) } }, 201); }
+    throw new HttpError(404, "not_found", "Not found");
+  }
   if (seg[0] === "connections" && seg.length === 3 && seg[2] === "revoke" && m === "POST") return json(await revokeConnectionById(ctx, str(seg[1], "connection", 80)));
   if (seg[0] === "connections" && seg.length === 3 && seg[2] === "projects" && m === "PUT") return json(await setConnectionProjects(ctx, str(seg[1], "connection", 80), await body(req)));
   if (seg[0] === "connections" && seg.length === 2 && m === "PATCH") return json(await renameConnection(ctx, str(seg[1], "connection", 80), await body(req)));
@@ -469,6 +496,8 @@ var coreWorker = {
     ctx.waitUntil(cleanupDeviceRequests(env));
     // Database size: one log line per run, optional warning at DB_SIZE_WARN_BYTES (cleanup.js recordDbSize never throws).
     ctx.waitUntil(recordDbSize(env));
+    // The installation's own periodic work (lifecycle.cron, e.g. hosted onboarding emails). A failure is only logged.
+    ctx.waitUntil(Promise.resolve().then(() => adapters(env).lifecycle.cron(env)).catch((e) => console.error("lifecycle_cron_failed", e?.name ?? "Error")));
   },
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
@@ -514,6 +543,7 @@ var coreWorker = {
   }
 };
 export { createWorker, notify };
+export { directoryLinks, markOnboardingEmail, onboardingEmailCandidates, onboardingEmailToken, onboardingEmailsOff, welcomeMarkdown } from "./onboarding/service.js";
 export { planEntitlements, workspaceUsage } from "./limits.js";
 export { applyBillingChange, linkBillingCustomer, workspaceBilling } from "./billing.js";
 export { requireWorkspaceRole } from "./tenancy.js";

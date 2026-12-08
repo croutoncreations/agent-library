@@ -13,7 +13,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { startServer, ROOT, LOCAL_CONFIG } from "./helpers.mjs";
 import { SERVER_PORTS, OIDC_OFFSET } from "./ports.mjs";
-import { browser } from "./fixtures/app-connect-harness.mjs";
+import { browser, consentGet } from "./fixtures/app-connect-harness.mjs";
 import { buildWorker } from "../scripts/build.mjs";
 
 const require = createRequire(import.meta.url);
@@ -157,7 +157,7 @@ test("assistant sign-up: an account created on the connect page records the assi
   const b = browser();
   const q = new URLSearchParams({ response_type: "code", client_id: reg.client_id, redirect_uri: "https://assistant.example.com/cb", scope: "agentlib:read", state: "st1",
     resource: `${MCP}/mcp`, code_challenge: s256(b64u(randomBytes(32))), code_challenge_method: "S256" });
-  let r = await b.go(`${MCP}/authorize?${q}`);
+  let r = await consentGet(b, `${MCP}/authorize?${q}`);
   const page = await r.text();
   const handle = page.match(/name="handle" value="([^"]+)"/)[1];
   // An unverified app's consent page asks to continue past the warning first.

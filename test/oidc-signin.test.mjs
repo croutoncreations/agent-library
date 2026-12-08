@@ -8,7 +8,7 @@ import { generateKeyPairSync, createSign, createHash, randomBytes } from "node:c
 import { execFileSync } from "node:child_process";
 import { startServer, ROOT, LOCAL_CONFIG } from "./helpers.mjs";
 import { SERVER_PORTS, OIDC_OFFSET } from "./ports.mjs";
-import { browser } from "./fixtures/app-connect-harness.mjs";
+import { browser, consentGet } from "./fixtures/app-connect-harness.mjs";
 
 const PORT = SERVER_PORTS["oidc-signin"], IDP_PORT = PORT + OIDC_OFFSET;
 const APP = `http://localhost:${PORT}`, MCP = `http://127.0.0.1:${PORT}`, IDP = `http://127.0.0.1:${IDP_PORT}`;
@@ -181,7 +181,7 @@ test("consent sign-in for ChatGPT/Claude uses the same accounts (no 'unique owne
   const reg = await (await fetch(`${MCP}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "synthetic agent", redirect_uris: ["http://127.0.0.1:5998/cb"], token_endpoint_auth_method: "none" }) })).json();
   const b = browser(); const verifier = b64u(randomBytes(48));
   const q = new URLSearchParams({ response_type: "code", client_id: reg.client_id, redirect_uri: "http://127.0.0.1:5998/cb", scope: "agentlib:read offline_access", state: "st1", resource: `${MCP}/mcp`, code_challenge: s256(verifier), code_challenge_method: "S256" });
-  let r = await b.go(`${MCP}/authorize?${q}`);
+  let r = await consentGet(b, `${MCP}/authorize?${q}`);
   const handle = (await r.text()).match(/name="handle" value="([^"]+)"/)[1];
   r = await b.go(`${MCP}/authorize`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ handle, step: "signin", decision: "approve" }).toString() });
   assert.equal(new URL(r.headers.get("location")).origin, IDP);
@@ -192,7 +192,7 @@ test("consent sign-in for ChatGPT/Claude uses the same accounts (no 'unique owne
   // Someone without an account and outside the allowlist gets a clear refusal, not someone else's projects.
   next = { sub: "u-nobody", email: "nobody@elsewhere.example", email_verified: true };
   const b2 = browser();
-  r = await b2.go(`${MCP}/authorize?${q}`);
+  r = await consentGet(b2, `${MCP}/authorize?${q}`);
   const h2 = (await r.text()).match(/name="handle" value="([^"]+)"/)[1];
   r = await b2.go(`${MCP}/authorize`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ handle: h2, step: "signin", decision: "approve" }).toString() });
   r = await b2.go((await fetch(r.headers.get("location"), { redirect: "manual" })).headers.get("location"));
