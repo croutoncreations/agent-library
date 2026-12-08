@@ -2311,10 +2311,16 @@ async function viewWelcome(pick) {
   }
   if (!alive || !S.me || S.me.id !== uid) return;
   doneLoading(body);
-  // The starter project and welcome document come first, so an agent has somewhere to save.
+  // The starter project and welcome document, so an agent has somewhere to save. Made behind the agent picker (it takes
+  // a second or two the first time); connecting waits for it, so the connect page never makes a second project.
+  var starting = null;
   if (!d.steps.project && !d.welcome) {
-    try { var st = await api("POST", "/api/onboarding/start", {}); d = ONB.data = st.status; ONB.at = Date.now(); } catch (e) { showMsg(msg, "Your starter project couldn't be created: " + (e.message || "error") + ". You can still connect an agent."); }
-    if (!alive) return;
+    starting = api("POST", "/api/onboarding/start", {}).then(function (st) {
+      ONB.data = st.status; ONB.at = Date.now();
+      if (!alive) return;
+      d = st.status;
+      var bar = body.querySelector(".onb-progress"); if (bar) bar.replaceWith(onbProgress(d.steps));
+    }, function (e) { if (alive) showMsg(msg, "Your starter project couldn't be created: " + (e.message || "error") + ". You can still connect an agent."); });
   }
   var cat = d.catalog || [];
   var byKey = {}; cat.forEach(function (a) { byKey[a.key] = a; });
@@ -2351,6 +2357,7 @@ async function viewWelcome(pick) {
   // Step 2: connect it. The page checks for a new connection every few seconds while it's open.
   function drawConnect() {
     var a = byKey[chosen]; if (!a) return drawPicker();
+    if (starting) { var wait = starting, sk = h("ul", { class: "onb-card" }); starting = null; body.replaceChildren(head("Connect " + a.name), onbProgress(d.steps), msg, sk); skeletonRows(sk, 2); return wait.then(function () { if (alive) drawConnect(); }); }
     clearTimeout(timer);
     var status = h("p", { class: "onb-wait", role: "status", "aria-live": "polite" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Waiting for " + a.name + " to connect…");
     // "I've connected it" sits with the waiting line (the page also notices by itself).

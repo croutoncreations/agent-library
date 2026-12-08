@@ -153,6 +153,8 @@ test('browser: a new direct sign-up lands in guided setup, connects an agent and
     await page.setCookie({ name: h.cookie.split('=')[0], value: h.cookie.slice(h.cookie.indexOf('=') + 1), domain: 'localhost', path: '/' });
     await page.goto(APP + '/#/');
     await page.waitForFunction(() => location.hash === '#/welcome' && document.querySelector('.onb-grid'));
+    // The picker shows at once; the starter project is made behind it and step 1 ticks when it's ready.
+    await page.waitForFunction(() => document.querySelector('.onb-progress li.done'), { timeout: 15000 });
     const names = await page.$$eval('.onb-agent strong', (x) => x.map((e) => e.textContent));
     assert.deepEqual(names.slice(0, 3), ['ChatGPT', 'Claude', 'Claude Code']);
     assert.ok(names.includes('Instinct'));
