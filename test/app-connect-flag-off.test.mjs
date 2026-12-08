@@ -78,7 +78,7 @@ const CHROME = process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Conte
 const PUPPETEER = `${process.env.HOME}/.npm-packages/lib/node_modules/puppeteer`;
 const haveChrome = existsSync(CHROME) && existsSync(PUPPETEER);
 
-test("browser: the feature probe is 404 with the flag off, and Upload file offers only media and PDF", { skip: !haveChrome && "Chrome not installed" }, async () => {
+test("browser: the feature probe is 404 with the flag off, and Upload file's help no longer offers CSV or JSON", { skip: !haveChrome && "Chrome not installed" }, async () => {
   assert.equal((await owner.req("GET", "/api/projects/off-test/artifacts?kind=csv")).status, 404, "kind filter is App Connect only");
   const browser = await createRequire(import.meta.url)(PUPPETEER).launch({ executablePath: CHROME, headless: true, args: ["--no-first-run"] });
   try {
@@ -86,7 +86,8 @@ test("browser: the feature probe is 404 with the flag off, and Upload file offer
     const [cn, cv] = owner.cookie.split("="); await page.setCookie({ name: cn, value: cv, url: APP });
     await page.goto(`${APP}/#/p/off-test`); await page.waitForSelector(".list li");
     await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Upload file").click());
-    await page.waitForFunction(() => { const i = document.querySelector('input[type=file][aria-label="File to upload"]'); return i && !/\.csv/.test(i.accept); }, { polling: 100, timeout: 10000 });
+    // New uploads have no type filter (any file is accepted; other types are kept as downloads): wait for the help text.
+    await page.waitForFunction(() => { const i = document.querySelector('input[type=file][aria-label="File to upload"]'); return i && i.accept === "" && !/CSV|JSON/.test(i.closest(".card").querySelector("p").textContent); }, { polling: 100, timeout: 10000 });
     const help = await page.evaluate(() => document.querySelector('input[type=file][aria-label="File to upload"]').closest(".card").querySelector("p").textContent);
     assert.doesNotMatch(help, /CSV|JSON/);
   } finally { await browser.close(); }

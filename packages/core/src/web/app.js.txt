@@ -2796,15 +2796,18 @@ function dataFilesEnabled(pid) {
     .then(function () { dataFilesOn = true; return true; }, function (e) { if (e.status === 404 || e.status === 400) return false; delete dataFilesP[pid]; return null; });
   return dataFilesP[pid];
 }
-// accept: "all" (new items: media, PDF, CSV, JSON), "binary" (replace a media/PDF file), "csv" or "json" (replace a data file).
+// accept: "all" (new items: any file; media, PDF, CSV and JSON are previewed, anything else is kept as a download),
+// "binary" (replace a media/PDF file), "csv" or "json" (replace a data file). A new upload has no type filter: the server
+// accepts any file (other types are stored as application/octet-stream, download-only), and on phones an accept list
+// hides every other file from the picker.
 function uploadForm(pid, target, onDone, accept, folderId) {
   accept = accept || "binary";
   var msg = h("p", { class: "msg", role: "status" });
-  var file = h("input", { type: "file", "aria-label": "File to upload", accept: accept === "all" ? BINARY_ACCEPT + "," + DATA_ACCEPT.csv + "," + DATA_ACCEPT.json : accept === "binary" ? BINARY_ACCEPT : DATA_ACCEPT[accept] });
+  var file = h("input", { type: "file", "aria-label": "File to upload", accept: accept === "all" ? null : accept === "binary" ? BINARY_ACCEPT : DATA_ACCEPT[accept] });
   var title = target ? null : h("input", { type: "text", placeholder: "Title (defaults to file name)", "aria-label": "Title", maxLength: 200 });
   var btn = h("button", { type: "submit" }, target ? "Upload new version" : "Upload");
   var keys = {}, dataOff = false;
-  if (accept === "all") dataFilesEnabled(pid).then(function (on) { if (on === false) { dataOff = true; file.accept = BINARY_ACCEPT; } });
+  if (accept === "all") dataFilesEnabled(pid).then(function (on) { if (on === false) dataOff = true; });
   var form = h("form", { class: "row", onsubmit: async function (e) {
     e.preventDefault();
     var f = file.files && file.files[0];
@@ -2994,7 +2997,7 @@ async function viewList(pid, trash, fid) {
     // The file size limit is the workspace plan's (usage endpoint: file_bytes); without it, no number.
     var upHelp = h("p", { class: "muted small" }), fileMax = null, dataOn = true;
     function drawUpHelp() {
-      upHelp.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM) or PDF" + (fileMax ? ", up to " + fmtBytes(fileMax).replace(".0 ", " ") : "") + "." + (dataOn ? " CSV or JSON data files (UTF-8), up to 10 MB." : "");
+      upHelp.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM), PDF or other files" + (fileMax ? ", up to " + fmtBytes(fileMax).replace(".0 ", " ") : "") + ". Other file types are kept as downloads (not previewed)." + (dataOn ? " CSV or JSON data files (UTF-8), up to 10 MB." : "");
     }
     drawUpHelp();
     dataFilesEnabled(pid).then(function (on) { if (on === false) { dataOn = false; drawUpHelp(); } });

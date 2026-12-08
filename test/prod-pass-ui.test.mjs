@@ -86,3 +86,32 @@ test("Connections tabs: every tab is visible without sideways scrolling at 390 a
   const wide = await tabRowFits('nav.tabs[aria-label="Connection types"]');
   assert.deepEqual([wide.outside, wide.rows], [[], 1], "one row on a desktop");
 });
+
+test("upload help is true: other file types are kept as downloads; the picker doesn't filter them out, and one uploads", { skip }, async () => {
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = join(tmpdir(), "al-prod-pass-ui"); mkdirSync(dir, { recursive: true });
+  const exe = join(dir, "qa-note.exe"); writeFileSync(exe, "synthetic qa note\n");
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/p/ppq`); await page.waitForSelector(".list li");
+  await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Upload file").click());
+  const input = await page.waitForSelector('input[type=file][aria-label="File to upload"]', { visible: true });
+  const help = () => page.evaluate(() => document.querySelector('input[type=file][aria-label="File to upload"]').closest(".card").querySelector("p").textContent);
+  // The size limit is the workspace plan's (25 MB by default here), shown once the usage endpoint answers.
+  await page.waitForFunction(() => /up to 25 MB\./.test(document.querySelector('input[type=file][aria-label="File to upload"]').closest(".card").querySelector("p").textContent));
+  const text = await help();
+  assert.match(text, /^Images \(PNG, JPEG, WebP, GIF\), videos \(MP4, WebM\), PDF or other files, up to 25 MB\./);
+  assert.match(text, /Other file types are kept as downloads \(not previewed\)\./);
+  assert.match(text, /CSV or JSON data files \(UTF-8\), up to 10 MB\./);
+  assert.equal(await input.evaluate((i) => i.accept), "", "no type filter on a new upload");
+  await input.uploadFile(exe);
+  await page.evaluate(() => document.querySelector('input[type=file][aria-label="File to upload"]').closest("form").querySelector("button[type=submit]").click());
+  await page.waitForFunction(() => /Uploaded revision 1/.test(document.querySelector('input[type=file][aria-label="File to upload"]').closest("form").nextElementSibling.textContent));
+  const list = (await owner.req("GET", "/api/projects/ppq/artifacts")).body.artifacts;
+  const up = list.find((a) => a.title === "qa-note.exe");
+  assert.ok(up, "uploaded as a document");
+  const raw = await owner.req("GET", `/api/projects/ppq/artifacts/${up.id}/content`, undefined, { binary: true });
+  assert.equal(raw.status, 200);
+  assert.equal(raw.headers.get("content-type"), "application/octet-stream", "kept as a download");
+});
