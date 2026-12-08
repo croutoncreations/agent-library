@@ -188,16 +188,32 @@ test("the hold after a failed password replacement doesn't expire; a later sign-
   assert.equal(rotations.length, 2);
 });
 
-test("a token for another address whose replacement fails holds the address that was confirmed too (never shown)", async () => {
-  const t = setup({ rotationFails: true });
-  const state = await t.askLink("mine@example.test");
-  t.links.set("pkce_theirs", "theirs@example.test");
-  const r = await t.go(`/auth/callback?state=${state}&token_hash=pkce_theirs`);
+test("reversed roles: someone else's token on a link asked for victim@ whose replacement fails holds only the address it confirmed (never shown); victim@'s password and later sign-ins are untouched", async () => {
+  const rotations = [];
+  const t = setup({ rotationFails: true, rotate: async (email) => { rotations.push(email); } });
+  // The attacker asks for a link for the victim (unproven), then opens the callback with their own sign-up token.
+  const state = await t.askLink("victim2@example.test");
+  t.links.set("pkce_attacker", "attacker2@example.test");
+  const r = await t.go(`/auth/callback?state=${state}&token_hash=pkce_attacker`);
   assert.equal(r.status, 502);
-  assert.doesNotMatch(await r.text(), /theirs@example/);
+  assert.doesNotMatch(await r.text(), /attacker2@example|victim2@example/);
   const sha = async (v) => Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v))).toString("hex");
-  const keys = t.holds().map((h) => h.k).sort();
-  assert.deepEqual(keys, [`pwhold:${await sha("mine@example.test")}`, `pwhold:${await sha("theirs@example.test")}`].sort());
+  assert.deepEqual(t.holds().map((h) => h.k), [`pwhold:${await sha("attacker2@example.test")}`], "only the address that was verified");
+  // The victim's own password still signs in.
+  t.jar.clear();
+  const pw = await t.go("/auth/password", { method: "POST", headers: { origin: APP, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ mode: "signin", email: "victim2@example.test", password: "victim's own passphrase" }).toString() });
+  assert.equal(pw.status, 302);
+  // The victim's next link sign-in doesn't touch their password (no hold of theirs: no retry).
+  t.jar.clear();
+  const s2 = await t.askLink("victim2@example.test");
+  assert.equal((await t.go(`/auth/callback?state=${s2}&code=code-victim2@example.test`)).status, 302);
+  assert.deepEqual(rotations, []);
+  // The confirmed address's own next sign-in is the one that retries (its hold came from its own confirmation).
+  t.jar.clear();
+  const s3 = await t.askLink("attacker2@example.test");
+  assert.equal((await t.go(`/auth/callback?state=${s3}&code=code-attacker2@example.test`)).status, 302);
+  assert.deepEqual(rotations, ["attacker2@example.test"]);
+  assert.equal(t.holds().length, 0);
 });
 
 test("a password sign-in whose grant succeeded while a hold was placed gets no session (app host and consent page)", async () => {
