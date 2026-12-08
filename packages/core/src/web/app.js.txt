@@ -5095,7 +5095,10 @@ function renderMarkdownEditor(A, data, ui) {
   A.reload = async function () {
     var my = ++readSeq;
     var r = await api("GET", A.base);
-    if (my === readSeq || r.revision.rev >= A.rev) { A.meta = r.artifact; ui.fillMeta(); drawUpdated(); }
+    // Same rule as refresh(): never older than a read already applied, nor than the shown revision.
+    if (my < appliedSeq || r.revision.rev < A.rev) return;
+    appliedSeq = my;
+    A.meta = r.artifact; ui.fillMeta(); drawUpdated();
     // Text typed meanwhile (e.g. during a restore) is never replaced: it stays, with its draft, and saving it opens
     // the conflict view, as for any newer revision found by a refresh.
     if (isDirty() || D.conflict) {
