@@ -8,7 +8,13 @@ import { moduleScript } from "./module-source.mjs";
 
 const { renderMarkdown } = new Function("__name", moduleScript("packages/core/src/markdown.js") + "; return { renderMarkdown };")((f) => f);
 const A = (href, text = href) => `<a href="${href}" rel="noopener noreferrer nofollow" target="_blank">${text}</a>`;
-const table = (rows) => { for (const [md, want] of rows) assert.equal(renderMarkdown(md), want, JSON.stringify(md)); };
+const table = (rows, image) => {
+  for (const [md, want] of rows) {
+    const html = renderMarkdown(md, image);
+    assert.equal(html, want, JSON.stringify(md));
+    assert.doesNotMatch(html, /\u0000/, `no NUL or leftover placeholder: ${JSON.stringify(md)}`);
+  }
+};
 
 test("inline: emphasis with * and _, strong with ** and __, strikethrough with ~~", () => table([
   ["_italic_", "<p><em>italic</em></p>"],
@@ -118,7 +124,8 @@ test("pathological inputs (~200KB) render in well under a second", () => {
     urls: "https://a.b/(".repeat(N / 13), urlParens: "https://a.b/" + ")".repeat(N), backticks: "`a".repeat(N / 2),
     backslashes: "\\".repeat(N), nest: Array.from({ length: N / 100 }, (_, k) => " ".repeat(k % 200) + "- x").join("\n"),
     quotes: "> a\n".repeat(N / 4), blanksInList: "- a" + "\n".repeat(N) + "x", hrLike: "- ".repeat(N / 2) + "x",
-    taskLike: "- [ ] ".repeat(N / 6), dashes: "a\n---\n".repeat(N / 6), indentedContinuation: "- a\n" + "  b\n".repeat(N / 4),
+    taskLike: "- [ ] ".repeat(N / 6), deepQuotes: ">".repeat(N), quoteLadder: Array.from({ length: N / 50 }, (_, k) => ">".repeat(k % 40) + " x").join("\n"),
+    tabNest: Array.from({ length: N / 100 }, (_, k) => "\t".repeat(k % 50) + "- x").join("\n"), nuls: "\u0000".repeat(N), dashes: "a\n---\n".repeat(N / 6), indentedContinuation: "- a\n" + "  b\n".repeat(N / 4),
   };
   for (const [name, md] of Object.entries(inputs)) {
     const t0 = performance.now();
@@ -127,3 +134,41 @@ test("pathological inputs (~200KB) render in well under a second", () => {
     assert.ok(ms < 500, `${name}: ${ms.toFixed(0)}ms`);
   }
 });
+
+test("blockquotes: contents go through the block parser (lists, headings, fences, nested quotes)", () => table([
+  ["> **Note**\n> - point one\n> - point two", "<blockquote><p><strong>Note</strong></p>\n<ul>\n<li>point one</li>\n<li>point two</li>\n</ul></blockquote>"],
+  ["> ## Title\n> body text", "<blockquote><h2>Title</h2>\n<p>body text</p></blockquote>"],
+  ["> a\n> > b\n> c", "<blockquote><p>a</p>\n<blockquote><p>b</p></blockquote>\n<p>c</p></blockquote>"],
+  ["> ```\n> code <b>\n> ```\nafter", "<blockquote><pre><code>code &lt;b&gt;</code></pre></blockquote>\n<p>after</p>"],
+  ["> - [x] done\n>   - nested", '<blockquote><ul>\n<li class="task"><input type="checkbox" disabled checked> done\n<ul>\n<li>nested</li>\n</ul></li>\n</ul></blockquote>'],
+]));
+
+test("blockquotes: nesting is capped, deeper > markers stay text", () => {
+  const html = renderMarkdown(">".repeat(40) + " deep");
+  assert.equal((html.match(/<blockquote>/g) ?? []).length, 8);
+  assert.equal((html.match(/<\/blockquote>/g) ?? []).length, 8);
+  assert.match(html, /<p>(&gt;)+ deep<\/p>/);
+});
+
+test("lists: a leading tab indents to the next multiple of 4 (nesting and top-level items); tabs in fences are kept", () => table([
+  ["- parent\n\t- child one\n\t- child two\n- next", "<ul>\n<li>parent\n<ul>\n<li>child one</li>\n<li>child two</li>\n</ul></li>\n<li>next</li>\n</ul>"],
+  ["1. parent\n\t1. child\n2. next", "<ol>\n<li>parent\n<ol>\n<li>child</li>\n</ol></li>\n<li>next</li>\n</ol>"],
+  ["- [ ] parent\n\t- [x] child", `<ul>\n<li class="task">${CHECK} parent\n<ul>\n<li class="task">${CHECKED} child</li>\n</ul></li>\n</ul>`],
+  ["\t- a\n\t- b", "<ul>\n<li>a</li>\n<li>b</li>\n</ul>"],
+  ["- a\n  \t- deeper", "<ul>\n<li>a\n<ul>\n<li>deeper</li>\n</ul></li>\n</ul>"],
+  ["```\n\tx\ty\n```", "<pre><code>\tx\ty</code></pre>"],
+]));
+
+test("source NULs are neutralised everywhere and no placeholder survives into the output", () => table([
+  ["a\u0000b", "<p>a\uFFFDb</p>"],
+  ["```\na\u0000b\n```", "<pre><code>a\uFFFDb</code></pre>"],
+  ["# h\u00000\u0000", "<h1>h\uFFFD0\uFFFD</h1>"],
+  ["[x](https://e.com/![`c`](art_i))", '<p><a href="https://e.com/![`c`](art_i)" rel="noopener noreferrer nofollow" target="_blank">x</a></p>'],
+  ["![`a` b](art_i) and [`c`](https://e.com/`d`)", '<p><img src="/i/art_i" alt="a b" loading="lazy" data-artifact="art_i"> and <a href="https://e.com/`d`" rel="noopener noreferrer nofollow" target="_blank"><code>c</code></a></p>'],
+], (ref) => ({ mime: "image/png", url: "/i/" + ref })));
+
+test("escaping: image alt text and setext heading text are escaped", () => table([
+  ['![<b>"x\'](art_a)', '<p><img src="/i/art_a" alt="&lt;b&gt;&quot;x&#39;" loading="lazy" data-artifact="art_a"></p>'],
+  ['![<b>"x](https://e.com/a.png)', "<p>[image: &lt;b&gt;&quot;x]</p>"],
+  ["<script>x</script>\n---", "<h2>&lt;script&gt;x&lt;/script&gt;</h2>"],
+], (ref) => ({ mime: "image/png", url: "/i/" + ref })));
