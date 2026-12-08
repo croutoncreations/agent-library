@@ -124,6 +124,8 @@ async function holdRequests(match) {
   return {
     held,
     async release() { holding = false; held.splice(0).forEach((r) => r.continue()); },
+    // Answers the held requests with a given JSON body (e.g. the list as it was earlier), then lets later ones through.
+    async respondWith(json) { holding = false; held.splice(0).forEach((r) => r.respond({ status: 200, contentType: "application/json", body: JSON.stringify(json) })); },
     async stop() { held.splice(0).forEach((r) => r.continue()); page.off("request", on); await page.setRequestInterception(false); },
   };
 }
@@ -180,6 +182,66 @@ test("an open restore confirmation (details and version) survives a background r
   await page.click(".inline-confirm button.confirm-go");
   await page.waitForFunction(() => /Restored version 2 as version 4/.test(document.querySelector(".vh .msg").textContent));
   assert.equal((await owner.req("GET", docUrl(id))).body.body, "one\ntwo");
+});
+
+test("a restore confirmed while History is still loading shows the restored version once that load ends (stale list answered last)", { skip }, async () => {
+  const id = await threeVersions("Mid-load");
+  const mv = (await owner.req("GET", docUrl(id))).body.artifact.meta_version;
+  assert.equal((await owner.req("PATCH", docUrl(id), { expected_meta_version: mv, title: "Mid-load renamed" })).status, 200);
+  const path = (r) => new URL(r.url()).pathname;
+  const historyGet = (r) => r.method() === "GET" && path(r) === docUrl(id) + "/history" && !new URL(r.url()).search;
+  const diffGet = (r) => r.method() === "GET" && path(r) === docUrl(id) + "/diff";
+  // The page's own first-page list request is GET <doc>/history (no query); the owner's read of it is the same JSON.
+  const latest = async () => (await owner.req("GET", docUrl(id) + "/history")).body;
+  // The page has handled the restore's answer and asked History to reload (restoreMeta: fillMeta() shows the restored
+  // title just before its load(); restoreRev: A.reload() shows "Saved - rev N" just before its load()).
+  const restoredTitle = () => page.waitForFunction(() => document.querySelector("main h1")?.textContent === "Mid-load");
+  const restoredRev = (n) => page.waitForFunction((n) => document.querySelector(".status")?.textContent === "Saved - rev " + n, {}, n);
+  const waitHeld = async (h) => { for (let i = 0; i < 200 && !h.held.length; i++) await sleep(25); assert.equal(h.held.length, 1, "the load's request is held"); };
+  const confirm = async () => { await page.waitForSelector(".inline-confirm button.confirm-go"); await page.evaluate(() => document.querySelector(".inline-confirm button.confirm-go").click()); };
+  // A fresh document view each time (going to the same URL again would only be a same-document fragment change).
+  const openFresh = async () => { await page.goto(`${APP}/#/p/lqa`); await page.waitForSelector("main h1"); await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`); };
+  const clickRestoreVersion = () => page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
+
+  // 1-2. History shown again (a second load) while the person restores details, then a version: that load's list
+  // is answered with the list as it was BEFORE the restore, after the restore is done, so it is drawn last.
+  for (const kind of ["details", "version"]) {
+    await openFresh();
+    await page.waitForSelector(".vh-body .muted.small");
+    await page.waitForSelector(`.vh-row[data-meta="${mv}"] button`);
+    await page.waitForNetworkIdle({ idleTime: 300 });
+    const before = await latest();
+    const want = kind === "details" ? `.vh-row[data-meta="${before.meta_versions[0].version + 1}"]` : `.vh-row[data-rev="${before.revisions[0].rev + 1}"]`;
+    const held = await holdRequests(historyGet);
+    try {
+      await tab("History");
+      await waitHeld(held);
+      if (kind === "details") await page.evaluate((n) => document.querySelector(`.vh-row[data-meta="${n}"] button`).click(), mv);
+      else await clickRestoreVersion();
+      await confirm();
+      if (kind === "details") await restoredTitle(); else await restoredRev(before.revisions[0].rev + 1);
+      await held.respondWith(before);
+    } finally { await held.stop(); }
+    await page.waitForSelector(want, { timeout: 10000 });
+  }
+  // 3. The first load after opening the document: the list is drawn and version 2 opened, but the load still waits
+  // for version 2's comparison; a restore confirmed then must still show up.
+  {
+    const before = await latest();
+    const held = await holdRequests(diffGet);
+    try {
+      await openFresh();
+      await waitHeld(held);
+      await page.waitForFunction(() => [...document.querySelectorAll(".vh-detail button")].some((b) => b.textContent === "Restore this version"));
+      await clickRestoreVersion();
+      await confirm();
+      await restoredRev(before.revisions[0].rev + 1);
+      await held.release();
+    } finally { await held.stop(); }
+    await page.waitForSelector(`.vh-row[data-rev="${before.revisions[0].rev + 1}"]`, { timeout: 10000 });
+  }
+  const end = await latest();
+  assert.equal(end.meta_versions[0].title, "Mid-load");
 });
 
 test("a restore confirmed after the document changed underneath (another writer, picked up by a refresh) is refused", { skip }, async () => {
@@ -248,6 +310,27 @@ test("text typed while a restore is being saved is kept (not replaced by the res
     await page.waitForSelector("#conflict-mine");
     assert.match(await page.$eval("#conflict-mine", (t) => t.value), /TYPED/);
   } finally { await reqs.stop(); }
+});
+
+test("after a reload, restoring the saved scroll position stops once something else scrolls the page (it doesn't pull the page back)", { skip }, async () => {
+  const uid = (await owner.req("GET", "/api/me")).body.principal.id;
+  const p2 = await browser.newPage();
+  try {
+    await p2.setViewport({ width: 1280, height: 700 });
+    // As after a reload: a saved scroll position the page can't reach yet, so the app keeps retrying it for ~2s.
+    // (The page is made tall so the retries really move it.)
+    await p2.evaluateOnNewDocument((key) => {
+      try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), hash: location.hash, y: 100000 })); } catch (e) {}
+      document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.minHeight = "20000px"; });
+    }, "al:resume:" + uid);
+    await p2.goto(`${APP}/#/p/lqa/a/${DOC}`);
+    await p2.waitForSelector(".doc-meta");
+    await p2.waitForFunction(() => window.scrollY > 1000, { timeout: 1500 });
+    // Something else scrolls the page (the person, or a control scrolled into view): it must stay where it was put.
+    await p2.evaluate(() => window.scrollTo(0, 0));
+    await sleep(500);
+    assert.ok(await p2.evaluate(() => window.scrollY) < 10, "the page was not pulled back to the saved position");
+  } finally { await p2.close(); }
 });
 
 test("a project root with only folders says there are no documents here (not a blank area, not 'project is empty')", { skip }, async () => {
