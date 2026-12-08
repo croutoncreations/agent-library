@@ -168,6 +168,8 @@ var SETEXT_H2 = /^ {0,3}-{3,}[ \t]*$/;
 var LIST_ITEM = /^([ \t]*)(?:([-*])|(\d{1,9})\.)[ \t]+(.*)$/;
 var TASK = /^\[([ xX])\](?:[ \t]+|$)/;
 var BLOCKQUOTE = /^ {0,3}> ?/;
+// Quote contents are parsed as blocks again; beyond this depth a ">" line is plain text (bounded work and output).
+var QUOTE_MAX_DEPTH = 8;
 // Nesting deeper than this continues at the deepest level (bounded output and no deep recursion in the browser).
 var LIST_MAX_DEPTH = 16;
 // A nested list starts when an item is indented at least 2 spaces more than its parent's marker.
@@ -179,10 +181,12 @@ function indentWidth(lead) {
   return w;
 }
 function renderMarkdown(src, image) {
-  const inline_ = (s) => inline(s, image);
-  const tableBudget = { cells: TABLE_MAX_CELLS };
   // Source NULs would collide with inline()'s placeholders; they are replaced once here, for every block including fences.
   const lines = src.replace(/\0/g, "\uFFFD").replace(/\r\n?/g, "\n").split("\n");
+  return renderBlocks(lines, { inline_: (s) => inline(s, image), tableBudget: { cells: TABLE_MAX_CELLS } }, 0);
+}
+function renderBlocks(lines, ctx, depth) {
+  const { inline_, tableBudget } = ctx;
   // Entries are HTML strings, or list items ({ task, lines, close }) rendered at the end so continuation lines can join them.
   const out2 = [];
   const lists = [];
@@ -261,17 +265,13 @@ function renderMarkdown(src, image) {
       flush();
     } else if (lists.length && /^[ \t]/.test(line)) {
       lists[lists.length - 1].item.lines.push(line.trim());
-    } else if (BLOCKQUOTE.test(line)) {
+    } else if (depth < QUOTE_MAX_DEPTH && BLOCKQUOTE.test(line)) {
       flush();
       closeLists();
-      const paras = [[]];
-      for (; i < lines.length && BLOCKQUOTE.test(lines[i]); i++) {
-        const text = lines[i].replace(BLOCKQUOTE, "");
-        if (text.trim() === "") { if (paras[paras.length - 1].length) paras.push([]); }
-        else paras[paras.length - 1].push(text);
-      }
+      const inner = [];
+      for (; i < lines.length && BLOCKQUOTE.test(lines[i]); i++) inner.push(lines[i].replace(BLOCKQUOTE, ""));
       i--;
-      out2.push(`<blockquote>${paras.filter((p) => p.length).map((p) => `<p>${inline_(p.join(" "))}</p>`).join("\n")}</blockquote>`);
+      out2.push(`<blockquote>${renderBlocks(inner, ctx, depth + 1)}</blockquote>`);
     } else {
       closeLists();
       para.push(line);
