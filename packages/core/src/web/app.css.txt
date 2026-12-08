@@ -849,3 +849,7 @@ button.cx-go{font-size:16px;padding:12px 22px;min-height:48px}
 .cx-done{text-align:center;padding:20px 8px}
 .cx-done-icon{display:inline-flex;width:56px;height:56px;border-radius:50%;align-items:center;justify-content:center;background:var(--ok-bg);color:var(--ok);margin-bottom:6px}
 .cx-done-icon svg{width:30px;height:30px;stroke:currentColor;fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+/* In-page confirmation (web/app.js.txt: inlineConfirm) */
+.inline-confirm{flex-basis:100%;width:100%;margin:8px 0;padding:12px 14px;border:1px solid var(--line2);border-radius:var(--r3);background:var(--card)}
+.inline-confirm p{margin:0 0 8px}
+.inline-confirm .row{margin:0}
