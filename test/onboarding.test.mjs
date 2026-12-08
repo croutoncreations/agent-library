@@ -55,7 +55,9 @@ test('progress is derived from real data; the welcome document ticks itself and 
   const a = await h.req('POST', '/api/onboarding/start', {});
   assert.equal(a.status, 201, JSON.stringify(a.body));
   const again = await h.req('POST', '/api/onboarding/start', {});
-  assert.deepEqual(again.body, a.body, 'start is idempotent');
+  assert.deepEqual([again.body.project_id, again.body.artifact_id], [a.body.project_id, a.body.artifact_id], 'start is idempotent');
+  assert.equal(a.body.status.steps.project, true, 'start returns the updated status, so the page needs no second load');
+  assert.ok(a.body.status.catalog.length > 0);
   const projects = (await h.req('GET', '/api/projects')).body.projects;
   assert.deepEqual(projects.map((p) => p.title), ['Agent Artifacts']);
   const pid = a.body.project_id, wid = a.body.artifact_id;
@@ -85,6 +87,8 @@ test('progress is derived from real data; the welcome document ticks itself and 
   assert.deepEqual(st.steps, { project: true, agent: true, first_save: true, second_agent: false });
   assert.equal(st.last_save.title, 'Hello');
   assert.equal(st.last_save.agent, 'Synthetic agent one');
+  // The checklist is updated after the response (waitUntil), so give it a moment.
+  for (let i = 0; i < 50 && !/\[x\] Have an agent save its first document/.test(JSON.stringify(await doc())); i++) await new Promise((r) => setTimeout(r, 100));
   assert.match(JSON.stringify(await doc()), /\[x\] Have an agent save its first document/);
 
   // The person edits the document: it's theirs now and is never rewritten.

@@ -2302,7 +2302,8 @@ async function viewWelcome(pick) {
   shell([{ t: "Home", href: "#/" }, { t: "Get started" }], body);
   skeletonRows(body, 3);
   var d;
-  try { d = await onbLoad(true); } catch (e) {
+  // Home just loaded it when it sent a new sign-up here, so a fresh copy is reused (onbLoad keeps it 5 s).
+  try { d = await onbLoad(false); } catch (e) {
     if (!alive) return;
     doneLoading(body);
     body.replaceChildren(stateBox("error", "alert", "Setup couldn't load", "Check your connection and try again.", h("button", { type: "button", class: "secondary", onclick: function () { viewWelcome(pick); } }, icon("refresh"), "Try again")));
@@ -2312,7 +2313,7 @@ async function viewWelcome(pick) {
   doneLoading(body);
   // The starter project and welcome document come first, so an agent has somewhere to save.
   if (!d.steps.project && !d.welcome) {
-    try { await api("POST", "/api/onboarding/start", {}); d = await onbLoad(true); } catch (e) { showMsg(msg, "Your starter project couldn't be created: " + (e.message || "error") + ". You can still connect an agent."); }
+    try { var st = await api("POST", "/api/onboarding/start", {}); d = ONB.data = st.status; ONB.at = Date.now(); } catch (e) { showMsg(msg, "Your starter project couldn't be created: " + (e.message || "error") + ". You can still connect an agent."); }
     if (!alive) return;
   }
   var cat = d.catalog || [];

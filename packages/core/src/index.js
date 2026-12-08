@@ -4,7 +4,7 @@ import { handleAgentConnectPage } from "./cli/agent-connect.js";
 import { agentCatalog } from "./onboarding/agents.js";
 import { onboardingStatus, refreshWelcome, startOnboarding, updateOnboarding } from "./onboarding/service.js";
 import { TEXT_WRITE_BODY_BYTES } from "./text-limits.js";
-import { adapters, notify, resolveAdapters, withAdapters, withWaitUntil } from "./adapters.js";
+import { adapters, afterResponse, notify, resolveAdapters, withAdapters, withWaitUntil } from "./adapters.js";
 import { PASSWORD_MIN } from "./identity/password.js";
 import { appSignupRoute, browserSignInEnabled, checkEmailPage, consentSession, passwordStart, signinCallback, signinChoices, signinStart } from "./identity/browser.js";
 import { TURNSTILE_ORIGIN, turnstileSiteKey } from "./identity/turnstile.js";
@@ -279,9 +279,11 @@ function legalLinks(env) {
   // Onboarding (docs/onboarding.md): progress is derived; POST start makes the starter project and welcome document.
   if (seg[0] === "onboarding") {
     const links = { appUrl: env.APP_HOST ? originFor(env.APP_HOST) : "", mcpUrl: env.MCP_HOST ? originFor(env.MCP_HOST) : "" };
-    if (seg.length === 1 && m === "GET") { await refreshWelcome(ctx, links).catch((e) => console.error("onboarding_refresh_failed", e?.name ?? "Error")); const st = await onboardingStatus(ctx); return json({ ...st, catalog: agentCatalog({ mcpUrl: links.mcpUrl, directory: st.directory }) }); }
+    // The welcome document's checklist is brought up to date after the response (it doesn't change the answer).
+    if (seg.length === 1 && m === "GET") { const st = await onboardingStatus(ctx); await afterResponse(env, refreshWelcome(ctx, links, st).catch((e) => console.error("onboarding_refresh_failed", e?.name ?? "Error"))); return json({ ...st, catalog: agentCatalog({ mcpUrl: links.mcpUrl, directory: st.directory }) }); }
     if (seg.length === 1 && m === "PATCH") return json(await updateOnboarding(ctx, await body(req, 4096)));
-    if (seg.length === 2 && seg[1] === "start" && m === "POST") return json(await startOnboarding(ctx, links), 201);
+    // Also returns the updated status (as GET), so the page doesn't need another round trip.
+    if (seg.length === 2 && seg[1] === "start" && m === "POST") { const made = await startOnboarding(ctx, links); const st = await onboardingStatus(ctx); return json({ ...made, status: { ...st, catalog: agentCatalog({ mcpUrl: links.mcpUrl, directory: st.directory }) } }, 201); }
     throw new HttpError(404, "not_found", "Not found");
   }
   if (seg[0] === "connections" && seg.length === 3 && seg[2] === "revoke" && m === "POST") return json(await revokeConnectionById(ctx, str(seg[1], "connection", 80)));

@@ -21,14 +21,14 @@ async function stateRow(env, pid) {
  * A person's setup progress, derived from real data: { steps: { project, agent, first_save, second_agent }, connections }.
  * Exported for the installation's onboarding emails (lifecycle.cron), which have no request context.
  */
-export async function onboardingProgress(env, me, row) {
+export async function onboardingProgress(env, me, row, projects) {
   const now = Date.now();
-  row = row === undefined ? await stateRow(env, me) : row;
+  [row, projects] = await Promise.all([row === undefined ? stateRow(env, me) : row, projects ?? visibleProjects(env, me)]);
   const welcome = row?.welcome_artifact_id ?? "";
   // Projects the person can open (the same list as everywhere else), live connections they made (OAuth connections and
   // API keys) and versions written through an agent in those projects (not the welcome document).
   // One bound JSON array (json_each), so any number of projects stays within D1's 100 bound parameters.
-  const visible = JSON.stringify((await visibleProjects(env, me)).map((p) => p.id));
+  const visible = JSON.stringify(projects.map((p) => p.id));
   const counts = await env.DB.prepare(`SELECT
       (SELECT COUNT(*) FROM oauth_connections WHERE COALESCE(created_by, owner_principal_id) = ? AND revoked_at IS NULL AND expires_at > ?) AS oauth,
       (SELECT COUNT(*) FROM api_credentials WHERE COALESCE(created_by, owner_principal_id) = ? AND revoked_at IS NULL AND expires_at > ?) AS keys,
@@ -67,9 +67,9 @@ export function directoryLinks(env) {
 /** Progress for the signed-in person (derived), plus the stored choices. */
 export async function onboardingStatus(ctx) {
   requireHuman(ctx);
-  const row = await stateRow(ctx.env, ctx.principal.id);
-  const { steps, connections, lastSave } = await onboardingProgress(ctx.env, ctx.principal.id, row);
-  const signup = await signupKind(ctx.env, ctx.principal.id);
+  // The independent reads run together (this is on the first screen a new person sees, and it's polled).
+  const [row, signup, projects] = await Promise.all([stateRow(ctx.env, ctx.principal.id), signupKind(ctx.env, ctx.principal.id), visibleProjects(ctx.env, ctx.principal.id)]);
+  const { steps, connections, lastSave } = await onboardingProgress(ctx.env, ctx.principal.id, row, projects);
   let agents = [];
   try { agents = JSON.parse(row?.agents ?? "[]"); } catch {}
   return {
@@ -177,14 +177,15 @@ export async function startOnboarding(ctx, { projectTitle = "Agent Artifacts", a
  * Bring the welcome document's checklist up to date (a new version only when a box changes). Best effort: a trashed,
  * deleted or person-edited document is left alone (the person owns it once they've changed it).
  */
-export async function refreshWelcome(ctx, { appUrl = "", mcpUrl = "" } = {}) {
+export async function refreshWelcome(ctx, { appUrl = "", mcpUrl = "" } = {}, status) {
   requireHuman(ctx);
-  const row = await stateRow(ctx.env, ctx.principal.id);
+  // The caller's onboardingStatus (GET /api/onboarding already has it) saves working it out twice.
+  status = status ?? await onboardingStatus(ctx);
+  const row = status.welcome ? { welcome_project_id: status.welcome.project_id, welcome_artifact_id: status.welcome.artifact_id } : null;
   if (!row?.welcome_artifact_id) return { updated: false };
   let doc;
   try { doc = await getArtifact(ctx, row.welcome_project_id, row.welcome_artifact_id); } catch { return { updated: false }; }
   if (doc.artifact?.trashed_at) return { updated: false };
-  const status = await onboardingStatus(ctx);
   const steps = { ...status.steps, project: true };
   // Only documents still in their generated form are rewritten (any generated checklist state counts as unchanged).
   const states = [];
