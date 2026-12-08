@@ -5857,10 +5857,12 @@ function resumeApply(kind) {
     }
     if (st.edFocus) { try { ta.focus({ preventScroll: true }); } catch (e) {} }
   }
-  // Scroll after layout settles (lists and previews load asynchronously).
-  var tries = 0;
+  // Scroll after layout settles (lists and previews load asynchronously). Stops as soon as something else scrolled
+  // the page since the last try (the person, or a control scrolled into view): it never pulls the page back.
+  var tries = 0, at = null;
   (function scroll() {
-    window.scrollTo(0, st.y || 0);
+    if (at !== null && Math.abs(window.scrollY - at) > 4) return;
+    window.scrollTo(0, st.y || 0); at = window.scrollY;
     if (Math.abs(window.scrollY - (st.y || 0)) > 4 && ++tries < 20) setTimeout(scroll, 100);
   })();
   resumePending = null;
