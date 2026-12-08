@@ -376,3 +376,21 @@ test("Stop keeping a project offline asks in the page", { skip }, async () => {
     performed: async () => { await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => /No longer kept offline/.test(m.textContent))); assert.equal(await kept(), false); },
   });
 });
+
+test("Search counts results in the singular for one ('1 result shown') and the plural otherwise, with and without the some-words prefix", { skip }, async () => {
+  for (const [title, body] of [["Zephyrine one", "quillwort marmalade"], ["Zephyrine two", "quillwort"], ["Zephyrine three", "quillwort"]])
+    assert.equal((await owner.req("POST", "/api/projects/ppq/artifacts", { title, body })).status, 201);
+  await page.setViewport(DESKTOP);
+  const search = async (q) => {
+    await page.goto("about:blank"); await page.goto(`${APP}/#/search`);
+    await page.waitForSelector("input[name=query]");
+    await page.type("input[name=query]", q); await page.keyboard.press("Enter");
+    await page.waitForFunction(() => /shown|No matches/.test(document.querySelector("[role=status]")?.textContent || ""));
+    return page.$eval("[role=status]", (s) => s.textContent);
+  };
+  // The search index may take a moment after the writes: wait on the condition, not a fixed sleep.
+  const until = async (q, re) => { for (const end = Date.now() + 20000; ;) { const t = await search(q); if (re.test(t) || Date.now() > end) return t; } };
+  assert.equal(await until("marmalade", /1 result/), "1 result shown");
+  assert.equal(await until("quillwort", /3 results/), "3 results shown");
+  assert.equal(await until("marmalade nonexistentwordzz", /some of them/), "Nothing has all of those words. Showing documents with some of them: 1 result shown");
+});

@@ -1400,7 +1400,7 @@ async function viewSearch() {
           !r.indexed_body ? h("p", { class: "muted small", text: "Title match only · No indexed body" }) : null));
       });
       cursor = result.next_cursor; more.hidden = !result.has_more;
-      status.textContent = list.children.length ? (requested.some ? "Nothing has all of those words. Showing documents with some of them: " : "") + list.children.length + " results shown" + (result.has_more ? " · More available" : "") : "No matches. Try other words or choose another project.";
+      status.textContent = list.children.length ? (requested.some ? "Nothing has all of those words. Showing documents with some of them: " : "") + list.children.length + (list.children.length === 1 ? " result shown" : " results shown") + (result.has_more ? " · More available" : "") : "No matches. Try other words or choose another project.";
     } catch (e) {
       if (!alive || my !== seq) return;
       status.textContent = "Search couldn't load. " + (e.message || "Try again.");
