@@ -17,20 +17,23 @@ const skip = !haveChrome && "Chrome not installed";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let h, owner, browser, page, APP, DOC;
 const nativeDialogs = [];
-const docUrl = (id) => `/api/projects/lq/artifacts/${id}`;
+const docUrl = (id) => `/api/projects/lqa/artifacts/${id}`;
 
 before(async () => {
   h = await startAppConnectServer({ port: SERVER_PORTS["launch-qa-ui"] });
   APP = h.appUi;
   owner = await h.owner();
-  assert.equal((await owner.req("POST", "/api/projects", { id: "lq", title: "Launch QA" })).status, 201);
+  assert.equal((await owner.req("POST", "/api/projects", { id: "lqa", title: "Launch QA" })).status, 201);
   assert.equal((await owner.req("POST", "/api/projects", { id: "lq-folders", title: "Only folders" })).status, 201);
   assert.equal((await owner.req("POST", "/api/projects/lq-folders/folders", { path: "Reports/2026" })).status, 201);
-  DOC = (await owner.req("POST", "/api/projects/lq/artifacts", { title: "Plan", body: "# Plan\n\nalpha\n\n```\ncode\n```\n" })).body.artifact_id;
+  DOC = (await owner.req("POST", "/api/projects/lqa/artifacts", { title: "Plan", body: "# Plan\n\nalpha\n\n```\ncode\n```\n" })).body.artifact_id;
   // One publishing app connected twice to the same project: two connections (two publisher IDs).
   const app = await h.registerApp({ display_name: "Twice Connected", redirect_uris: ["http://localhost:5173/cb"], origins: ["http://localhost:5173"] });
-  await h.connectPublisher(app, { project_id: "lq", destination: "new", new_folder_name: "Exports" });
-  await h.connectPublisher(app, { project_id: "lq", destination: "root", resume: "new" });
+  await h.connectPublisher(app, { project_id: "lqa", destination: "new", new_folder_name: "Exports" });
+  await h.connectPublisher(app, { project_id: "lqa", destination: "root", resume: "new" });
+  // A third connection, revoked: listed, but not counted as a connection in use.
+  const gone = await h.connectPublisher(app, { project_id: "lqa", destination: "root", resume: "new" });
+  assert.equal((await owner.req("POST", `/api/publishers/${gone.publisher_id}/revoke`, {})).status, 200);
   if (!haveChrome) return;
   browser = await require(PUPPETEER).launch({ executablePath: CHROME, headless: true, args: ["--no-first-run"] });
   page = await browser.newPage();
@@ -46,7 +49,7 @@ const tab = (label) => page.evaluate((l) => [...document.querySelectorAll("[role
 const docMetaTime = () => page.$eval(".doc-meta time", (t) => Date.parse(t.dateTime));
 
 test("document header: 'updated' follows each autosave and restore without a reload", { skip }, async () => {
-  await page.goto(`${APP}/#/p/lq/a/${DOC}/edit`);
+  await page.goto(`${APP}/#/p/lqa/a/${DOC}/edit`);
   await page.waitForSelector(".cm-content", { visible: true });
   const created = Date.parse((await owner.req("GET", docUrl(DOC))).body.artifact.updated_at);
   assert.equal(await docMetaTime(), created, "header starts at the stored time");
@@ -62,6 +65,7 @@ test("document header: 'updated' follows each autosave and restore without a rel
   await page.waitForSelector('.vh-row[data-rev="1"] button');
   await page.click('.vh-row[data-rev="1"] button');
   await page.waitForFunction(() => [...document.querySelectorAll(".vh-detail button")].some((b) => b.textContent === "Restore this version"));
+  await page.waitForSelector(".vh-body .muted.small");
   await page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
   await page.waitForSelector(".inline-confirm button.confirm-go");
   await page.click(".inline-confirm button.confirm-go");
@@ -72,8 +76,9 @@ test("document header: 'updated' follows each autosave and restore without a rel
 });
 
 test("restore asks in the page (not window.confirm): labelled buttons, focus moves in, Escape cancels and returns focus", { skip }, async () => {
-  await page.goto(`${APP}/#/p/lq/a/${DOC}?v=2`);
+  await page.goto(`${APP}/#/p/lqa/a/${DOC}?v=2`);
   await page.waitForFunction(() => [...document.querySelectorAll(".vh-detail button")].some((b) => b.textContent === "Restore this version"));
+  await page.waitForSelector(".vh-body .muted.small");
   const clickRestore = () => page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
   await clickRestore();
   await page.waitForSelector(".inline-confirm[role=alertdialog]");
@@ -101,6 +106,23 @@ test("restore asks in the page (not window.confirm): labelled buttons, focus mov
   assert.deepEqual(nativeDialogs, [], "no native dialogs");
 });
 
+test("restore never discards text typed while its confirmation is open: it refuses and keeps the edit", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/lqa/artifacts", { title: "Busy", body: "one" })).body.artifact_id;
+  assert.equal((await owner.req("PUT", docUrl(id), { expected_revision: 1, body: "one\ntwo" })).status, 200);
+  await page.goto(`${APP}/#/p/lqa/a/${id}?v=1`);
+  await page.waitForSelector(".vh-body .muted.small");
+  await page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  // Without closing the confirmation: switch to Edit, type, and come back before autosave runs.
+  await page.evaluate(() => { window.__go = document.querySelector(".inline-confirm button.confirm-go"); });
+  await tab("Edit"); await page.waitForSelector(".cm-content", { visible: true });
+  await page.click(".cm-content"); await page.keyboard.type("UNSAVED");
+  await page.evaluate(() => window.__go.click());
+  await page.waitForFunction(() => /Save or discard your local edits before restoring/.test(document.querySelector(".vh .msg")?.textContent || ""));
+  assert.equal((await owner.req("GET", docUrl(id))).body.revision.rev, 2, "nothing restored");
+  await page.waitForFunction(() => document.querySelector(".cm-content").textContent.includes("UNSAVED"));
+});
+
 test("a project root with only folders says there are no documents here (not a blank area, not 'project is empty')", { skip }, async () => {
   await page.goto(`${APP}/#/p/lq-folders`);
   await page.waitForFunction(() => [...document.querySelectorAll(".fd-sub a")].some((a) => a.textContent === "Reports"));
@@ -113,17 +135,22 @@ test("a project root with only folders says there are no documents here (not a b
 });
 
 test("the project address is labelled and explained, next to its copy-link button", { skip }, async () => {
-  await page.goto(`${APP}/#/p/lq`);
+  await page.goto(`${APP}/#/p/lqa`);
   await page.waitForSelector(".proj-addr:not([hidden]) code");
-  const a = await page.$eval(".proj-addr", (p) => ({ text: p.innerText, title: p.querySelector("code").title, label: p.querySelector(".proj-addr-label")?.textContent }));
+  const a = await page.$eval(".proj-addr", (p) => {
+    const code = p.querySelector("code"), hint = document.getElementById(code.getAttribute("aria-describedby") || "-");
+    return { text: p.innerText, label: p.querySelector(".proj-addr-label")?.textContent, hint: hint?.textContent, hintVisible: !!hint && hint.getClientRects().length > 0 };
+  });
   assert.equal(a.label, "Address");
   assert.match(a.text, /Address\s*\/[a-z0-9-]+\/launch-qa/);
-  assert.match(a.title, /link/i);
-  assert.match(a.title, /agents/i);
+  // The explanation is visible text the address points to (not only a hover title).
+  assert.equal(a.hintVisible, true);
+  assert.match(a.hint, /link/i);
+  assert.match(a.hint, /agents/i);
 });
 
 test("'Folder actions' is a plain toolbar label, not a bordered box that looks like a button", { skip }, async () => {
-  await page.goto(`${APP}/#/p/lq`);
+  await page.goto(`${APP}/#/p/lqa`);
   await page.waitForSelector(".fd-group .fd-label");
   const s = await page.$eval(".fd-group", (g) => { const c = getComputedStyle(g); return { border: c.borderTopWidth, bg: c.backgroundColor }; });
   assert.equal(s.border, "0px");
@@ -143,37 +170,41 @@ test("on Search, no sidebar item claims to be the current page; the breadcrumb m
   await page.waitForFunction(() => document.querySelector("#nav a[aria-current=page]")?.dataset.nav === "home");
 });
 
-test("document page: every button and field has an accessible name (Preview, Edit, History, Details)", { skip }, async () => {
-  await page.goto(`${APP}/#/p/lq/a/${DOC}`);
+test("document page: every button, field and link has a computed accessible name (Preview, Edit, History, Comments, Details)", { skip }, async () => {
+  await page.goto(`${APP}/#/p/lqa/a/${DOC}`);
   await page.waitForSelector(".preview pre");
   await page.evaluate(() => { document.querySelector(".below details").open = true; });
-  const unnamed = async () => {
-    const tree = await page.accessibility.snapshot({ interestingOnly: false });
+  // Every rendered control in the page (header, toolbar, tabs, panels, Details): its own computed name, not just a label element.
+  const unnamed = async (where) => {
+    const els = await page.$$("button, input:not([type=hidden]), textarea, select, a[href], [role=button], [role=tab], [contenteditable=true]");
     const out = [];
-    (function walk(n) {
-      if (["button", "textbox", "combobox", "searchbox", "checkbox", "radio", "link"].includes(n.role) && !(n.name || "").trim()) out.push(n.role);
-      (n.children || []).forEach(walk);
-    })(tree);
+    for (const el of els) {
+      if (!(await el.evaluate((e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) && !e.closest("[hidden], [inert]")))) continue;
+      const node = await page.accessibility.snapshot({ root: el, interestingOnly: false });
+      if (node && !(node.name || "").trim()) out.push(where + ": " + (await el.evaluate((e) => e.outerHTML.slice(0, 160))));
+    }
     return out;
   };
-  assert.deepEqual(await unnamed(), [], "preview with Details open");
+  const bad = [...await unnamed("preview + details")];
   await tab("Edit"); await page.waitForSelector(".cm-content", { visible: true });
-  assert.deepEqual(await unnamed(), [], "edit tab");
+  bad.push(...await unnamed("edit"));
   await tab("History"); await page.waitForSelector(".vh-list .vh-row");
-  assert.deepEqual(await unnamed(), [], "history tab");
-  const names = await page.$eval(".below details", (d) => [...d.querySelectorAll("input")].map((i) => i.labels[0]?.textContent.trim() || i.getAttribute("aria-label")));
-  assert.ok(names.every(Boolean), JSON.stringify(names));
+  bad.push(...await unnamed("history"));
+  await tab("Comments"); await page.waitForSelector(".com-text", { visible: true });
+  bad.push(...await unnamed("comments"));
+  assert.deepEqual(bad, []);
 });
 
-test("Publishing apps: several connections of one app are counted and each names its project and date", { skip }, async () => {
+test("Publishing apps: several connections of one app are counted (active ones said apart) and each names its project and date", { skip }, async () => {
   await page.goto(`${APP}/#/settings/publishing`);
   await page.waitForSelector('article.conn[aria-label="Twice Connected"] .connection-summary');
   const c = await page.$eval('article.conn[aria-label="Twice Connected"]', (a) => ({
     count: a.querySelector(".connection-count")?.textContent,
     rows: [...a.querySelectorAll(".connection-summary > summary")].map((s) => s.textContent),
   }));
-  assert.equal(c.count, "2 connections");
-  assert.equal(c.rows.length, 2);
+  assert.equal(c.count, "3 connections (2 active)");
+  assert.equal(c.rows.length, 3);
   for (const r of c.rows) assert.match(r, /^Launch QA · (own folder|project root) · connected .+ · ID pub_/, r);
-  assert.notEqual(c.rows[0], c.rows[1]);
+  assert.equal(c.rows.filter((r) => /\(revoked\)/.test(r)).length, 1);
+  assert.equal(new Set(c.rows).size, 3);
 });
