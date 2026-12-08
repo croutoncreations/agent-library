@@ -151,3 +151,36 @@ test("an unknown in-app address shows 'Page not found' with a link Home; no side
     if (crumb) assert.equal(got.crumb, crumb, hash || "(empty)");
   }
 });
+
+// A shared workspace (invitations exist only there), created once for the tests that need one.
+let WS = null;
+async function sharedWorkspace() {
+  if (WS) return WS;
+  const r = await owner.req("POST", "/api/workspaces", { name: "Prod pass team" });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  return (WS = r.body.id);
+}
+
+test("an invitation that wasn't emailed says so without implying a fault (daily limit or not sent), still as a warning alert", { skip }, async () => {
+  const ws = await sharedWorkspace();
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/workspaces/${ws}`);
+  await page.waitForSelector("#invite-email");
+  // The API reports only email_failed (no reason). This local server has no mail adapter, so answer this one request
+  // as the hosted service does when it didn't email the invitation.
+  const answer = (r) => {
+    if (r.isInterceptResolutionHandled()) return;
+    if (r.method() === "POST" && new URL(r.url()).pathname === `/api/workspaces/${ws}/invites`) return r.respond({ status: 201, contentType: "application/json",
+      body: JSON.stringify({ id: "inv_synthetic", email: "guest@example.test", role: "member", expires_at: new Date(Date.now() + 864e5).toISOString(), accept_url: `${APP}/invite/inv_synthetictoken`, emailed: false, email_failed: true }) });
+    r.continue();
+  };
+  await page.setRequestInterception(true); page.on("request", answer);
+  try {
+    await page.type("#invite-email", "guest@example.test");
+    await page.evaluate(() => document.querySelector("form.invite-form button[type=submit]").click());
+    await page.waitForSelector(".callout.warn[role=alert]");
+    const text = await page.$eval(".callout.warn[role=alert]", (e) => e.textContent);
+    assert.equal(text, "This invitation wasn't emailed (there's a daily limit on invitation emails, or the email couldn't be sent). Copy the link below and send it yourself.");
+    assert.doesNotMatch(await page.evaluate(() => document.querySelector("main").innerText), /We couldn't email/);
+  } finally { page.off("request", answer); await page.setRequestInterception(false); }
+});
