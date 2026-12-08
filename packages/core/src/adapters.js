@@ -26,6 +26,12 @@ export const noIdentity = {
    * ({ id, label, email?: true }) shown as buttons (and an email field); the picked id arrives as `choice`. start() may
    * return a same-origin path (e.g. "check your email") instead of the provider's URL. Core's generic OIDC client is
    * identity/oidc.js (oidcFromEnv / oidcClient). null = not configured.
+   * Optional confirmation methods (passwordSignUpConfirm, passwordSignUpVerify, finishTokenHash; see
+   * docs/architecture.md#confirming-an-address) that fail with HttpError code "password_not_set" after the upstream
+   * confirmed an address must set error.confirmedEmail: the address from the upstream's own verified answer for that
+   * request (never from the URL or the form), or null when it verified a token but can't name the address. Core then
+   * holds password sign-in for that address only (null: none). Leaving it undefined is allowed only when a token can
+   * never confirm an address other than the one asked for; core then holds the address asked for.
    */
   upstream: () => null,
   /** Does the app host sign people in through upstream() (GET /auth/signin)? */
