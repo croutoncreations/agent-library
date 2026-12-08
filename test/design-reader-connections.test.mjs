@@ -173,7 +173,7 @@ async function pageWithApiBase(ctx, apiBase) {
   return p;
 }
 
-test("connections: without an MCP address (MCP_HOST unset) the panel says so and who to ask", { skip: !haveChrome && "Chrome not installed" }, async () => {
+test("connections: without an MCP address (MCP_HOST unset) the panel says so and who to ask, with no steps that need the address", { skip: !haveChrome && "Chrome not installed" }, async () => {
   const ctx = await browser.createBrowserContext();
   try {
     const p = await pageWithApiBase(ctx, null);
@@ -181,6 +181,8 @@ test("connections: without an MCP address (MCP_HOST unset) the panel says so and
     const text = await p.$eval(".connection-help", (d) => d.innerText);
     assert.ok(text.includes("This installation hasn't set its MCP address (MCP_HOST). Ask whoever runs it."), text.slice(0, 300));
     assert.equal(await p.$(".connection-help .onb-copy"), null, "nothing to copy");
+    assert.equal(await p.$(".connection-help .connect-steps"), null, "no per-client steps without an address");
+    assert.doesNotMatch(text, /this address|paste the address/i);
   } finally { await ctx.close(); }
 });
 
