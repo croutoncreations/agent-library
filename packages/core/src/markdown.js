@@ -165,13 +165,19 @@ function renderTable(lines, i, inline_, budget) {
 var THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 // Setext h2: a "---" line (3+ dashes, no inner spaces) directly under paragraph text turns that paragraph into an <h2>.
 var SETEXT_H2 = /^ {0,3}-{3,}[ \t]*$/;
-var LIST_ITEM = /^( *)(?:([-*])|(\d{1,9})\.)[ \t]+(.*)$/;
+var LIST_ITEM = /^([ \t]*)(?:([-*])|(\d{1,9})\.)[ \t]+(.*)$/;
 var TASK = /^\[([ xX])\](?:[ \t]+|$)/;
 var BLOCKQUOTE = /^ {0,3}> ?/;
 // Nesting deeper than this continues at the deepest level (bounded output and no deep recursion in the browser).
 var LIST_MAX_DEPTH = 16;
 // A nested list starts when an item is indented at least 2 spaces more than its parent's marker.
 var LIST_NEST_INDENT = 2;
+// Indentation width of a list marker: a tab advances to the next multiple of 4 (GFM tab stops).
+function indentWidth(lead) {
+  let w = 0;
+  for (const c of lead) w = c === "\t" ? w + 4 - (w % 4) : w + 1;
+  return w;
+}
 function renderMarkdown(src, image) {
   const inline_ = (s) => inline(s, image);
   const tableBudget = { cells: TABLE_MAX_CELLS };
@@ -202,7 +208,7 @@ function renderMarkdown(src, image) {
     lists.push({ kind, indent, item: null });
   };
   const listItem = (m) => {
-    const indent = m[1].length, kind = m[2] ? "ul" : "ol", start = m[3] ? Number(m[3]) : 1;
+    const indent = indentWidth(m[1]), kind = m[2] ? "ul" : "ol", start = m[3] ? Number(m[3]) : 1;
     while (lists.length > 1 && indent < lists[lists.length - 1].indent) closeList();
     const top = lists[lists.length - 1];
     if (!top) openList(kind, indent, start);
