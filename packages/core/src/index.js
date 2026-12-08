@@ -26,7 +26,7 @@ import { getRenderSource } from "./render-source.js";
 import { handleMcp } from "./mcp.js";
 import { listAccess, listConnections, renameConnection, revokeConnection, revokeConnectionById, setConnectionProjects } from "./oauth/connections.js";
 import { handleFileTransfer } from "./oauth/mcp.js";
-import { handleOAuthHost, originFor } from "./oauth/server.js";
+import { handleOAuthHost, originFor, statusPage } from "./oauth/server.js";
 import { serveIcon, servePwa, serveShellVersion, shellVersion } from "./pwa.js";
 import { contentOrigin, handleContentHost, isContentHost, projectMedia, viewLinkRedirect, wantsContentHost } from "./view-links.js";
 import { deleteProject, listDeletedProjects, purgeDueProjects, purgeProjectNow, restoreProject } from "./project-deletion.js";
@@ -223,6 +223,8 @@ function legalLinks(env) {
     // claimed the path first. The app resolves the address (and the server checks access) once signed in.
     if (e instanceof HttpError && e.status === 404 && m === "GET" && ADDRESS_ROUTE.test(path) && !RESERVED_HANDLES.has(path.split("/")[1]))
       return appPage(env);
+    const notFoundPage = e instanceof HttpError && e.status === 404 ? pageNotFound(req, path) : null;
+    if (notFoundPage) return notFoundPage;
     throw e;
   });
   const ctx = await authenticate(req, env, requestId);
@@ -462,6 +464,19 @@ async function extraRoute(req, env, url, requestId, ctx) {
     return out;
   }
   throw new HttpError(404, "not_found", "Not found");
+}
+// Paths that are never browser pages: API, MCP, OAuth, well-known, asset and icon paths (anything with a file extension).
+var NOT_A_PAGE = /^\/(?:api|v1|mcp|oauth|authorize|\.well-known|assets|icons|files)(?:\/|$)|^\/favicon|\.[A-Za-z0-9]{1,8}$/;
+/**
+ * A browser navigation (GET or HEAD accepting text/html) to an app-host path nothing claimed: /signup and /login go into
+ * the app, anything else gets a "Page not found" page. Null otherwise, so API clients keep the JSON 404.
+ */
+function pageNotFound(req, path) {
+  if (req.method !== "GET" && req.method !== "HEAD" || !/text\/html/i.test(req.headers.get("accept") ?? "") || NOT_A_PAGE.test(path)) return null;
+  const to = /^\/signup\/?$/.test(path) ? "/#/signup" : /^\/login\/?$/.test(path) ? "/" : null;
+  if (to) return new Response(null, { status: 302, headers: { location: to, "cache-control": "no-store" } });
+  const res = statusPage("Page not found", "There's nothing at this address. Check the link, or go to your library.", { status: 404, actions: [{ href: "/", label: "Go to Agent Library", primary: true }] });
+  return req.method === "HEAD" ? new Response(null, res) : res;
 }
 /** The Worker for one installation: core plus its adapters (packages/self-host, or the hosted repo). */
 function createWorker(adapterConfig = {}) {
