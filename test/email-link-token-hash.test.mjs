@@ -46,7 +46,7 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null } = 
         const email = links.get(tokenHash);
         if (!email) throw new lib.HttpError(401, "upstream_denied", "This sign-in link has expired or was already used.");
         links.delete(tokenHash);
-        if (type === "signup" && rotationFails) throw new lib.HttpError(502, "password_not_set", "Finishing your account isn't available right now.");
+        if (type === "signup" && rotationFails) throw new lib.HttpError(502, "password_not_set", "Finishing your account isn't available right now.", { confirmedEmail: email });
         return ident(email);
       }
     } : {})
@@ -158,4 +158,16 @@ test("the hold after a failed password replacement doesn't expire; a later sign-
   state = await t.askLink("stuck@example.test");
   await t.go(`/auth/callback?state=${state}&code=code-stuck@example.test`);
   assert.equal(rotations.length, 2);
+});
+
+test("a token for another address whose replacement fails holds the address that was confirmed too (never shown)", async () => {
+  const t = setup({ rotationFails: true });
+  const state = await t.askLink("mine@example.test");
+  t.links.set("pkce_theirs", "theirs@example.test");
+  const r = await t.go(`/auth/callback?state=${state}&token_hash=pkce_theirs`);
+  assert.equal(r.status, 502);
+  assert.doesNotMatch(await r.text(), /theirs@example/);
+  const sha = async (v) => Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v))).toString("hex");
+  const keys = t.holds().map((h) => h.k).sort();
+  assert.deepEqual(keys, [`pwhold:${await sha("mine@example.test")}`, `pwhold:${await sha("theirs@example.test")}`].sort());
 });
