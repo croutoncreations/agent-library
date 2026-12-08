@@ -364,7 +364,10 @@ test("Stop keeping a project offline asks in the page", { skip }, async () => {
   await page.goto(`${APP}/#/p/ppq`); await page.waitForSelector(".list li");
   const keepBtn = () => [...document.querySelectorAll(".page-head button")].find((x) => /Keep offline|Kept offline/.test(x.textContent));
   await (await page.evaluateHandle(keepBtn)).evaluate((b) => b.click());
-  await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => /for offline use/.test(m.textContent)));
+  // The finished state, not the interim "Saving this project for offline use…": the button stays disabled (clicks do
+  // nothing) until the copies are saved.
+  await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => /^Saved \d+ items? for offline use/.test(m.textContent))
+    && [...document.querySelectorAll(".page-head button")].some((x) => /Kept offline/.test(x.textContent) && !x.disabled));
   // Whether the project is kept offline on this device, read from the app's IndexedDB store.
   const kept = () => page.evaluate(() => new Promise((res, rej) => {
     const r = indexedDB.open("al-offline", 1);
