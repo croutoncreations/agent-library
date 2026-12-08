@@ -96,7 +96,7 @@ export async function startSignup(env, url, { email, password, callbackPath }) {
  * setting the password (which would leave the address confirmed with an earlier password and no hold).
  * email: the address, or { sha256 } of it (the email link's sign-in transaction keeps only the hash).
  */
-export function heldWhile(env, email, confirm) {
+export function heldWhile(env, email, confirm, { liftOnSuccess = true } = {}) {
   return keepRunning(env, (async () => {
     const mine = await holdPasswordAttempt(env, email);
     let settled = false;
@@ -105,7 +105,9 @@ export function heldWhile(env, email, confirm) {
       // Only a confirmation of this sign-up's own address may lift the address's hold.
       const same = typeof email === "object" ? !!ident?.email && await sha256Hex(ident.email) === email.sha256 : ident?.email === email;
       if (!ident?.emailVerified || !same) throw new HttpError(400, "invalid_code", "That code didn't work. Check the digits, or open the link in the email.");
-      await releasePasswordSignIn(env, email);
+      // liftOnSuccess false: a sign-in that may not have replaced the password (a magic link for a user confirmed
+      // earlier) keeps any lasting hold; retryPasswordRotation decides about it afterwards.
+      if (liftOnSuccess) await releasePasswordSignIn(env, email);
       settled = true;
       return ident;
     } catch (e) {
