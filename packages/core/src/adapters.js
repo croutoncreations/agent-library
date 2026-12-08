@@ -113,6 +113,12 @@ export async function notifyLater(env, hook, ...args) {
   if (typeof env?.[WAIT_UNTIL] === "function") { env[WAIT_UNTIL](p); return null; }
   return p;
 }
+/** Work that must finish even if the client goes away (the runtime may cancel a request's work on disconnect):
+ *  registered with waitUntil when available, and awaited as usual. */
+export function keepRunning(env, p) {
+  if (typeof env?.[WAIT_UNTIL] === "function") env[WAIT_UNTIL](Promise.resolve(p).catch(() => {}));
+  return p;
+}
 /** Run work the response doesn't need after it when the runtime allows (waitUntil), else now. */
 export async function afterResponse(env, p) {
   if (typeof env?.[WAIT_UNTIL] === "function") { env[WAIT_UNTIL](p); return; }

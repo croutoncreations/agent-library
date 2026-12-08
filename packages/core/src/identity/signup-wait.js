@@ -16,7 +16,7 @@
 //   GET  /auth/signup/continue?t=     finish: app session (app host) or the consent grant page (OAuth host)
 //   POST /auth/signup/code            t, code      -> finish (a sign-up allows CODE_TRIES wrong codes)
 //   GET  /auth/signup-wait.js         the polling script
-import { adapters } from "../adapters.js";
+import { adapters, keepRunning } from "../adapters.js";
 import { cxErr, cxPage, cxShell, esc, statusPage } from "../oauth/server.js";
 import { HttpError, sha256Hex } from "../util.js";
 import { mayCreateAccount } from "./accounts.js";
@@ -87,24 +87,35 @@ export async function startSignup(env, url, { email, password, callbackPath }) {
 
 /**
  * Confirming and setting the password are two upstream requests. Password sign-in for the address is held while they
- * run (this attempt's own hold, which only this attempt lifts). When the password was set, the address's 24-hour hold
- * from an earlier failed attempt is lifted too: the password is now the person's. When the address got confirmed but
- * the password couldn't be set (password_not_set), the 24-hour hold goes on (a reset clears it). Any other outcome
- * (wrong code, spent link, another sign-up's token) lifts only this attempt's hold, so bad codes can neither lock
- * anyone out nor lift an existing hold.
+ * run (this attempt's own hold, which only this attempt lifts). When the password was set for this sign-up's address,
+ * the address's 24-hour hold from an earlier failed attempt is lifted too: the password is now the person's. When the
+ * address got confirmed but the password couldn't be set (password_not_set), the 24-hour hold goes on (a reset clears
+ * it). Any other outcome (wrong code, spent link, another sign-up's token) lifts only this attempt's hold, so bad
+ * codes can neither lock anyone out nor lift an existing hold.
+ * The whole sequence runs under waitUntil, so a closed tab or dropped connection can't stop it between confirming and
+ * setting the password (which would leave the address confirmed with an earlier password and no hold).
  */
-async function heldWhile(env, email, confirm) {
-  const mine = await holdPasswordAttempt(env, email);
-  try {
-    const ident = await confirm();
-    await releasePasswordSignIn(env, email);
-    return ident;
-  } catch (e) {
-    if (e instanceof HttpError && e.code === "password_not_set") await holdPasswordSignIn(env, email);
-    throw e;
-  } finally {
-    await releasePasswordAttempt(env, mine);
-  }
+function heldWhile(env, email, confirm) {
+  return keepRunning(env, (async () => {
+    const mine = await holdPasswordAttempt(env, email);
+    let settled = false;
+    try {
+      const ident = await confirm();
+      // Only a confirmation of this sign-up's own address may lift the address's hold.
+      if (!ident?.emailVerified || ident.email !== email) throw new HttpError(400, "invalid_code", "That code didn't work. Check the digits, or open the link in the email.");
+      await releasePasswordSignIn(env, email);
+      settled = true;
+      return ident;
+    } catch (e) {
+      if (e instanceof HttpError && e.code === "password_not_set") await holdPasswordSignIn(env, email);
+      settled = true;
+      throw e;
+    } finally {
+      // The attempt's hold goes only once the outcome is recorded (if recording the 24-hour hold failed, it stays
+      // until it expires rather than leaving the address open).
+      if (settled) await releasePasswordAttempt(env, mine);
+    }
+  })());
 }
 
 /** The record for this wait id, only in the browser that started it and on the host that started it (else null). */
