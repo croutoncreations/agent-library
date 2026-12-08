@@ -115,3 +115,39 @@ test("upload help is true: other file types are kept as downloads; the picker do
   assert.equal(raw.status, 200);
   assert.equal(raw.headers.get("content-type"), "application/octet-stream", "kept as a download");
 });
+
+test("an unknown in-app address shows 'Page not found' with a link Home; no sidebar item is current; every known route still opens", { skip }, async () => {
+  await page.setViewport(DESKTOP);
+  for (const hash of ["#/no-such-page", "#/settings/no-such-section", "#/no-such-page/deeper"]) {
+    // A fresh load each time, so a hash-only navigation can't be read before the app routes it.
+    await page.goto("about:blank"); await page.goto(`${APP}/${hash}`);
+    await page.waitForFunction(() => document.querySelector("main .state h3")?.textContent === "Page not found");
+    const s = await page.evaluate(() => ({
+      text: document.querySelector("main .state").innerText,
+      home: document.querySelector("main .state a")?.getAttribute("href"),
+      crumb: document.querySelector("#crumbs [aria-current=page]")?.textContent,
+      current: [...document.querySelectorAll("#nav a[aria-current]")].map((a) => a.dataset.nav),
+      homeList: !!document.querySelector(".home-list"),
+    }));
+    assert.match(s.text, /There's nothing at this address in your library/, hash);
+    assert.equal(s.home, "#/", hash);
+    assert.equal(s.crumb, "Page not found", hash);
+    assert.deepEqual(s.current, [], `${hash}: no sidebar item is current`);
+    assert.equal(s.homeList, false, `${hash}: Home isn't shown`);
+  }
+  // The link goes Home, which marks Home current again.
+  await page.evaluate(() => document.querySelector("main .state a").click());
+  await page.waitForFunction(() => document.querySelector("#nav a[aria-current=page]")?.dataset.nav === "home");
+  // "#/" and "" are Home; every existing route opens its own page (never "Page not found").
+  const routes = [["#/", "Home"], ["", "Home"], ["#/welcome", null], ["#/cli", null], ["#/settings", null], ["#/settings/account", null], ["#/settings/device", null],
+    ["#/settings/apps", null], ["#/apps", null], ["#/settings/publishing", null], ["#/settings/tokens", null], ["#/settings/api-keys", null],
+    ["#/p/ppq", null], [`#/p/ppq/a/${DOC}`, null], ["#/p/ppq/trash", null], ["#/p/ppq/review", null], ["#/search", null], ["#/projects", null],
+    ["#/workspaces", null], ["#/invite/inv_synthetic", null]];
+  for (const [hash, crumb] of routes) {
+    await page.goto("about:blank"); await page.goto(`${APP}/${hash}`); await page.waitForSelector("#nav a");
+    await page.waitForFunction(() => document.querySelector("#crumbs [aria-current=page]") && !/Loading|Opening/.test(document.querySelector("#crumbs").textContent));
+    const got = await page.evaluate(() => ({ crumb: document.querySelector("#crumbs [aria-current=page]").textContent, notFound: /Page not found/.test(document.querySelector("main").innerText) }));
+    assert.equal(got.notFound, false, `${hash || "(empty)"} still opens its page`);
+    if (crumb) assert.equal(got.crumb, crumb, hash || "(empty)");
+  }
+});

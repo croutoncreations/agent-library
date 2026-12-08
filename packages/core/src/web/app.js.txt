@@ -362,6 +362,7 @@ function setCrumbs(items) {
 // ---------- primary navigation (sidebar on desktop, bottom tab bar on mobile) ----------
 var NAV = [["home", "Home", "#/", "home"], ["projects", "Projects", "#/projects", "folder"], ["workspaces", "Workspaces", "#/workspaces", "users", "Spaces"], ["connections", "Connections", "#/settings/apps", "plug", "Apps"], ["settings", "Settings", "#/settings/account", "settings"]];
 function navSection() {
+  if (routeNotFound) return null;
   var p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (p[0] === "projects" || p[0] === "p") return "projects";
   if (p[0] === "workspaces" || p[0] === "invite") return "workspaces";
@@ -536,6 +537,7 @@ function projCrumbs(pid, extra) {
 
 function route() {
   runCleanups(false);
+  routeNotFound = false;
   var t = document.querySelector(".toast"); if (t) t.hidden = true;
   focusMain();
   var p = location.hash.replace(/^#\/?/, "").replace(/\?.*$/, "").split("/").filter(Boolean).map(decodeURIComponent);
@@ -565,7 +567,16 @@ function route() {
   if (p[0] === "workspaces" && p[1]) return viewWorkspace(p[1]);
   if (p[0] === "workspaces") return viewWorkspaces();
   if (p[0] === "invite") return viewInvite(p[1] || "");
-  return viewHome();
+  // Home: "#/", "", a non-route fragment (the skip link's "#app") and the sign-up/reset links a signed-in person lands on.
+  if (!p.length || location.hash.indexOf("#/") !== 0 || PW_MODES["#/" + p.join("/")]) return viewHome();
+  return viewNotFound();
+}
+// A mistyped or stale in-app address: say so instead of showing Home as if it had worked. No sidebar item is current.
+var routeNotFound = false;
+function viewNotFound() {
+  routeNotFound = true;
+  shell([{ t: "Home", href: "#/" }, { t: "Page not found" }], stateBox("", "search", "Page not found",
+    "There's nothing at this address in your library. The link may be mistyped or out of date.", h("a", { class: "btn secondary", href: "#/" }, icon("home"), "Go to Home")));
 }
 
 // "#/p/<workspace>%2F<project>/…" (from an address link): find the project's id among the projects this person can
