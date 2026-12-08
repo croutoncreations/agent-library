@@ -109,13 +109,7 @@ export function heldWhile(env, email, confirm) {
       settled = true;
       return ident;
     } catch (e) {
-      if (e instanceof HttpError && e.code === "password_not_set") {
-        await holdPasswordSignIn(env, email);
-        // The address the upstream actually confirmed (e.confirmedEmail: a token from another sign-up): held too. Never
-        // shown (a property of its own, not `extra`, which error responses include).
-        const other = typeof e.confirmedEmail === "string" ? e.confirmedEmail.toLowerCase() : null;
-        if (other && (typeof email === "object" ? await sha256Hex(other) !== email.sha256 : other !== email)) await holdPasswordSignIn(env, other);
-      }
+      if (e instanceof HttpError && e.code === "password_not_set") await holdStuck(env, email, e.confirmedEmail);
       settled = true;
       throw e;
     } finally {
@@ -124,6 +118,17 @@ export function heldWhile(env, email, confirm) {
       if (settled) await releasePasswordAttempt(env, mine);
     }
   })());
+}
+
+/**
+ * The lasting hold after password_not_set: on the attempt's address, and on the address the upstream actually confirmed
+ * (confirmedEmail, from the error: a token from another sign-up) when that differs. Never shown.
+ * (Carried as a property of its own, not HttpError's `extra`, which error responses include.)
+ */
+export async function holdStuck(env, email, confirmedEmail) {
+  await holdPasswordSignIn(env, email);
+  const other = typeof confirmedEmail === "string" ? confirmedEmail.toLowerCase() : null;
+  if (other && (typeof email === "object" ? await sha256Hex(other) !== email.sha256 : other !== email)) await holdPasswordSignIn(env, other);
 }
 
 /** The record for this wait id, only in the browser that started it and on the host that started it (else null). */

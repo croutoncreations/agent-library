@@ -13,7 +13,7 @@
 // password can never be used.
 import { adapters } from "../adapters.js";
 import { HttpError, sha256Hex } from "../util.js";
-import { heldWhile } from "./signup-wait.js";
+import { heldWhile, holdStuck } from "./signup-wait.js";
 
 const TYPES = new Set(["signup", "magiclink"]);
 const refused = () => new HttpError(401, "upstream_denied", "Sign-in failed");
@@ -38,7 +38,12 @@ export async function finishTokenHashLink(env, url, emailSha256) {
   let ident;
   try { ident = type === "signup" ? await heldWhile(env, { sha256: emailSha256 }, run) : await run(); }
   catch (e) {
-    if (e instanceof HttpError && e.code === "password_not_set") throw e;
+    if (e instanceof HttpError && e.code === "password_not_set") {
+      // A magic-link token that confirmed an unconfirmed user, whose earlier password couldn't be replaced (the
+      // upstream treats it as a sign-up): the same lasting hold as for type signup (heldWhile placed it there).
+      if (type !== "signup") await holdStuck(env, { sha256: emailSha256 }, e.confirmedEmail);
+      throw e;
+    }
     if (e instanceof HttpError && e.status < 500) throw refused();
     throw e;
   }
