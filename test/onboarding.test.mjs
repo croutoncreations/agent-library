@@ -169,12 +169,14 @@ test('browser: a new direct sign-up lands in guided setup, connects an agent and
     await page.waitForFunction(() => /Connect Instinct/.test(document.body.textContent));
     const msg = await page.$eval('.onb-copy-text', (x) => x.textContent);
     assert.equal(msg, `Connect to Agent Library at ${API}/agent-connect.`);
+    assert.equal(await page.$eval('.onb-copy button', (b) => b.getAttribute('aria-label')), 'Copy message for Instinct', 'copy labels read as a phrase');
     await page.screenshot({ path: 'tmp/test-evidence/onboarding-instinct.png', fullPage: true });
 
     // The agent connects (an API key stands in): the page notices by itself and moves to "Try it".
     const pid = sql(`SELECT welcome_project_id AS p FROM onboarding WHERE principal_id = '${id}'`)[0].p;
     const k = await keyFor(h, pid, 'Synthetic Instinct');
     await page.waitForFunction(() => /is connected/.test(document.body.textContent), { timeout: 15000 });
+    assert.equal(await page.$eval('.onb-copy button', (b) => b.getAttribute('aria-label')), 'Copy prompt');
     await agentHttp(API, k)('POST', `/v1/projects/${pid}/files`, { title: 'Hello from Instinct', body: '# Hello\n', change_note: 'First save' });
     await page.waitForFunction(() => /It worked/.test(document.body.textContent), { timeout: 15000 });
     assert.ok((await page.evaluate(() => document.body.textContent)).includes('Hello from Instinct'));
