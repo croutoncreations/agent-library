@@ -5073,13 +5073,15 @@ function renderMarkdownEditor(A, data, ui) {
   }
 
   // Clean-view refresh on focus/visibility + 10s poll; never replaces a dirty draft.
-  // Responses can arrive out of order: only the latest read counts, and never one older than what is shown.
-  var readSeq = 0;
+  // Responses can arrive out of order: a read is applied only if no later-started read was applied already (so a
+  // slow link still gets each response), and never one older than what is shown.
+  var readSeq = 0, appliedSeq = 0;
   async function refresh() {
     if (!A.alive || document.hidden || D.saving || D.conflict) return;
     var r, my = ++readSeq;
-    try { r = await api("GET", A.base); } catch (err) { if (err.status === 404 && my === readSeq) showBanner("This artifact is no longer available (trashed or removed)."); return; }
-    if (!A.alive || D.saving || D.conflict || my !== readSeq || r.revision.rev < A.rev) return;
+    try { r = await api("GET", A.base); } catch (err) { if (err.status === 404 && my > appliedSeq) showBanner("This artifact is no longer available (trashed or removed)."); return; }
+    if (!A.alive || D.saving || D.conflict || my < appliedSeq || r.revision.rev < A.rev) return;
+    appliedSeq = my;
     A.meta = r.artifact; ui.fillMeta(); drawUpdated();
     if (r.revision.rev > A.rev) {
       if (isDirty()) showBanner("A newer revision (rev " + r.revision.rev + ") exists on the server. Your edits are kept; saving will open the conflict view.");
