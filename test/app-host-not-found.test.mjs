@@ -25,11 +25,16 @@ test("a browser opening an unknown app path gets an HTML 404 page linking to the
     assert.match(r.headers.get("content-type"), /^text\/html/, path);
     assert.match(r.headers.get("content-security-policy"), /default-src 'none'/);
     assert.equal(r.headers.get("x-frame-options"), "DENY");
+    assert.equal(r.headers.get("cache-control"), "no-store"); assert.equal(r.headers.get("vary"), "accept");
     const body = await r.text();
     assert.match(body, /<h1>Page not found<\/h1>/, path);
     assert.match(body, /<a class="btnlink primary" href="\/">Go to Agent Library<\/a>/, path);
   }
+  // The requested path is never echoed into the page.
+  const hostile = await (await call(w, APP + '/"><script>x</script>', browser())).text();
+  assert.doesNotMatch(hostile, /<script|script>|%3Cscript/i);
   const head = await call(w, APP + "/anything", browser("HEAD"));
+  assert.equal(head.headers.get("vary"), "accept");
   assert.equal(head.status, 404); assert.match(head.headers.get("content-type"), /^text\/html/);
   assert.equal(await head.text(), "");
 });
@@ -44,6 +49,7 @@ test("/signup and /login redirect a browser into the app", async () => {
     ["/login/?utm_campaign=c&utm_bogus=1", "/?utm_campaign=c"]]) {
     const r = await call(w, APP + path, browser());
     assert.equal(r.status, 302, path); assert.equal(r.headers.get("location"), to, path);
+    assert.equal(r.headers.get("cache-control"), "no-store", path); assert.equal(r.headers.get("vary"), "accept", path);
   }
   assert.equal((await call(w, APP + "/signup", browser("HEAD"))).status, 302);
 });

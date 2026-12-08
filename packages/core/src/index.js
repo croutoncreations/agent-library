@@ -481,9 +481,9 @@ function pageNotFound(req, url) {
     const utm = new URLSearchParams();
     for (const k of UTM) { const v = url.searchParams.get(k); if (v !== null) utm.set(k, v); }
     const q = utm.toString();
-    return new Response(null, { status: 302, headers: { location: "/" + (q ? "?" + q : "") + hash, "cache-control": "no-store" } });
+    return new Response(null, { status: 302, headers: { location: "/" + (q ? "?" + q : "") + hash, "cache-control": "no-store", vary: "accept" } });
   }
-  const res = statusPage("Page not found", "There's nothing at this address. Check the link, or go to your library.", { status: 404, actions: [{ href: "/", label: "Go to Agent Library", primary: true }] });
+  const res = statusPage("Page not found", "There's nothing at this address. Check the link, or go to your library.", { status: 404, headers: new Headers({ vary: "accept" }), actions: [{ href: "/", label: "Go to Agent Library", primary: true }] });
   return req.method === "HEAD" ? new Response(null, res) : res;
 }
 /** The Worker for one installation: core plus its adapters (packages/self-host, or the hosted repo). */
