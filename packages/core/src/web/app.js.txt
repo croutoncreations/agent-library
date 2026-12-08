@@ -3679,7 +3679,7 @@ async function viewArtifact(pid, aid, initialTab) {
   var metaMsg = h("p", { class: "msg", role: "status" });
 
   // metadata: rename / folder / tags / trash, guarded by expected_meta_version
-  var fTitle = h("input", { type: "text", maxLength: 200, "aria-label": "Title" }), fFolder = h("input", { type: "text", maxLength: 200, "aria-label": "Folder" }), fTags = h("input", { type: "text", placeholder: "comma,separated", "aria-label": "Tags" });
+  var fTitle = h("input", { type: "text", maxLength: 200 }), fFolder = h("input", { type: "text", maxLength: 200 }), fTags = h("input", { type: "text", placeholder: "comma,separated" });
   var fDescription = A.meta.is_template ? h("input", { type: "text", maxLength: 280, "aria-label": "Template description", value: A.meta.template_description || "" }) : null;
   function fillMeta() {
     if (document.activeElement !== fTitle) fTitle.value = A.meta.title;
