@@ -1254,6 +1254,15 @@ async function publishConsentPost(req, env, oauth, form, handle, origin) {
   });
   return toClient(redirectTo, approved.headers, new URL(redirectTo).host);
 }
+// The Agent Library mark as logo_uri in the MCP resource's and the authorization server's metadata (both IANA-registered,
+// OpenID Federation 1.0 section 5.2.2), so a client can show it before anyone signs in. The provider emits a fixed set of
+// fields, so it is added to its answer here.
+async function withLogoUri(res, origin) {
+  if (res.status !== 200 || !/^application\/json/i.test(res.headers.get("content-type") ?? "")) return res;
+  const body = await res.json(), headers = new Headers(res.headers);
+  headers.delete("content-length");
+  return new Response(JSON.stringify({ ...body, logo_uri: `${origin}/icons/app-icon-192.png` }), { status: 200, headers });
+}
 async function handleOAuthHost(req, env, ctx, host) {
   configureExtraCallbacks(env);
   const origin = originFor(host);
@@ -1264,6 +1273,8 @@ async function handleOAuthHost(req, env, ctx, host) {
   if (!env.OAUTH_KV) return new Response(JSON.stringify({ error: "temporarily_unavailable" }), { status: 503, headers: { "content-type": "application/json" } });
   try {
     const ip = req.headers.get("cf-connecting-ip") ?? "local";
+    if (req.method === "GET" && (url.pathname === RS_META || url.pathname === "/.well-known/oauth-authorization-server"))
+      return withLogoUri(await (url.pathname === RS_META ? rs : as).fetch(req, env, ctx), origin);
     if (url.pathname === "/authorize") {
       await rateLimit(env, "oauthauthz:" + ip, lim(env, "authorize"));
       if (req.method === "GET") return await authorizeGet(req, env, as, origin);
