@@ -506,9 +506,13 @@ var projectAccess = {};
 var projectPaths = {};
 function noteProjects(list) { (list || []).forEach(function (p) { if (p.path) projectPaths[p.id] = p.path; projectTitles[p.id] = p.title; projectAccess[p.id] = { role: p.role || "owner", can_write: p.can_write !== false, workspace_id: p.workspace_id, read_only_reason: p.read_only_reason || null }; }); }
 function canWrite(pid) { var a = projectAccess[pid]; return !a || a.can_write; }
+// One /api/projects request at a time: callers that need access at once (a view and its upload help) share it.
+var projectAccessLoad = null;
 async function ensureProjectAccess(pid) {
   if (projectAccess[pid]) return projectAccess[pid];
-  try { noteProjects((await api("GET", "/api/projects")).projects); } catch (e) {}
+  if (!projectAccessLoad) projectAccessLoad = api("GET", "/api/projects").then(function (r) { noteProjects(r.projects); }, function () {})
+    .then(function () { projectAccessLoad = null; });
+  await projectAccessLoad;
   return projectAccess[pid] || null;
 }
 // Unsaved text from before access became view-only: readable, copyable, discardable; never saved.
@@ -3019,9 +3023,12 @@ async function viewList(pid, trash, fid) {
     }
     drawUpHelp();
     dataFilesEnabled(pid).then(function (on) { if (on === false) { dataOn = false; drawUpHelp(); } });
-    var upWs = projectAccess[pid] && projectAccess[pid].workspace_id;
-    if (upWs) api("GET", "/api/workspaces/" + enc(upWs) + "/usage", undefined, { noAuthRedirect: true })
-      .then(function (u) { fileMax = u && u.file_bytes && u.file_bytes.limit; drawUpHelp(); }, function () {});
+    // The project's workspace may not be known yet (a direct link or reload opens this view first): wait for it.
+    ensureProjectAccess(pid).then(function (acc) {
+      var upWs = acc && acc.workspace_id;
+      if (upWs) return api("GET", "/api/workspaces/" + enc(upWs) + "/usage", undefined, { noAuthRedirect: true })
+        .then(function (u) { fileMax = u && u.file_bytes && u.file_bytes.limit; drawUpHelp(); });
+    }).catch(function () {});
     var upload = h("div", { class: "card", hidden: true }, upHelp, uploadForm(pid, null, function () { load(true); }, "all", fid));
     var keepBtn = h("button", { type: "button", class: "ghost", title: "Save every document and file in this project on this device, and keep them up to date" }, icon("offline"), "Keep offline");
     OFF.get("projects", pid).then(function (p) { if (p) { keepBtn.classList.add("on"); keepBtn.lastChild.textContent = "Kept offline"; } }).catch(function () {});

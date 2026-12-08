@@ -94,7 +94,9 @@ test("upload help is true: other file types are kept as downloads; the picker do
   const dir = join(tmpdir(), "al-prod-pass-ui"); mkdirSync(dir, { recursive: true });
   const exe = join(dir, "qa-note.exe"); writeFileSync(exe, "synthetic qa note\n");
   await page.setViewport(DESKTOP);
-  await page.goto(`${APP}/#/p/ppq`); await page.waitForSelector(".list li");
+  // A direct load (as from a link or a reload): the project page is the first view to need the project's workspace,
+  // so the size limit must still be fetched once its access is known.
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq`); await page.waitForSelector(".list li");
   await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Upload file").click());
   const input = await page.waitForSelector('input[type=file][aria-label="File to upload"]', { visible: true });
   const help = () => page.evaluate(() => document.querySelector('input[type=file][aria-label="File to upload"]').closest(".card").querySelector("p").textContent);
