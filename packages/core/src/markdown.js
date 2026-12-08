@@ -36,7 +36,7 @@ function inline(raw, image) {
   const holds = [], plains = [];
   const hold = (html, text) => {
     holds.push(html);
-    plains.push(text);
+    plains.push(unhold(text));
     return `\0${holds.length - 1}\0`;
   };
   const restore = (s) => s.replace(/\0(\d+)\0/g, (_, i) => holds[Number(i)]);
@@ -175,7 +175,8 @@ var LIST_NEST_INDENT = 2;
 function renderMarkdown(src, image) {
   const inline_ = (s) => inline(s, image);
   const tableBudget = { cells: TABLE_MAX_CELLS };
-  const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  // Source NULs would collide with inline()'s placeholders; they are replaced once here, for every block including fences.
+  const lines = src.replace(/\0/g, "\uFFFD").replace(/\r\n?/g, "\n").split("\n");
   // Entries are HTML strings, or list items ({ task, lines, close }) rendered at the end so continuation lines can join them.
   const out2 = [];
   const lists = [];

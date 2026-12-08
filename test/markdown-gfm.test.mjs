@@ -164,7 +164,7 @@ test("source NULs are neutralised everywhere and no placeholder survives into th
   ["```\na\u0000b\n```", "<pre><code>a\uFFFDb</code></pre>"],
   ["# h\u00000\u0000", "<h1>h\uFFFD0\uFFFD</h1>"],
   ["[x](https://e.com/![`c`](art_i))", '<p><a href="https://e.com/![`c`](art_i)" rel="noopener noreferrer nofollow" target="_blank">x</a></p>'],
-  ["![`a` b](art_i) and [`c`](https://e.com/`d`)", '<p><img src="/i/art_i" alt="a b" loading="lazy" data-artifact="art_i"> and <a href="https://e.com/`d`" rel="noopener noreferrer nofollow" target="_blank"><code>c</code></a></p>'],
+  ["![`a` b](art_i) and [`c`](https://e.com/`d`)", '<p><img src="/i/art_i" alt="\`a\` b" loading="lazy" data-artifact="art_i"> and <a href="https://e.com/`d`" rel="noopener noreferrer nofollow" target="_blank"><code>c</code></a></p>'],
 ], (ref) => ({ mime: "image/png", url: "/i/" + ref })));
 
 test("escaping: image alt text and setext heading text are escaped", () => table([
