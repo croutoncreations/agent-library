@@ -1024,7 +1024,14 @@ async function callback(req, env, as, origin) {
       : await upstreamFor(env).finish({ url, redirectUri: `${origin}/callback`, verifier: resumed.data.verifier, nonce: resumed.data.nonce });
     await retryPasswordRotation(env, ident);
   } catch (e) {
-    if (e instanceof HttpError && e.code === "password_not_set") return statusPage(ALMOST_DONE.title, ALMOST_DONE.msg, { status: 502, headers: resumed.headers });
+    if (e instanceof HttpError && e.code === "password_not_set") {
+      // The authorization ends here (finishUpstream used it up): say so, and offer the way on (reset in the app).
+      const app = cxAppOrigin(env);
+      return page(ALMOST_DONE.title, cxShell(`<div class="state off"><span class="big" aria-hidden="true">${cxIcon("alert")}</span><h1>${esc(ALMOST_DONE.title)}</h1>
+<p class="lede">Your email is confirmed, but we couldn't finish setting your password, and the connection wasn't completed. Nothing was shared.</p>
+<p class="fine">Start connecting again from ${esc(resumed.request.redirectUri ? new URL(resumed.request.redirectUri).host : "your app")}, and sign in with an email link there. To use a password, set one with Forgot password? first.</p></div>
+${app ? `<div class="bar center"><a class="btnlink primary" href="${esc(app)}/#/reset-password">Set a password</a></div>` : ""}`, false), resumed.headers, 502);
+    }
     console.log("upstream_signin_failed", e?.code ?? "error");
     resumed.headers.set("location", authorizationErrorRedirect(resumed.request, "access_denied", "Sign-in failed"));
     return new Response(null, { status: 302, headers: resumed.headers });
