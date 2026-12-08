@@ -80,9 +80,9 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null, dur
   const mjar = new Map();
   const holds = () => W.all(world, "SELECT k, win FROM rate_counters WHERE k LIKE 'pwhold:%'");
   /** A reader consent page on the OAuth host for a fresh client: its handle (app-session hop skipped: no app cookie). */
-  const consent = async () => {
-    const reg = await (await mcp("/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Synthetic Agent", redirect_uris: ["http://127.0.0.1:5995/cb"], token_endpoint_auth_method: "none" }) })).json();
-    const q = new URLSearchParams({ response_type: "code", client_id: reg.client_id, redirect_uri: "http://127.0.0.1:5995/cb", scope: "agentlib:read", state: "s1", resource: "http://127.0.0.1/mcp", code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", code_challenge_method: "S256" });
+  const consent = async (redirect = "http://127.0.0.1:5995/cb") => {
+    const reg = await (await mcp("/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Synthetic Agent", redirect_uris: [redirect], token_endpoint_auth_method: "none" }) })).json();
+    const q = new URLSearchParams({ response_type: "code", client_id: reg.client_id, redirect_uri: redirect, scope: "agentlib:read", state: "s1", resource: "http://127.0.0.1/mcp", code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", code_challenge_method: "S256" });
     let r = await mcp(`/authorize?${q}`);
     // Not signed in: the hop to the app host comes straight back with no code.
     if (r.status === 302 && /consent-session/.test(r.headers.get("location"))) r = await mcp(`/authorize/resume?h=${new URL(r.headers.get("location")).searchParams.get("h")}`);
@@ -91,8 +91,8 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null, dur
     return html.match(/name="handle" value="([^"]+)"/)[1];
   };
   /** Consent page sign-in by email link: the state the link carries back to /callback. */
-  const consentLink = async (email) => {
-    const handle = await consent();
+  const consentLink = async (email, redirect) => {
+    const handle = await consent(redirect);
     const r = await mcp("/authorize", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ handle, step: "signin", decision: "approve", choice: "email", email }).toString() });
     assert.equal(r.status, 302); assert.equal(r.headers.get("location"), "http://127.0.0.1/auth/check-email");
     return lastState;
@@ -281,4 +281,14 @@ test("a magic-link token_hash verify runs under the per-attempt hold too; succes
   assert.ok(seen[0].some((k) => k.startsWith(base + ":")), "an attempt hold while the verify ran");
   // Afterwards: the attempt hold is gone, the lasting one stays (nothing replaced the password; no rotatePassword here).
   assert.deepEqual(t.holds().map((h) => h.k), [base]);
+});
+
+test("consent page 'Almost done' for an unverified app says 'from your app' instead of naming its host", async () => {
+  const t = setup({ rotationFails: true });
+  const state = await t.consentLink("cxflag@example.test", "https://agent-unverified.example.com/cb");
+  const r = await t.mcp(`/callback?state=${state}&token_hash=pkce_cxflagexampletest`);
+  assert.equal(r.status, 502);
+  const html = await r.text();
+  assert.match(html, /Start connecting again from your app/);
+  assert.doesNotMatch(html, /agent-unverified\.example\.com/);
 });
