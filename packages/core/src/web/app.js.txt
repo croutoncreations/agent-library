@@ -367,6 +367,8 @@ function navSection() {
   if (p[0] === "workspaces" || p[0] === "invite") return "workspaces";
   if (p[0] === "apps" || (p[0] === "settings" && ["apps", "publishing", "api-keys", "tokens"].indexOf(p[1]) >= 0)) return "connections";
   if (p[0] === "settings") return "settings";
+  // Search has no sidebar entry; its breadcrumb (Home / Search) marks the page, so no sidebar item claims to be current.
+  if (p[0] === "search") return null;
   return "home";
 }
 function setNav() {
