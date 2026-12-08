@@ -231,3 +231,148 @@ test("phone (390x844, touch): text is at least 12px and the star, checkboxes and
     await page.setViewport(DESKTOP);
   }
 });
+
+// In-page confirmation contract for one action (inlineConfirm): opening it fires no native dialog; the box names the
+// action, focus moves to its confirm button; Cancel (and Escape) close it, return focus to the opener and change
+// nothing; confirming performs the action. opener: in-page function returning the button that asks.
+async function confirmsInPage(opener, { title, text, go, unchanged, performed }) {
+  const before = nativeDialogs.length;
+  const open = async () => {
+    const b = await page.evaluateHandle(opener);
+    assert.ok(await b.evaluate((x) => x instanceof HTMLElement), "the opener exists");
+    await b.evaluate((x) => { window.__opener = x; x.click(); });
+    await page.waitForSelector(".inline-confirm button.confirm-go");
+    return page.$eval(".inline-confirm", (box) => ({
+      title: document.getElementById(box.getAttribute("aria-labelledby"))?.textContent,
+      text: document.getElementById(box.getAttribute("aria-describedby"))?.textContent,
+      buttons: [...box.querySelectorAll("button")].map((x) => x.textContent),
+      focused: document.activeElement === box.querySelector("button.confirm-go"),
+    }));
+  };
+  const closed = async () => {
+    await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
+    assert.equal(await page.evaluate(() => document.activeElement === window.__opener), true, "focus returns to the opener");
+    await unchanged();
+  };
+  const box = await open();
+  assert.equal(box.title, title); assert.equal(box.text, text);
+  assert.deepEqual(box.buttons, [go, "Cancel"]);
+  assert.equal(box.focused, true, "focus moves to the confirm button");
+  await page.evaluate(() => [...document.querySelectorAll(".inline-confirm button")].find((x) => x.textContent === "Cancel").click());
+  await closed();
+  await open();
+  await page.keyboard.press("Escape");
+  await closed();
+  await open();
+  await page.click(".inline-confirm button.confirm-go");
+  await performed();
+  assert.deepEqual(nativeDialogs.slice(before), [], "no native dialog");
+}
+
+test("Move to trash (document Details) asks in the page", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Trash me", body: "x" })).body.artifact_id;
+  const trashed = async () => (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).status === 404;
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".preview");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  await confirmsInPage(() => [...document.querySelectorAll(".below button")].find((x) => x.textContent === "Move to trash"), {
+    title: "Move \u201CTrash me\u201D to trash?", text: "History is kept and it can be restored.", go: "Move to trash",
+    unchanged: async () => assert.equal(await trashed(), false, "not trashed"),
+    performed: async () => { await page.waitForFunction(() => /\/trash$/.test(location.hash)); assert.equal(await trashed(), true); },
+  });
+});
+
+test("Revoke an API key and an agent token ask in the page", { skip }, async () => {
+  const k = (await owner.req("POST", "/api/api-keys", { label: "Revoke me", lifetime_days: 7, projects: [{ project_id: "ppq", access: "read" }] })).body;
+  const keyStatus = async () => (await owner.req("GET", "/api/api-keys")).body.keys.find((x) => x.id === k.id).status;
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/settings/api-keys`);
+  await page.waitForFunction(() => [...document.querySelectorAll(".list li strong")].some((s) => s.textContent === "Revoke me"));
+  await confirmsInPage(() => [...[...document.querySelectorAll(".list li")].find((l) => l.querySelector("strong")?.textContent === "Revoke me").querySelectorAll("button")].find((x) => x.textContent === "Revoke"), {
+    title: "Revoke \u201CRevoke me\u201D?", text: "Anything using it loses access immediately.", go: "Revoke",
+    unchanged: async () => assert.equal(await keyStatus(), "active"),
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent.includes("Revoked Revoke me")); assert.equal(await keyStatus(), "revoked"); },
+  });
+  const g = await owner.req("POST", "/api/projects/ppq/grants", { label: "Token me", can_write: false, ttl_hours: 24 });
+  assert.equal(g.status, 201, JSON.stringify(g.body));
+  const grantStatus = async () => (await owner.req("GET", "/api/access")).body.grants.find((x) => x.label === "Token me").status;
+  await page.goto(`${APP}/#/settings/tokens`);
+  await page.waitForFunction(() => [...document.querySelectorAll(".list li strong")].some((s) => s.textContent === "Token me"));
+  await confirmsInPage(() => [...document.querySelectorAll(".list li")].find((l) => l.querySelector("strong")?.textContent === "Token me").querySelector("button.danger"), {
+    title: "Revoke \u201CToken me\u201D?", text: "Anything using it loses access immediately.", go: "Revoke",
+    unchanged: async () => assert.equal(await grantStatus(), "active"),
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent.includes("Revoked Token me")); assert.equal(await grantStatus(), "revoked"); },
+  });
+});
+
+test("Cancel invitation asks in the page", { skip }, async () => {
+  const ws = await sharedWorkspace();
+  assert.equal((await owner.req("POST", `/api/workspaces/${ws}/invites`, { email: "pending@example.test", role: "viewer" })).status, 201);
+  const pending = async () => (await owner.req("GET", `/api/workspaces/${ws}/members`)).body.invites.some((i) => i.email === "pending@example.test");
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/workspaces/${ws}`);
+  await page.waitForFunction(() => [...document.querySelectorAll('ul[aria-label="Pending invitations"] li strong')].some((s) => s.textContent === "pending@example.test"));
+  await confirmsInPage(() => [...document.querySelectorAll('ul[aria-label="Pending invitations"] li')].find((l) => l.querySelector("strong")?.textContent === "pending@example.test").querySelector("button"), {
+    title: "Cancel the invitation for pending@example.test?", text: "The link you sent stops working.", go: "Cancel invitation",
+    unchanged: async () => assert.equal(await pending(), true),
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent.includes("Invitation cancelled")); assert.equal(await pending(), false); },
+  });
+});
+
+test("Require review, Stop requiring review and Reject a proposal ask in the page", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Reviewed", body: "# Reviewed\n\none\n" })).body.artifact_id;
+  const mode = async () => (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact.review?.mode ?? "off";
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".rv-docmode:not([hidden])");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  await page.click('.rv-docmode input[value="required"]');
+  await confirmsInPage(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting"), {
+    title: "Require review?", text: "Version 1 counts as reviewed; later edits by apps and agents wait for approval.", go: "Require review",
+    unchanged: async () => assert.equal(await mode(), "off"),
+    performed: async () => { await page.waitForFunction(() => /Review is now required/i.test(document.querySelector(".rv-docmode").textContent)); assert.equal(await mode(), "required"); },
+  });
+  // An agent proposes an edit (review is required): reject it from the review screen.
+  const agent = await h.connectMcpAgent({ ppq: "write" }, { clientName: "Prod pass agent" });
+  const s = await agent.call("save_markdown", { project_id: "ppq", artifact_id: id, expected_revision: 1, body: "# Reviewed\n\none\ntwo\n", change_note: "Second line", idempotency_key: "pp-" + Date.now() });
+  assert.equal(s.data.status, "pending_review", JSON.stringify(s.data));
+  const status = async () => (await owner.req("GET", `/api/projects/ppq/proposals/${s.data.proposal_id}`)).body.proposal.status;
+  await page.goto(`${APP}/#/p/ppq/review/${s.data.proposal_id}`);
+  await page.waitForSelector(".rv-decide");
+  await confirmsInPage(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject"), {
+    title: "Reject this proposal?", text: "You can add a note for Prod pass agent first.", go: "Reject",
+    unchanged: async () => assert.equal(await status(), "pending"),
+    performed: async () => { await page.waitForFunction(() => /\/review$/.test(location.hash)); assert.equal(await status(), "rejected"); },
+  });
+  // Turning review off again asks too.
+  await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".rv-docmode:not([hidden])");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  await page.click('.rv-docmode input[value="off"]');
+  await confirmsInPage(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting"), {
+    title: "Stop requiring review?", text: "Edits by apps and agents will go live without approval; edits already waiting stay pending.", go: "Stop requiring review",
+    unchanged: async () => assert.equal(await mode(), "required"),
+    performed: async () => { await page.waitForFunction(() => /Review is now off/i.test(document.querySelector(".rv-docmode").textContent)); assert.equal(await mode(), "off"); },
+  });
+});
+
+test("Stop keeping a project offline asks in the page", { skip }, async () => {
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/p/ppq`); await page.waitForSelector(".list li");
+  const keepBtn = () => [...document.querySelectorAll(".page-head button")].find((x) => /Keep offline|Kept offline/.test(x.textContent));
+  await (await page.evaluateHandle(keepBtn)).evaluate((b) => b.click());
+  await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => /for offline use/.test(m.textContent)));
+  // Whether the project is kept offline on this device, read from the app's IndexedDB store.
+  const kept = () => page.evaluate(() => new Promise((res, rej) => {
+    const r = indexedDB.open("al-offline", 1);
+    r.onsuccess = () => { const g = r.result.transaction("projects").objectStore("projects").get("ppq"); g.onsuccess = () => { r.result.close(); res(!!g.result); }; g.onerror = () => rej(g.error); };
+    r.onerror = () => rej(r.error);
+  }));
+  assert.equal(await kept(), true);
+  await confirmsInPage(keepBtn, {
+    title: "Stop keeping this project offline?", text: "Saved copies stay on this device until removed or expired (Settings → Offline).", go: "Stop keeping offline",
+    unchanged: async () => { assert.equal(await kept(), true); assert.match(await page.evaluate(() => [...document.querySelectorAll(".page-head button")].find((x) => /Kept offline/.test(x.textContent))?.textContent || ""), /Kept offline/); },
+    performed: async () => { await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => /No longer kept offline/.test(m.textContent))); assert.equal(await kept(), false); },
+  });
+});

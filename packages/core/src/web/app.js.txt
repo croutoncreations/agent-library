@@ -1091,7 +1091,8 @@ async function viewWorkspace(id) {
       d.invites.forEach(function (i) {
         pending.append(h("li", null, h("div", { class: "grow" }, h("strong", { text: i.email }), h("small", { class: "muted", text: ROLE_LABEL[i.role] + " · expires " + fmtDate(i.expires_at) })),
           h("button", { type: "button", class: "danger secondary", onclick: async function (e) {
-            if (!confirm("Cancel the invitation for " + i.email + "? The link you sent stops working.")) return;
+            var b = e.currentTarget;
+            if (!await inlineConfirm(b, b, "Cancel the invitation for " + i.email + "?", "The link you sent stops working.", "Cancel invitation")) return;
             e.target.disabled = true;
             try { await api("POST", "/api/workspaces/" + enc(id) + "/invites/" + enc(i.id) + "/revoke", {}); toast("Invitation cancelled"); focusAfter = "h2#pending-h"; load(); }
             catch (err) { sectionErr(invMsg, err); e.target.disabled = false; }
@@ -1857,7 +1858,8 @@ async function viewProposal(pid, prp) {
     function closeEditor() { editArea.hidden = true; editBtn.hidden = false; approve.hidden = false; reject.hidden = false; decideCard.classList.remove("editing"); editBtn.focus(); }
     async function send(decision, edited) {
       if (busy) return;
-      if (decision === "reject" && !confirm("Reject this proposal?" + (note.value.trim() ? " " + p.who + " will see your note." : " You can add a note for " + p.who + " first."))) return;
+      if (decision === "reject" && !await inlineConfirm(reject, reject.closest(".row") || reject, "Reject this proposal?", note.value.trim() ? p.who + " will see your note." : "You can add a note for " + p.who + " first.", "Reject")) return;
+      if (busy) return;
       var req = { decision: decision, note: note.value.trim() || undefined };
       if (edited) {
         if (editor) { req.body = editor.value; req.expected_revision = p.is_new ? 0 : p.current_revision; }
@@ -1968,8 +1970,11 @@ function rvDocumentUi(A, pid, aid, details, reload) {
   var rmsg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
   var save = h("button", { type: "button", hidden: true, onclick: async function () {
     var want = picked();
-    if (want === "required" && !confirm("Require review? Version " + A.rev + " counts as reviewed; later edits by apps and agents wait for approval.")) return;
-    if (cur === "required" && want !== "required" && !confirm("Stop requiring review? Edits by apps and agents will go live without approval; edits already waiting stay pending.")) return;
+    var row = save.closest(".row") || save;
+    if (want === "required" && !await inlineConfirm(save, row, "Require review?", "Version " + A.rev + " counts as reviewed; later edits by apps and agents wait for approval.", "Require review")) return;
+    if (cur === "required" && want !== "required" && !await inlineConfirm(save, row, "Stop requiring review?", "Edits by apps and agents will go live without approval; edits already waiting stay pending.", "Stop requiring review")) return;
+    // The choice may have changed while the confirmation was open: save only what was confirmed.
+    if (picked() !== want) return;
     save.disabled = true;
     try {
       var r = await api("PUT", A.base + "/review-mode", { mode: want, expected_revision: A.rev });
@@ -3021,12 +3026,12 @@ async function viewList(pid, trash, fid) {
     var keepBtn = h("button", { type: "button", class: "ghost", title: "Save every document and file in this project on this device, and keep them up to date" }, icon("offline"), "Keep offline");
     OFF.get("projects", pid).then(function (p) { if (p) { keepBtn.classList.add("on"); keepBtn.lastChild.textContent = "Kept offline"; } }).catch(function () {});
     keepBtn.addEventListener("click", async function () {
+      // Asked before the button is disabled, so Cancel and Escape can return focus to it.
+      if (keepBtn.classList.contains("on") && !await inlineConfirm(keepBtn, keepBtn, "Stop keeping this project offline?", "Saved copies stay on this device until removed or expired (Settings → Offline).", "Stop keeping offline")) return;
       keepBtn.disabled = true;
       try {
         if (keepBtn.classList.contains("on")) {
-          if (confirm("Stop keeping this project offline? Saved copies stay on this device until removed or expired (Settings → Offline).")) {
-            await OFF.del("projects", pid); keepBtn.classList.remove("on"); keepBtn.lastChild.textContent = "Keep offline"; showMsg(msg, "No longer kept offline.", true);
-          }
+          await OFF.del("projects", pid); keepBtn.classList.remove("on"); keepBtn.lastChild.textContent = "Keep offline"; showMsg(msg, "No longer kept offline.", true);
         } else {
           showMsg(msg, "Saving this project for offline use…", true);
           await OFF.put("projects", { pid: pid, title: projectTitles[pid] || pid, added_at: Date.now(), last_used: Date.now() });
@@ -3340,7 +3345,8 @@ async function viewTokens() {
           h("small", { class: "muted", text: "Created " + fmtDate(g.created_at) + (g.status === "active" ? " · expires " + fmtDate(g.expires_at) : "") })),
         statusBadge(g.status));
       if (g.status === "active") li.append(h("button", { type: "button", class: "danger", onclick: async function (e) {
-        if (!confirm("Revoke \"" + g.label + "\"? Anything using it loses access immediately.")) return;
+        var b = e.currentTarget;
+        if (!await inlineConfirm(b, b, "Revoke \u201C" + g.label + "\u201D?", "Anything using it loses access immediately.", "Revoke")) return;
         e.target.disabled = true;
         try { await api("PATCH", "/api/projects/" + enc(g.project_id) + "/grants/" + enc(g.id), { revoke: true }); toast("Revoked " + g.label); load(); }
         catch (err) { showErr(msg, err); e.target.disabled = false; }
@@ -3621,7 +3627,8 @@ async function viewApiKeys() {
                 h("button", { type: "button", class: "secondary", onclick: function () { editHost.hidden = true; } }, "Cancel")));
           } }, "Projects"),
           h("button", { type: "button", class: "danger", onclick: async function (e) {
-            if (!confirm("Revoke \"" + k.label + "\"? Anything using it loses access immediately.")) return;
+            var b = e.currentTarget;
+            if (!await inlineConfirm(b, b.closest(".row") || b, "Revoke \u201C" + k.label + "\u201D?", "Anything using it loses access immediately.", "Revoke")) return;
             e.target.disabled = true;
             try { await api("POST", "/api/api-keys/" + enc(k.id) + "/revoke", {}); toast("Revoked " + k.label); load(); }
             catch (err) { showErr(msg, err); e.target.disabled = false; }
@@ -3748,8 +3755,9 @@ async function viewArtifact(pid, aid, initialTab) {
       h("button", { type: "button", onclick: function () {
         patchMeta({ ...(fDescription ? { template_description: fDescription.value } : {}), title: fTitle.value.trim(), folder: fFolder.value.trim(), tags: fTags.value.split(",").map(function (s) { return s.trim(); }).filter(Boolean) }, "Details saved.");
       } }, "Save details"),
-      h("button", { type: "button", class: "danger", onclick: async function () {
-        if (!confirm("Move \"" + A.meta.title + "\" to trash? History is kept and it can be restored.")) return;
+      h("button", { type: "button", class: "danger", onclick: async function (e) {
+        var b = e.currentTarget;
+        if (!await inlineConfirm(b, b.closest(".row") || b, "Move \u201C" + A.meta.title + "\u201D to trash?", "History is kept and it can be restored.", "Move to trash")) return;
         if (A.flush) await A.flush();
         var r = await patchMeta({ trashed: true }, "Moved to trash.");
         if (r) location.hash = "#/p/" + enc(pid) + "/trash";
