@@ -121,14 +121,17 @@ export function heldWhile(env, email, confirm) {
 }
 
 /**
- * The lasting hold after password_not_set: on the attempt's address, and on the address the upstream actually confirmed
- * (confirmedEmail, from the error: a token from another sign-up) when that differs. Never shown.
- * (Carried as a property of its own, not HttpError's `extra`, which error responses include.)
+ * The lasting hold after password_not_set, only ever on an address this request verified. confirmedEmail (from the
+ * error; hosted: the /verify response's user) is the address the upstream actually confirmed: it alone is held, even
+ * when it differs from the attempt's address, which may be whatever someone typed (an email link asked for another
+ * person's address and opened with a token of one's own must not lock that person out, nor later replace their real
+ * password through retryPasswordRotation). Only an upstream that doesn't say which address it confirmed gets the
+ * attempt's address held instead. Never shown. (Carried as a property of its own, not HttpError's `extra`, which error
+ * responses include.)
  */
 export async function holdStuck(env, email, confirmedEmail) {
-  await holdPasswordSignIn(env, email);
-  const other = typeof confirmedEmail === "string" ? confirmedEmail.toLowerCase() : null;
-  if (other && (typeof email === "object" ? await sha256Hex(other) !== email.sha256 : other !== email)) await holdPasswordSignIn(env, other);
+  const confirmed = typeof confirmedEmail === "string" && confirmedEmail ? confirmedEmail.toLowerCase() : null;
+  await holdPasswordSignIn(env, confirmed ?? email);
 }
 
 /** The record for this wait id, only in the browser that started it and on the host that started it (else null). */
