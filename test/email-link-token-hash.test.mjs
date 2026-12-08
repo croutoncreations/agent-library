@@ -20,7 +20,7 @@ class KV {
 }
 
 /** A Worker whose upstream sends email links; finishTokenHash answers from `links` (token -> email). */
-function setup({ withTokenHash = true, rotationFails = false, rotate = null, duringPassword = null } = {}) {
+function setup({ withTokenHash = true, rotationFails = false, rotate = null, duringPassword = null, duringVerify = null } = {}) {
   const world = W.mkWorld();
   const links = new Map(), calls = [];
   let lastState = null;
@@ -45,6 +45,7 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null, dur
     ...(withTokenHash ? {
       async finishTokenHash({ tokenHash, type }) {
         calls.push({ tokenHash, type });
+        await duringVerify?.(type);
         const email = links.get(tokenHash);
         if (!email) throw new lib.HttpError(401, "upstream_denied", "This sign-in link has expired or was already used.");
         links.delete(tokenHash);
@@ -264,4 +265,20 @@ test("invite and email_change token types are refused without asking the upstrea
     assert.equal((await t.go(`/auth/callback?state=${state}&token_hash=pkce_typesexampletest&type=${type}`)).status, 401, type);
     assert.equal(t.calls.length, 0, type);
   }
+});
+
+test("a magic-link token_hash verify runs under the per-attempt hold too; success doesn't lift a lasting hold", async () => {
+  let t;
+  const seen = [];
+  t = setup({ duringVerify: async () => { seen.push(t.holds().map((h) => h.k)); } });
+  const sha = async (v) => Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v))).toString("hex");
+  const base = `pwhold:${await sha("mlhold@example.test")}`;
+  // A lasting hold from an earlier failed replacement.
+  t.world.sql.prepare("INSERT INTO rate_counters (k, win, n) VALUES (?, ?, 1)").run(base, 2147483647);
+  const state = await t.askLink("mlhold@example.test");
+  assert.equal((await t.go(`/auth/callback?state=${state}&token_hash=pkce_mlholdexampletest&type=magiclink`)).status, 302);
+  assert.equal(seen.length, 1);
+  assert.ok(seen[0].some((k) => k.startsWith(base + ":")), "an attempt hold while the verify ran");
+  // Afterwards: the attempt hold is gone, the lasting one stays (nothing replaced the password; no rotatePassword here).
+  assert.deepEqual(t.holds().map((h) => h.k), [base]);
 });
