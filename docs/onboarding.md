@@ -29,6 +29,35 @@ sees a small **Finish setting up** card on Home instead until every step is done
 4. **Try it.** A prompt to copy; the page moves on when the first agent save arrives and links to the document.
 5. **Add another.** The same picker, then **Finish setup** opens the welcome document.
 
+## One-tab sign-up
+
+Creating an account with an email and password finishes in the tab where it started, on the app's **Create your
+account** page and on an assistant's connect page (**Create an account** under the password form, which now opens in the
+same tab instead of a new one). After **Create account** the tab shows **Check your email** and continues by itself
+(`identity/signup-wait.js`):
+
+- **The link, in the same browser.** It confirms the address and the waiting tab notices within a few seconds (a small
+  same-origin script checks `GET /auth/signup/status`), then continues: into the app, or on the connect page to
+  choosing what the assistant can use. The link's own tab says so and offers to continue there instead.
+- **The code from the email.** Typed into the waiting tab, from any device. It needs the upstream's
+  `passwordSignUpVerify` (hosted: Supabase `POST /verify`, with `{{ .Token }}` in the confirmation email template; its
+  length is the project's Email OTP length). Each try counts against the address like a password attempt.
+- **The link on another device.** It confirms the address but signs nobody in (someone could have started a sign-up with
+  another person's address). The waiting tab then asks for the password once.
+
+Every step needs the browser's binding cookie (`__Host-al_signup`), so the id in the URL alone does nothing. The record
+(KV `sgn:<hash>`, an hour) holds the PKCE verifier and, on the connect page, the approved authorization request, so a
+slow email doesn't run into the OAuth library's 10-minute consent transaction.
+
+## Already signed in on the connect page
+
+The connect page lives on the MCP host and can't read the app's session cookie. With browser sign-in on, an
+unflagged app's connect page first sends the browser to `APP_HOST/auth/consent-session` (one instant refresh there, so
+the app's SameSite=Strict cookie is sent) and straight back to `MCP_HOST/authorize/resume`. A signed-in person gets a
+single-use code (KV, 2 minutes) bound to that consent's handle and goes straight to choosing what to share; everyone else
+sees the sign-in options as before. The code only works in the browser that holds the consent's own binding cookie, and
+the person still chooses projects and clicks Connect. A flagged app (impersonation warning) never skips sign-in.
+
 ## The welcome document
 
 "Welcome to Agent Library", in Agent Artifacts: a short introduction and the four steps as a Markdown checklist. Each

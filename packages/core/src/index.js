@@ -5,7 +5,7 @@ import { onboardingStatus, refreshWelcome, startOnboarding, updateOnboarding } f
 import { TEXT_WRITE_BODY_BYTES } from "./text-limits.js";
 import { adapters, notify, resolveAdapters, withAdapters, withWaitUntil } from "./adapters.js";
 import { PASSWORD_MIN } from "./identity/password.js";
-import { browserSignInEnabled, checkEmailPage, passwordStart, signinCallback, signinChoices, signinStart } from "./identity/browser.js";
+import { appSignupRoute, browserSignInEnabled, checkEmailPage, consentSession, passwordStart, signinCallback, signinChoices, signinStart } from "./identity/browser.js";
 import { TURNSTILE_ORIGIN, turnstileSiteKey } from "./identity/turnstile.js";
 import { disableAppClient, listAppClients, registerAppClient, revokePublisher, setPublisherSharing, updateAppClient } from "./api/app-clients.js";
 import { createApiKey, listApiKeys, replaceApiKey, revokeApiKey, setApiKeyScope } from "./api/credentials.js";
@@ -198,6 +198,8 @@ function legalLinks(env) {
   if (m === "GET" && path === "/auth/callback") return signinCallback(req, env, url);
   if (m === "POST" && path === "/auth/password") return passwordStart(req, env, url);
   if (m === "GET" && path === "/auth/check-email" && browserSignInEnabled(env)) return checkEmailPage(url);
+  if (m === "GET" && path === "/auth/consent-session" && browserSignInEnabled(env)) return consentSession(req, env, url);
+  if (path === "/auth/signup-wait.js" || path.startsWith("/auth/signup/")) { const r = await appSignupRoute(req, env, url); if (r) return r; }
   const origin = req.headers.get("origin");
   // A plain form on one of the installation's own pages posts `Origin: null` (the app sends no-referrer), so outside
   // /api/ that counts as same-origin when the browser says so (Sec-Fetch-Site can't be set by a page), as sign-in does.

@@ -64,6 +64,20 @@ export function browser() {
   }
   return { go };
 }
+/**
+ * GET /authorize with browser sign-in on first checks for an app session (oauth/server.js cxHop): a redirect to the app
+ * host, one instant refresh there, and back to /authorize/resume. Follow that and return the consent page's response
+ * (any other response is returned as is).
+ */
+export async function consentGet(b, url) {
+  let r = await b.go(url);
+  if (r.status !== 302 || !/\/auth\/consent-session\?/.test(r.headers.get("location") ?? "")) return r;
+  const app = new URL(r.headers.get("location"));
+  r = await b.go(app.toString());
+  const refresh = r.headers.get("refresh");
+  if (refresh) r = await b.go(new URL(refresh.replace(/^0;url=/, ""), app.origin).toString());
+  return r.status === 302 ? b.go(r.headers.get("location")) : r;
+}
 const form = (o) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(o).toString() });
 const hidden = (html, name) => (html.match(new RegExp(`name="${name}" value="([^"]+)"`)) ?? [])[1];
 function interstitialTarget(html) {
