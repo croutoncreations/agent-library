@@ -176,6 +176,13 @@ test("anonymous discovery; private MCP call gets an OAuth JSON challenge, not HT
   assert.equal(asm.authorization_response_iss_parameter_supported, true);
   assert.ok(asm.registration_endpoint);
   assert.ok(asm.scopes_supported.includes("agentlib:write"));
+  // The Agent Library mark as logo_uri (IANA-registered for both metadata kinds, OpenID Federation 1.0 section 5.2.2), a
+  // public PNG on this host, so a client can show the logo before anyone signs in.
+  assert.equal(prm.resource_name, "Agent Library");
+  assert.equal(prm.logo_uri, `${MCP}/icons/app-icon-192.png`);
+  assert.equal(asm.logo_uri, `${MCP}/icons/app-icon-192.png`);
+  const logo = await fetch(prm.logo_uri);
+  assert.deepEqual([logo.status, logo.headers.get("content-type")], [200, "image/png"]);
   const r = await mcp(null, "tools/list");
   assert.equal(r.status, 401);
   assert.match(r.www, /^Bearer /);
