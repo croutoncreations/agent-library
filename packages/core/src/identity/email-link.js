@@ -8,8 +8,9 @@
 //
 // type=signup (also the default): confirming a sign-up may confirm a user someone else created earlier with a password
 // of their choosing, so the upstream replaces that password with a random one before answering (or throws
-// password_not_set). Password sign-in for the address is held meanwhile, and for 24 hours if replacing it failed
-// (signup-wait.js heldWhile), so an earlier sign-up's password can never be used.
+// password_not_set). Password sign-in for the address is held meanwhile, and with no expiry if replacing it failed
+// (signup-wait.js heldWhile; lifted by a later successful replacement or a reset, password.js), so an earlier sign-up's
+// password can never be used.
 import { adapters } from "../adapters.js";
 import { HttpError, sha256Hex } from "../util.js";
 import { heldWhile } from "./signup-wait.js";

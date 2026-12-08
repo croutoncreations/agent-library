@@ -88,9 +88,9 @@ export async function startSignup(env, url, { email, password, callbackPath }) {
 /**
  * Confirming and setting the password are two upstream requests. Password sign-in for the address is held while they
  * run (this attempt's own hold, which only this attempt lifts). When the password was set for this sign-up's address,
- * the address's 24-hour hold from an earlier failed attempt is lifted too: the password is now the person's. When the
- * address got confirmed but the password couldn't be set (password_not_set), the 24-hour hold goes on (a reset clears
- * it). Any other outcome (wrong code, spent link, another sign-up's token) lifts only this attempt's hold, so bad
+ * the address's lasting hold from an earlier failed attempt is lifted too: the password is now the person's. When the
+ * address got confirmed but the password couldn't be set (password_not_set), the lasting hold goes on (a reset, or a
+ * later replacement of the password, clears it). Any other outcome (wrong code, spent link, another sign-up's token) lifts only this attempt's hold, so bad
  * codes can neither lock anyone out nor lift an existing hold.
  * The whole sequence runs under waitUntil, so a closed tab or dropped connection can't stop it between confirming and
  * setting the password (which would leave the address confirmed with an earlier password and no hold).
@@ -113,7 +113,7 @@ export function heldWhile(env, email, confirm) {
       settled = true;
       throw e;
     } finally {
-      // The attempt's hold goes only once the outcome is recorded (if recording the 24-hour hold failed, it stays
+      // The attempt's hold goes only once the outcome is recorded (if recording the lasting hold failed, it stays
       // until it expires rather than leaving the address open).
       if (settled) await releasePasswordAttempt(env, mine);
     }

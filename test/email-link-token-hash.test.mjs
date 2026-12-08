@@ -20,11 +20,11 @@ class KV {
 }
 
 /** A Worker whose upstream sends email links; finishTokenHash answers from `links` (token -> email). */
-function setup({ withTokenHash = true, rotationFails = false } = {}) {
+function setup({ withTokenHash = true, rotationFails = false, rotate = null } = {}) {
   const world = W.mkWorld();
   const links = new Map(), calls = [];
   let lastState = null;
-  const ident = (email) => ({ issuer: "https://idp.example.test", subject: "synthetic-" + email, email, emailVerified: true });
+  const ident = (email) => ({ issuer: "https://idp.example.test", subject: "synthetic-" + email, email, emailVerified: true, ...rotate ? { rotatePassword: () => rotate(email) } : {} });
   const upstream = {
     origins: () => [],
     choices: () => [{ id: "email", label: "Email me a sign-in link", email: true }],
@@ -34,7 +34,12 @@ function setup({ withTokenHash = true, rotationFails = false } = {}) {
       links.set("pkce_" + email.replace(/[^a-z0-9]/g, ""), email);
       return "/auth/check-email";
     },
-    async finish() { throw new lib.HttpError(401, "upstream_denied", "No PKCE code in this test"); },
+    // A PKCE code link: "code-<email>" signs in as that address (an ordinary magic link, Google, ...).
+    async finish({ url }) {
+      const code = url.searchParams.get("code") ?? "";
+      if (!code.startsWith("code-")) throw new lib.HttpError(401, "upstream_denied", "Unknown code");
+      return ident(code.slice(5));
+    },
     ...(withTokenHash ? {
       async finishTokenHash({ tokenHash, type }) {
         calls.push({ tokenHash, type });
@@ -62,7 +67,8 @@ function setup({ withTokenHash = true, rotationFails = false } = {}) {
     return lastState;
   };
   const me = async () => { const r = await go("/api/me"); return r.status === 200 ? (await r.json()).principal : null; };
-  return { world, env, go, jar, askLink, me, calls, links };
+  const holds = () => W.all(world, "SELECT k, win FROM rate_counters WHERE k LIKE 'pwhold:%'");
+  return { world, env, go, jar, askLink, me, calls, links, holds };
 }
 
 test("a new address's confirm-sign-up link (token_hash, no code) lands signed in, once, as type signup by default", async () => {
@@ -114,7 +120,7 @@ test("if the upstream couldn't replace the password after confirming: 'Almost do
   assert.match(await r.text(), /Almost done[^]*Forgot password/);
   assert.equal(await t.me(), null);
   const hold = W.all(t.world, "SELECT k FROM rate_counters WHERE k LIKE 'pwhold:%'");
-  assert.equal(hold.length, 1, "the 24-hour hold is on");
+  assert.equal(hold.length, 1, "the lasting hold is on");
   assert.doesNotMatch(hold[0].k, /:h/, "and no attempt hold is left");
 });
 
@@ -124,4 +130,32 @@ test("an upstream without finishTokenHash: the token_hash link is refused as bef
   const r = await t.go(`/auth/callback?state=${state}&token_hash=pkce_oldexampletest`);
   assert.equal(r.status, 401);
   assert.match(await r.text(), /Sign-in didn(&#39;|')t complete/);
+});
+
+test("the hold after a failed password replacement doesn't expire; a later sign-in retries the replacement and lifts it only on success", async () => {
+  const rotations = [];
+  let rotationWorks = false;
+  const t = setup({ rotationFails: true, rotate: async (email) => { rotations.push(email); if (!rotationWorks) throw new lib.HttpError(502, "password_not_set", "no"); } });
+  let state = await t.askLink("stuck@example.test");
+  assert.equal((await t.go(`/auth/callback?state=${state}&token_hash=pkce_stuckexampletest`)).status, 502);
+  const [hold] = t.holds();
+  // No expiry: far past any day's worth of minutes (cleanup removes only windows in the past).
+  assert.ok(hold.win > Math.floor(Date.now() / 6e4) + 100 * 365 * 24 * 60, "no time limit");
+  // A later sign-in by an ordinary code link: let through, the replacement is retried; it fails, the hold stays.
+  state = await t.askLink("stuck@example.test");
+  let r = await t.go(`/auth/callback?state=${state}&code=code-stuck@example.test`);
+  assert.equal(r.status, 302); assert.equal((await t.me())?.kind, "human");
+  assert.deepEqual(rotations, ["stuck@example.test"]);
+  assert.equal(t.holds().length, 1, "still held after a failed retry");
+  // The next sign-in's retry works: the hold is lifted.
+  rotationWorks = true;
+  state = await t.askLink("stuck@example.test");
+  r = await t.go(`/auth/callback?state=${state}&code=code-stuck@example.test`);
+  assert.equal(r.status, 302);
+  assert.equal(rotations.length, 2);
+  assert.equal(t.holds().length, 0, "lifted");
+  // No hold: nothing to retry.
+  state = await t.askLink("stuck@example.test");
+  await t.go(`/auth/callback?state=${state}&code=code-stuck@example.test`);
+  assert.equal(rotations.length, 2);
 });

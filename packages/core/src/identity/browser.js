@@ -14,7 +14,7 @@ import { mayCreateAccount, principalForIdentity } from "./accounts.js";
 import { parseSignupSource, recordSignup } from "./signup-source.js";
 import { randomToken } from "./jwt.js";
 import { requireHuman } from "./turnstile.js";
-import { EMAIL_RE, PASSWORD_MAX, PASSWORD_MIN, checkPasswordHold, limitPassword, limitPasswordAddress, passwordFailure, readCredentials, releasePasswordSignIn } from "./password.js";
+import { EMAIL_RE, PASSWORD_MAX, PASSWORD_MIN, checkPasswordHold, limitPassword, limitPasswordAddress, passwordFailure, readCredentials, releasePasswordSignIn, retryPasswordRotation } from "./password.js";
 import { clearSignupCookie, signupLinkLanded, signupRoute, startSignup } from "./signup-wait.js";
 import { ALMOST_DONE, finishTokenHashLink, tokenHashLink } from "./email-link.js";
 
@@ -351,6 +351,7 @@ export async function signinCallback(req, env, url) {
     if (tx.kind === "recovery") return await recoveryLanded(env, url, adapters(env).identity.upstream(env), tx);
     ident = viaTokenHash ? await finishTokenHashLink(env, url, tx.emailSha256)
       : await adapters(env).identity.upstream(env).finish({ url, redirectUri: `${url.origin}/auth/callback`, verifier: tx.verifier, nonce: tx.nonce });
+    await retryPasswordRotation(env, ident);
     who = await personFor(env, ident, tx.method ?? null, tx.source ?? null);
   } catch (e) {
     if (e instanceof HttpError && e.code === "password_not_set") return page(502, ALMOST_DONE.title, ALMOST_DONE.msg, url, { next: tx.next });

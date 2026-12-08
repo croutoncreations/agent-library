@@ -8,7 +8,7 @@ import { callbackHost, recordSignup } from "../identity/signup-source.js";
 import { randomToken } from "../identity/jwt.js";
 import { EMAIL_RE, checkEmailPage, consentHopKey, limitSigninStart, startFailure } from "../identity/browser.js";
 import { TURNSTILE_ORIGIN, requireHuman, turnstileSiteKey } from "../identity/turnstile.js";
-import { PASSWORD_MIN, checkPasswordHold, limitPassword, passwordFailure, readCredentials } from "../identity/password.js";
+import { PASSWORD_MIN, checkPasswordHold, limitPassword, passwordFailure, readCredentials, retryPasswordRotation } from "../identity/password.js";
 import { clearSignupCookie, signupLinkLanded, signupRoute, startSignup } from "../identity/signup-wait.js";
 import { ALMOST_DONE, finishTokenHashLink, tokenHashLink } from "../identity/email-link.js";
 import { limitGuard } from "../limits.js";
@@ -1020,6 +1020,7 @@ async function callback(req, env, as, origin) {
   try {
     ident = viaTokenHash ? await finishTokenHashLink(env, url, resumed.data?.emailSha256)
       : await upstreamFor(env).finish({ url, redirectUri: `${origin}/callback`, verifier: resumed.data.verifier, nonce: resumed.data.nonce });
+    await retryPasswordRotation(env, ident);
   } catch (e) {
     if (e instanceof HttpError && e.code === "password_not_set") return statusPage(ALMOST_DONE.title, ALMOST_DONE.msg, { status: 502, headers: resumed.headers });
     console.log("upstream_signin_failed", e?.code ?? "error");

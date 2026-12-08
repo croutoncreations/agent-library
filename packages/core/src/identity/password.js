@@ -65,11 +65,13 @@ export async function limitPasswordAddress(env, email) {
 // minute the hold ends as its window (cleanup only removes past windows), so no new table. Two kinds:
 //  - per attempt (`pwhold:<sha>:<nonce>`, 2 minutes): while one confirmation runs; only that attempt releases it, so
 //    another sign-up's wrong code can't lift it mid-way;
-//  - after a failed password change (`pwhold:<sha>`, 24 hours): cleared only by a confirmation that set the password,
-//    or a password reset. Never by a failed attempt.
+//  - after a failed password change (`pwhold:<sha>`, no expiry): the address is confirmed and an earlier sign-up's
+//    password may still be on it, so it stays until a confirmation or a later sign-in replaced the password
+//    (retryPasswordRotation), or a password reset. Never by a failed attempt, never by time. Its window is a minute far
+//    in the future, so cleanup (which removes only past windows) never removes it.
 // address: the email, or { sha256 } (its hash, lowercased first) when only that is kept (identity/email-link.js).
 const holdBase = async (address) => `pwhold:${typeof address === "object" && address ? address.sha256 : await sha256Hex(String(address ?? "").toLowerCase())}`;
-const STUCK_MINUTES = 24 * 60, ATTEMPT_MINUTES = 2;
+const STUCK_WIN = 2147483647, ATTEMPT_MINUTES = 2;
 const minute = () => Math.floor(Date.now() / 6e4);
 /** Holds for one confirmation attempt; returns its key (for releasePasswordAttempt). */
 export async function holdPasswordAttempt(env, email) {
@@ -80,23 +82,42 @@ export async function holdPasswordAttempt(env, email) {
 export async function releasePasswordAttempt(env, k) {
   await env.DB.prepare("DELETE FROM rate_counters WHERE k = ?").bind(k).run();
 }
-/** The address was confirmed but its password couldn't be set: hold until a confirmation sets it or a reset. */
+/** The address was confirmed but its password couldn't be set: hold until the password is replaced or reset. */
 export async function holdPasswordSignIn(env, email) {
-  const k = await holdBase(email), win = minute() + STUCK_MINUTES;
+  const k = await holdBase(email), win = STUCK_WIN;
   // One batch (a transaction), and the insert is an upsert: two holds in the same minute can't collide.
   await env.DB.batch([
     env.DB.prepare("DELETE FROM rate_counters WHERE k = ? AND win <> ?").bind(k, win),
     env.DB.prepare("INSERT INTO rate_counters (k, win, n) VALUES (?, ?, 1) ON CONFLICT (k, win) DO NOTHING").bind(k, win),
   ]);
 }
-/** The password is now the person's own (set by a confirmation, or a reset): lift the 24-hour hold. */
+/** The password is now the person's own (set by a confirmation, replaced, or a reset): lift the lasting hold. */
 export async function releasePasswordSignIn(env, email) {
   await env.DB.prepare("DELETE FROM rate_counters WHERE k = ?").bind(await holdBase(email)).run();
+}
+/** Whether the lasting hold (password_not_set) is on for the address. */
+export async function passwordStuck(env, email) {
+  return !!await env.DB.prepare("SELECT 1 FROM rate_counters WHERE k = ? AND win >= ? LIMIT 1").bind(await holdBase(email), minute()).first();
+}
+/**
+ * After a successful sign-in that wasn't by password (email link, Google, GitHub): while the lasting hold is on for the
+ * address, try again to replace the earlier password, through ident.rotatePassword when the upstream offers it (hosted:
+ * a random password set with this sign-in's own session). Success lifts the hold; failure keeps it and the sign-in goes
+ * on (the person proved the mailbox or the provider account). Never throws.
+ */
+export async function retryPasswordRotation(env, ident) {
+  try {
+    if (!ident?.emailVerified || !ident.email || !await passwordStuck(env, ident.email)) return;
+    if (typeof ident.rotatePassword !== "function") { console.log("password_rotation_retry_unavailable"); return; }
+    await ident.rotatePassword();
+    await releasePasswordSignIn(env, ident.email);
+    console.log("password_rotation_retry_ok");
+  } catch (e) { console.error("password_rotation_retry_failed", e?.code ?? e?.name ?? "error"); }
 }
 /** Throws the ordinary "can't sign you in" while any hold is on (no hint that a sign-up is in progress). */
 export async function checkPasswordHold(env, email) {
   const k = await holdBase(email);
-  // The 24-hour hold (k) or any attempt's (k:…; ';' sorts right after ':').
+  // The lasting hold (k) or any attempt's (k:…; ';' sorts right after ':').
   const held = await env.DB.prepare("SELECT 1 FROM rate_counters WHERE (k = ? OR (k > ? AND k < ?)) AND win >= ? LIMIT 1").bind(k, k + ":", k + ";", minute()).first();
   if (held) throw new HttpError(401, "invalid_credentials", "Sign-in failed");
 }
