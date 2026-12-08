@@ -146,6 +146,15 @@ test("connections: 'Connect an agent' is open on Reader apps with the MCP addres
   assert.match(trouble, /connection_info/);
   assert.match(trouble, /Edit projects/);
   for (const jargon of [/None proves/, /own destination only/, /external client's state/]) assert.doesNotMatch(help.text + trouble, jargon);
+  // Phone width: nothing scrolls sideways and the address wraps inside its box.
+  await page.setViewport({ width: 390, height: 844 });
+  try {
+    const narrow = await page.evaluate(() => {
+      const code = document.querySelector(".connection-help .onb-copy-text"), panel = document.querySelector(".connection-help").getBoundingClientRect(), c = code.getBoundingClientRect();
+      return { fits: document.documentElement.scrollWidth <= window.innerWidth, wrap: getComputedStyle(code).overflowWrap, inside: c.left >= panel.left && c.right <= panel.right, noScroll: code.scrollWidth <= code.clientWidth };
+    });
+    assert.deepEqual(narrow, { fits: true, wrap: "anywhere", inside: true, noScroll: true });
+  } finally { await page.setViewport({ width: 1440, height: 900 }); }
   // The other Connections tabs keep the panel collapsed.
   for (const tab of ["publishing", "api-keys", "tokens"]) {
     await page.goto(`${APP}/#/settings/${tab}`);
