@@ -136,7 +136,9 @@ test("connections: 'Connect an agent' is open on Reader apps with the MCP addres
   assert.equal(help.copyLabel, "Copy MCP address", "the button names what it copies");
   assert.equal(help.codeLabel, null, "the address itself is read as text, not relabelled");
   for (const step of ["Settings → Connectors → Add custom connector", "Settings → Plugins (called Apps in some versions)", "developer mode",
-    `codex mcp add agent-library --url ${h.issuer}/mcp`, "codex mcp login agent-library", "Cursor", "remote MCP server"]) assert.ok(help.text.includes(step), step);
+    `Codex: Run codex mcp add agent-library --url ${h.issuer}/mcp, then codex mcp login agent-library.`, "Cursor", "remote MCP server"]) assert.ok(help.text.includes(step), step);
+  assert.deepEqual(await page.$$eval(".connection-help .connect-steps code", (c) => c.map((e) => e.textContent)),
+    [`codex mcp add agent-library --url ${h.issuer}/mcp`, "codex mcp login agent-library"], "each Codex command is its own code element, punctuation outside");
   assert.ok(help.guided, "links to guided setup");
   assert.deepEqual(help.trouble, [{ open: false, summary: "Troubleshooting" }]);
   await page.evaluate(() => document.querySelector(".connection-help .onb-copy button").click());
