@@ -22,16 +22,18 @@ export const AGENTS = [
     steps: ["Run this in your terminal:", "Then run codex mcp login agent-library, sign in to Agent Library in the browser, choose the projects, and click Connect."],
     prompt: 'Save a short note called "Hello from Codex" to my Agent Library.' },
   { key: "grok-bot", name: "Grok Bot", sub: "xAI's always-on agent", how: "connector",
-    steps: ["In Grok Bot's settings, add a remote MCP server (connector).", "Paste {mcp} and save.", "Sign in to Agent Library when asked, choose the projects, and click Connect."],
+    steps: ["In Grok, open Connectors (grok.com/connectors) and choose New Connector, then Custom.", "Paste {mcp} and save.", "Sign in to Agent Library when asked, choose the projects, and click Connect."],
     prompt: 'Save a short note called "Hello from Grok Bot" to my Agent Library.' },
   { key: "muse", name: "Muse", sub: "Meta's agent", how: "connector",
     steps: ["Ask Muse: \u201CAdd a custom connector for the MCP server at {mcp}.\u201D", "Sign in to Agent Library when Muse asks, choose the projects, and click Connect.", "Muse may ask you to approve each use. That's Muse's setting."],
     prompt: 'Save a short note called "Hello from Muse" to my Agent Library.' },
   { key: "cursor", name: "Cursor", sub: "IDE and agents", how: "connector",
-    steps: ["In Cursor's settings, open MCP and add a new server.", "Use the URL {mcp} (remote HTTP).", "Sign in when Cursor asks, choose the projects, and click Connect."],
+    command: '{ "mcpServers": { "agent-library": { "url": "{mcp}" } } }', commandLabel: "mcp.json",
+    steps: ["Add this to ~/.cursor/mcp.json (or add a server with this URL in Cursor's MCP settings):", "In Cursor's MCP settings, click to log in to agent-library, sign in to Agent Library, choose the projects, and click Connect."],
     prompt: 'Save a short note called "Hello from Cursor" to my Agent Library.' },
-  { key: "hermes", name: "Hermes", sub: "Nous Research's open agent", how: "connector",
-    steps: ["Add a remote MCP server to Hermes's config with the URL {mcp}.", "Restart Hermes, open the sign-in link it shows, choose the projects, and click Connect."],
+  { key: "hermes", name: "Hermes", sub: "Nous Research's open agent", how: "cli",
+    command: "hermes mcp add agent-library --url {mcp} --auth oauth",
+    steps: ["Run this in your terminal:", "Then run hermes mcp login agent-library, sign in to Agent Library in the browser, choose the projects, and click Connect. In a running Hermes, /reload mcp picks it up."],
     prompt: 'Save a short note called "Hello from Hermes" to my Agent Library.' },
   { key: "instinct", name: "Instinct", sub: "Texts you on WhatsApp or iMessage", how: "agent-connect",
     steps: ["Send Instinct this message:", "Instinct registers itself and texts you a link and a code. Open the link, check the code matches, choose the projects, and click Connect.", "If Instinct asks to save the key in its vault, allow it, so it can use Agent Library later."],
@@ -55,7 +57,7 @@ export function agentCatalog({ mcpUrl = "", directory = {} } = {}) {
     const steps = a.how === "directory" && !link ? a.fallback : a.steps;
     return {
       key: a.key, name: a.name, sub: a.sub, how: a.how === "directory" && !link ? "connector" : a.how, icon: "/icons/agents/" + (a.icon ?? a.key) + ".png",
-      generic: !!a.generic, steps: steps.map(fill), directory_url: link, command: fill(a.command ?? null), message: fill(a.message ?? null), prompt: a.prompt,
+      generic: !!a.generic, steps: steps.map(fill), directory_url: link, command: fill(a.command ?? null), command_label: a.command ? a.commandLabel ?? "Command" : null, message: fill(a.message ?? null), prompt: a.prompt,
       mcp_url: mcpUrl ? mcpUrl + "/mcp" : null,
     };
   });
