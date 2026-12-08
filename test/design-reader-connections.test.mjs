@@ -186,13 +186,15 @@ test("connections: without an MCP address (MCP_HOST unset) the panel says so and
   } finally { await ctx.close(); }
 });
 
-test("connections: at phone width (390x844) a long MCP address wraps in the copy box and the Codex commands; nothing scrolls sideways", { skip: !haveChrome && "Chrome not installed" }, async () => {
+test("connections: at phone width (390x844) a long MCP address wraps in the copy box, the Codex commands and troubleshooting; nothing scrolls sideways", { skip: !haveChrome && "Chrome not installed" }, async () => {
   const host = "mcp." + "synthetic".repeat(8) + ".example.test";
   const ctx = await browser.createBrowserContext();
   try {
     const p = await pageWithApiBase(ctx, `https://${host}/v1`);
     await p.setViewport({ width: 390, height: 844 });
     await p.goto(`${APP}/#/settings/apps`); await p.waitForSelector(".connection-help .onb-copy-text");
+    await p.evaluate(() => { document.querySelector(".connection-help .connect-trouble").open = true; });
+    assert.deepEqual(await p.$$eval(".connection-help .connect-trouble code", (c) => c.map((e) => e.textContent)), [`GET https://${host}/v1/connection-info`], "the API route is code, so it wraps");
     const m = await p.evaluate(() => {
       const box = document.querySelector(".connection-help .onb-copy-text");
       // Rendered lines of the text itself: one client rect per line box of a Range over the text node (padding-free).

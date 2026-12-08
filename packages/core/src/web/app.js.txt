@@ -3065,7 +3065,7 @@ function connectionHelp(open) {
     h("p", null, "Want step-by-step help for your agent? ", h("a", { href: "#/welcome" }, "Open guided setup"), ". Scripts and bots use an ", h("a", { href: "#/settings/api-keys" }, "API key"), "."),
     h("details", { class: "connect-trouble" }, h("summary", { text: "Troubleshooting" }),
       h("ul", null,
-        h("li", { text: "Not sure which connection your agent is using? Ask it to run connection_info, then compare the ID it gives with the Connection ID on its card below. Scripts using an API key can call GET " + (base ? base + "/v1" : "/v1") + "/connection-info." }),
+        h("li", null, "Not sure which connection your agent is using? Ask it to run connection_info, then compare the ID it gives with the Connection ID on its card below. Scripts using an API key can call ", h("code", { text: "GET " + (base ? base + "/v1" : "/v1") + "/connection-info" }), "."),
         h("li", { text: "Agent can't see a project, or can't edit? Use Edit projects on its card. Changes apply on its next request; it doesn't need to reconnect." }),
         h("li", { text: "Connection says expired or revoked, or the agent gets a sign-in error (401 or 403)? Connect it again from the agent." }),
         h("li", { text: "Network errors or server errors (5xx)? Check your internet connection and try again in a little while." }),
