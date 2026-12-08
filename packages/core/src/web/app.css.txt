@@ -367,14 +367,20 @@ section.fs-on .media img,section.fs-on .media video{max-height:calc(100dvh - 160
 .meter{height:6px;border-radius:99px;background:var(--sunk);overflow:hidden;margin:6px 0 12px}.meter span{display:block;height:100%;width:0;background:var(--accent)}.meter.warn span{background:var(--warn)}
 .setting{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:10px 0}.setting .grow{flex:1 1 12rem;min-width:0}.setting small{display:block}
 code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anywhere}
-@media (pointer:coarse){.icon{width:44px;height:44px;min-height:44px}button,.btn{min-height:44px}.tabs button,.tabs a{min-height:44px}.acct{min-height:44px;min-width:44px}}
+@media (pointer:coarse){.icon{width:44px;height:44px;min-height:44px}button,.btn{min-height:44px}.tabs button,.tabs a{min-height:44px}.acct{min-height:44px;min-width:44px}
+ /* Touch: a checkbox is hit through its label (every one has one); breadcrumb links get a 44px row; icon buttons in a
+    row (the Home star) never shrink below their 44px box. */
+ label:has(> input[type=checkbox]){min-height:44px;min-width:44px}
+ .crumbs a{display:inline-block;min-width:44px;line-height:44px;text-align:center}
+ .list li .icon{flex:none}}
+.life-hint{font-size:12.5px}
 /* ---------- mobile: bottom tab bar, compact header ---------- */
 @media (max-width:760px){
  .frame{display:block}
  .side{position:fixed;z-index:30;left:0;right:0;bottom:0;top:auto;height:auto;flex-direction:row;padding:6px max(8px,env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) max(8px,env(safe-area-inset-left,0px));border-right:0;border-top:1px solid var(--line);background:color-mix(in srgb,var(--side) 94%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);overflow:visible}
  .side .brand,.side .grow-space,.side .side-note{display:none}
  .nav{flex-direction:row;flex:1;gap:4px}
- .nav a{flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;gap:2px;min-height:52px;padding:4px 2px;font-size:11.5px;text-align:center}
+ .nav a{flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;gap:2px;min-height:52px;padding:4px 2px;font-size:12px;text-align:center}
  .nav a:has(.short) .full{display:none}.nav .short{display:inline}
  .nav a span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .nav a[aria-current=page]{background:transparent}

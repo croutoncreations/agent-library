@@ -184,3 +184,50 @@ test("an invitation that wasn't emailed says so without implying a fault (daily 
     assert.doesNotMatch(await page.evaluate(() => document.querySelector("main").innerText), /We couldn't email/);
   } finally { page.off("request", answer); await page.setRequestInterception(false); }
 });
+
+test("phone (390x844, touch): text is at least 12px and the star, checkboxes and breadcrumb links have 44x44 hit areas", { skip }, async () => {
+  const key = await owner.req("POST", "/api/api-keys", { label: "Phone check", lifetime_days: 7, projects: [{ project_id: "ppq", access: "read" }] });
+  assert.equal(key.status, 201);
+  await page.setViewport(PHONE_390);
+  const size = (r) => [Math.round(r.width), Math.round(r.height)];
+  const big = ([w, hgt]) => w >= 44 && hgt >= 44;
+  try {
+    // Home: bottom navigation labels and the row's favorite star.
+    await page.goto(`${APP}/#/`);
+    await page.waitForSelector(".home-list li[data-artifact-id] button.favorite");
+    assert.equal(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), true, "touch emulation gives a coarse pointer");
+    const home = await page.evaluate(() => ({
+      nav: [...document.querySelectorAll("#nav a span")].filter((s) => s.getClientRects().length).map((s) => [s.textContent, parseFloat(getComputedStyle(s).fontSize)]),
+      star: document.querySelector(".home-list li[data-artifact-id] button.favorite").getBoundingClientRect().toJSON(),
+      overflow: document.documentElement.scrollWidth - innerWidth,
+    }));
+    assert.ok(home.nav.length >= 4 && home.nav.every(([, px]) => px >= 12), JSON.stringify(home.nav));
+    assert.ok(big(size(home.star)), `star ${size(home.star)}`);
+    assert.ok(home.overflow <= 0);
+    // API keys: the lifetime hint's computed text size (it is shown only when a plan sets a maximum) and every visible checkbox's hit area
+    // (the label around it, which toggles it, or the box itself).
+    const checkboxes = () => page.evaluate(() => [...document.querySelectorAll("main input[type=checkbox]")].filter((c) => c.checkVisibility({ contentVisibilityAuto: true, visibilityProperty: true })).map((c) => {
+      const r = (c.closest("label") || c).getBoundingClientRect();
+      return [(c.closest("label") || c).textContent.trim().slice(0, 40), Math.round(r.width), Math.round(r.height)];
+    }));
+    await page.goto(`${APP}/#/settings/api-keys`);
+    await page.waitForFunction(() => [...document.querySelectorAll(".list li strong")].some((s) => s.textContent === "Phone check"));
+    assert.ok(await page.$eval("small.life-hint", (s) => parseFloat(getComputedStyle(s).fontSize)) >= 12, "API key lifetime hint is at least 12px");
+    const keyBoxes = await checkboxes();
+    assert.ok(keyBoxes.length >= 1 && keyBoxes.every(([, w, hgt]) => w >= 44 && hgt >= 44), JSON.stringify(keyBoxes));
+    await page.goto(`${APP}/#/settings/tokens`);
+    await page.waitForSelector('nav.tabs a[aria-current=page][href="#/settings/tokens"]');
+    await page.waitForFunction(() => document.querySelectorAll("main input[type=checkbox]").length >= 2);
+    const tokenBoxes = await checkboxes();
+    assert.ok(tokenBoxes.length >= 1 && tokenBoxes.every(([, w, hgt]) => w >= 44 && hgt >= 44), JSON.stringify(tokenBoxes));
+    // Breadcrumb links on a document page.
+    await page.goto(`${APP}/#/p/ppq/a/${DOC}`);
+    await page.waitForFunction(() => document.querySelector("#crumbs a")?.textContent === "Prod pass");
+    const crumbs = await page.evaluate(() => [...document.querySelectorAll("#crumbs a")].filter((a) => a.getClientRects().length).map((a) => { const r = a.getBoundingClientRect(); return [a.textContent, Math.round(r.width), Math.round(r.height)]; }));
+    assert.ok(crumbs.length >= 1 && crumbs.every(([, w, hgt]) => w >= 44 && hgt >= 44), JSON.stringify(crumbs));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
+  } finally {
+    assert.equal((await owner.req("POST", `/api/api-keys/${key.body.id}/revoke`, {})).status, 200);
+    await page.setViewport(DESKTOP);
+  }
+});
