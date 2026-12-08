@@ -4941,7 +4941,10 @@ function renderMarkdownEditor(A, data, ui) {
     statusEl.dataset.state = state; statusEl.textContent = text;
     saveBtn.classList.toggle("secondary", !(state === "dirty" || state === "error"));
   }
-  function setSaved() { setStatus("saved", "Saved - rev " + A.rev); if (A.rvRedraw) A.rvRedraw(); }
+  function setSaved() { setStatus("saved", "Saved - rev " + A.rev); if (A.rvRedraw) A.rvRedraw(); drawUpdated(); }
+  // The header's "updated" time follows every save, restore and refresh (A.meta.updated_at), not only page loads.
+  var updatedEl = h("time");
+  function drawUpdated() { updatedEl.dateTime = A.meta.updated_at || ""; updatedEl.textContent = fmtDate(A.meta.updated_at); }
   function showBanner(t) { banner.textContent = t; banner.hidden = !t; }
   function persistDraft(body) { writeDraft(pid, aid, A.rev, body); }
   A.isBusy = function () { return isDirty() || D.saving || !!D.conflict; };
@@ -4987,6 +4990,8 @@ function renderMarkdownEditor(A, data, ui) {
     try {
       var r = await api("PUT", A.base, { expected_revision: att.base, body: att.body }, { key: att.key });
       A.rev = r.revision; D.savedBody = att.body; savedSize = utf8Len(att.body); D.attempt = null; D.errCount = 0;
+      // The save answer has no timestamp: show the time it was saved; the next refresh shows the server's.
+      A.meta.updated_at = new Date().toISOString();
       showBanner("");
     } catch (err) {
       D.saving = false;
@@ -5086,7 +5091,7 @@ function renderMarkdownEditor(A, data, ui) {
     var r;
     try { r = await api("GET", A.base); } catch (err) { if (err.status === 404) showBanner("This artifact is no longer available (trashed or removed)."); return; }
     if (!A.alive || D.saving || D.conflict) return;
-    A.meta = r.artifact; ui.fillMeta();
+    A.meta = r.artifact; ui.fillMeta(); drawUpdated();
     if (r.revision.rev > A.rev) {
       if (isDirty()) showBanner("A newer revision (rev " + r.revision.rev + ") exists on the server. Your edits are kept; saving will open the conflict view.");
       else {
@@ -5146,7 +5151,7 @@ function renderMarkdownEditor(A, data, ui) {
     }
   }
 
-  var docMeta = h("p", { class: "doc-meta" }, (isHtml ? "Page" : "Doc") + " · ", h("span", { dataset: { projectTitle: pid }, text: projectTitles[pid] || pid }), " · updated " + fmtDate(A.meta.updated_at));
+  var docMeta = h("p", { class: "doc-meta" }, (isHtml ? "Page" : "Doc") + " · ", h("span", { dataset: { projectTitle: pid }, text: projectTitles[pid] || pid }), " · updated ", updatedEl);
   var templateNote = A.meta.is_template ? h("p", { class: "template-note" }, h("span", { class: "badge", text: "Template" }), " Edits affect future copies only.") : null;
   var sourceNote = h("p", { class: "muted small", hidden: !A.meta.source });
   A.templateSourceNote = sourceNote;
