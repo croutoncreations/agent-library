@@ -89,7 +89,14 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null, dur
     assert.equal(r.status, 200, html.slice(0, 200));
     return html.match(/name="handle" value="([^"]+)"/)[1];
   };
-  return { world, env, go, mcp, jar, mjar, askLink, me, calls, links, holds, consent };
+  /** Consent page sign-in by email link: the state the link carries back to /callback. */
+  const consentLink = async (email) => {
+    const handle = await consent();
+    const r = await mcp("/authorize", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ handle, step: "signin", decision: "approve", choice: "email", email }).toString() });
+    assert.equal(r.status, 302); assert.equal(r.headers.get("location"), "http://127.0.0.1/auth/check-email");
+    return lastState;
+  };
+  return { world, env, go, mcp, jar, mjar, askLink, me, calls, links, holds, consent, consentLink };
 }
 
 test("a new address's confirm-sign-up link (token_hash, no code) lands signed in, once, as type signup by default", async () => {
@@ -205,4 +212,40 @@ test("a password sign-in whose grant succeeded while a hold was placed gets no s
   const html = await c.text();
   assert.equal(c.status, 401, html.slice(0, 200));
   assert.doesNotMatch(html, /name="step" value="grant"/);
+});
+
+test("consent page: a new address's token_hash link continues to the grant page; error= with token_hash stays access_denied", async () => {
+  const t = setup();
+  let state = await t.consentLink("cxnew@example.test");
+  let r = await t.mcp(`/callback?state=${state}&token_hash=pkce_cxnewexampletest`);
+  const html = await r.text();
+  assert.equal(r.status, 200, html.slice(0, 200)); assert.match(html, /name="step" value="grant"/);
+  // A provider error alongside a token hash: access_denied back to the client, the upstream not asked.
+  const n = t.calls.length;
+  state = await t.consentLink("cxerr@example.test");
+  r = await t.mcp(`/callback?state=${state}&token_hash=pkce_cxerrexampletest&error=access_denied`);
+  assert.equal(r.status, 302); assert.match(r.headers.get("location"), /^http:\/\/127\.0\.0\.1:5995\/cb\?.*error=access_denied/);
+  assert.equal(t.calls.length, n);
+});
+
+test("consent page: when the replacement fails, 'Almost done' says the connection wasn't completed and links to the app's reset", async () => {
+  const t = setup({ rotationFails: true });
+  const state = await t.consentLink("cxstuck@example.test");
+  const r = await t.mcp(`/callback?state=${state}&token_hash=pkce_cxstuckexampletest`);
+  assert.equal(r.status, 502);
+  const html = await r.text();
+  assert.match(html, /Almost done/);
+  assert.match(html, /connection wasn(&#39;|')t completed/);
+  assert.match(html, /Start connecting again from/);
+  assert.match(html, /href="http:\/\/localhost\/#\/reset-password"/);
+  assert.equal(t.holds().length, 1);
+});
+
+test("invite and email_change token types are refused without asking the upstream", async () => {
+  for (const type of ["invite", "email_change"]) {
+    const t = setup();
+    const state = await t.askLink("types@example.test");
+    assert.equal((await t.go(`/auth/callback?state=${state}&token_hash=pkce_typesexampletest&type=${type}`)).status, 401, type);
+    assert.equal(t.calls.length, 0, type);
+  }
 });
