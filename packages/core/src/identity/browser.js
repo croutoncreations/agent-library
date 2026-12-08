@@ -312,7 +312,7 @@ export function checkEmailPage(url) {
     return statusPage("Check your email", "If there's an account for that address, we've sent a link to set a new password. Open it in this browser within an hour. Nothing arrived? Check your spam folder.", { icon: "check", actions: [{ href: "/", label: "Back to sign in" }] });
   if (url?.searchParams.get("signup") === "1")
     return statusPage("Confirm your email", "If you can create an account with that address, we've sent a link to confirm it. Open it in this browser to finish signing in. Already have an account? Go back and sign in instead, or reset your password.", { icon: "check" });
-  return statusPage("Check your email", "We've sent a sign-in link to your email address. Open it in this browser within 10 minutes. Nothing arrived? Check your spam folder, or go back and request a new link.",
+  return statusPage("Check your email", "We've sent a link to your email address. Open it in this browser within 10 minutes to sign in, or to confirm your address if you're new. Nothing arrived? Check your spam folder, or go back and request a new link.",
     { icon: "check" });
 }
 
