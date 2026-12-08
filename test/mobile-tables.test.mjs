@@ -38,10 +38,10 @@ test("renderer: pipes inside inline code don't split cells; extra cells are drop
   assert.equal(renderMarkdown("| h |\n|---|\n| v |\nafter"), '<table><thead><tr><th scope="col">h</th></tr></thead><tbody><tr><td>v</td></tr></tbody></table>\n<p>after</p>');
 });
 
-test("renderer: things that are not GFM tables stay paragraphs (column-count mismatch, no delimiter row, setext-like ---)", () => {
+test("renderer: things that are not GFM tables stay paragraphs (column-count mismatch, no delimiter row); text above --- is a setext h2", () => {
   assert.equal(renderMarkdown("| a | b |\n|---|---|---|\n| 1 | 2 |"), "<p>| a | b | |---|---|---| | 1 | 2 |</p>");
   assert.equal(renderMarkdown("a | b\nc | d"), "<p>a | b c | d</p>");
-  assert.equal(renderMarkdown("text\n---\nmore"), "<p>text --- more</p>");
+  assert.equal(renderMarkdown("text\n---\nmore"), "<h2>text</h2>\n<p>more</p>");
 });
 
 test("renderer: no raw HTML or unsafe links can come out of a table cell", () => {
@@ -86,7 +86,7 @@ test("renderer: multiline cells — <br>, <br/>, <br /> (any case) become line b
     '<a href="https://e.com" rel="noopener noreferrer nofollow" target="_blank">link</a> <br><code>code | pipe</code> <br>pipe | esc');
   // Literal code keeps the text; a backslash-escaped <br> stays text.
   assert.equal(cell("`a<br>b`"), "<code>a&lt;br&gt;b</code>");
-  assert.equal(cell("one\\<br>two"), "one\\&lt;br&gt;two");
+  assert.equal(cell("one\\<br>two"), "one&lt;br&gt;two", "the backslash escape is consumed (GFM); the break stays text");
   // An unclosed backtick is plain text (as in paragraphs), so breaks after it still count; a closed span is code.
   assert.equal(cell("`a<br>b"), "`a <br>b");
   assert.equal(cell("`a<br>b` c<br>d"), "<code>a&lt;br&gt;b</code> c <br>d");
@@ -112,7 +112,7 @@ test("renderer: only the exact break token is honored — other tags and attribu
     ["<bra>", "&lt;bra&gt;"], ["<b>bold</b>", "&lt;b&gt;bold&lt;/b&gt;"], ["a<br", "a&lt;br"], ["</br>", "&lt;/br&gt;"],
     ["<script>x</script><br>y", "&lt;script&gt;x&lt;/script&gt; <br>y"],
     ['<img src=x onerror=alert(1)><br><a href="javascript:x">j</a>', '&lt;img src=x onerror=alert(1)&gt; <br>&lt;a href=&quot;javascript:x&quot;&gt;j&lt;/a&gt;'],
-    ["[x](javascript:alert(1))<br>ok", "x) <br>ok"],
+    ["[x](javascript:alert(1))<br>ok", "x <br>ok"],
   ]) assert.equal(cell(md), want, md);
   const all = renderMarkdown("| <br onclick=x> | <svg onload=x><br>ok |\n|---|---|\n| <iframe src=x><br/> | <BR > |");
   assert.doesNotMatch(all.replace(/<br>/g, ""), /<(?!\/?(table|thead|tbody|tr|th|td|code|a|strong|em)\b)[a-z]/i, "no tag other than table parts and <br>");
