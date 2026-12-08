@@ -367,6 +367,8 @@ function navSection() {
   if (p[0] === "workspaces" || p[0] === "invite") return "workspaces";
   if (p[0] === "apps" || (p[0] === "settings" && ["apps", "publishing", "api-keys", "tokens"].indexOf(p[1]) >= 0)) return "connections";
   if (p[0] === "settings") return "settings";
+  // Search has no sidebar entry; its breadcrumb (Home / Search) marks the page, so no sidebar item claims to be current.
+  if (p[0] === "search") return null;
   return "home";
 }
 function setNav() {
@@ -427,6 +429,39 @@ function pageHead(title, opts) {
     opts.actions ? h("div", { class: "ph-actions" }, opts.actions) : null);
 }
 // Purposeful empty/error state with a supported next step.
+// In-page confirmation (instead of window.confirm), like the inline danger-zone confirms: a labelled group placed
+// after `after`, focus on the confirm button, Escape or Cancel closes it and returns focus to `opener`. Resolves true
+// only when confirmed. Opening another one closes the previous (resolving it false).
+var inlineConfirmSeq = 0, inlineConfirmOpen = null;
+function inlineConfirm(opener, after, title, text, goLabel) {
+  if (inlineConfirmOpen) inlineConfirmOpen(false, true);
+  return new Promise(function (resolve) {
+    var id = "inline-confirm-" + (++inlineConfirmSeq);
+    var go = h("button", { type: "button", class: "confirm-go" }, goLabel);
+    var cancel = h("button", { type: "button", class: "secondary" }, "Cancel");
+    var box = h("div", { class: "inline-confirm", role: "group", "aria-labelledby": id + "-t", "aria-describedby": id + "-d" },
+      h("p", { id: id + "-t", class: "inline-confirm-title" }, h("strong", { text: title })), h("p", { id: id + "-d", class: "muted small", text: text }),
+      h("div", { class: "row" }, go, cancel));
+    function done(ok, quiet) {
+      if (!box.isConnected && inlineConfirmOpen !== done) return;
+      box.remove(); if (inlineConfirmOpen === done) inlineConfirmOpen = null;
+      // Cancelled: a view that deferred a redraw while the confirmation was open runs it now. (Confirmed: the
+      // caller acts on it and reloads the view itself.)
+      if (!ok) after.dispatchEvent(new CustomEvent("inlineconfirmclosed", { bubbles: true }));
+      var k = S.cleanups.indexOf(onLeave); if (k >= 0) S.cleanups.splice(k, 1);
+      if (!ok && !quiet && opener && opener.isConnected) opener.focus();
+      resolve(ok);
+    }
+    function onLeave() { done(false, true); }
+    S.cleanups.push(onLeave);
+    inlineConfirmOpen = done;
+    box.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); } });
+    go.addEventListener("click", function () { done(true); });
+    cancel.addEventListener("click", function () { done(false); });
+    after.after(box);
+    go.focus();
+  });
+}
 function stateBox(kind, iconName, title, text, actions) {
   return h("div", { class: "state" + (kind === "error" ? " error" : ""), role: kind === "error" ? "alert" : null },
     h("span", { class: "st-icon", "aria-hidden": "true" }, icon(iconName)), h("h3", { text: title }), text ? h("p", { text: text }) : null,
@@ -2856,7 +2891,8 @@ async function viewList(pid, trash, fid) {
       doneLoading(list);
       if (reset) list.replaceChildren();
       r.artifacts.forEach(function (a) { list.append(row(a)); });
-      if (reset && !r.artifacts.length && fdInfo && fdInfo.kids.length && !term) { list.hidden = true; }
+      // Only subfolders here: say so under the tabs instead of leaving a blank area (the project isn't empty).
+      if (reset && !r.artifacts.length && fdInfo && fdInfo.kids.length && !term) { list.hidden = true; empty.hidden = false; empty.replaceChildren(h("p", { class: "muted only-folders", text: canWrite(pid) ? "No documents here yet. Open a folder above, or create a document." : "No documents here yet. Open a folder above." })); }
       else if (reset && !r.artifacts.length && fid && !term) { list.hidden = true; empty.hidden = false; empty.replaceChildren(stateBox("", "folder", "This folder is empty", canWrite(pid) ? "Write a document or upload a file here, or create a subfolder." : "Nothing has been added to this folder yet.")); }
       else if (reset && !r.artifacts.length) { list.hidden = true; empty.hidden = false; empty.replaceChildren(emptyFor(term)); }
       cursor = r.next_cursor; more.hidden = !cursor;
@@ -3008,9 +3044,12 @@ async function viewList(pid, trash, fid) {
   function showAddr() {
     if (trash || !projectPaths[pid]) return;
     var acc = projectAccess[pid], admin = acc && (acc.role === "admin" || acc.role === "owner") && acc.can_write;
-    addr.replaceChildren(h("code", { text: "/" + projectPaths[pid], title: projectUrl(pid) }),
+    // The project's address: its link (<handle>/<slug>), which agents (MCP) and the /v1 API also accept as the project ID (paths.js).
+    addr.replaceChildren(h("span", { class: "proj-addr-label", text: "Address" }),
+      h("code", { text: "/" + projectPaths[pid], title: projectUrl(pid), "aria-describedby": "proj-addr-hint" }),
       copyIcon("link", "Copy project link", function () { return projectUrl(pid); }),
-      admin ? h("button", { type: "button", class: "ghost addr-settings", "aria-expanded": "false", "aria-controls": "proj-settings", onclick: function (e) { toggleProjectSettings(pid, e.currentTarget); } }, icon("settings"), "Project settings") : null);
+      admin ? h("button", { type: "button", class: "ghost addr-settings", "aria-expanded": "false", "aria-controls": "proj-settings", onclick: function (e) { toggleProjectSettings(pid, e.currentTarget); } }, icon("settings"), "Project settings") : null,
+      h("span", { id: "proj-addr-hint", class: "proj-addr-hint", text: "This project's link. Agents and the API also accept it in place of the project ID." }));
     addr.hidden = false;
     if (focusAddrAfterRender) { focusAddrAfterRender = false; var c = addr.querySelector("code"); c.tabIndex = -1; c.focus(); }
   }
@@ -3036,14 +3075,15 @@ function connHead(sub) {
   return pageHead("Connections", { sub: sub || "Apps and keys that can use your library. Signing in to an app never grants access by itself: an app can only use the projects you approved, and you can revoke it at any time." });
 }
 // Safe owner-side comparison; this is a saved grant view, never a remote client probe.
-function connectionSummary(type, id, label, projects, expires, activity, status, checkedAt, ownerNamed) {
+// summaryText (optional) replaces "Connection ID: <id>" when several rows need telling apart (publishing connections).
+function connectionSummary(type, id, label, projects, expires, activity, status, checkedAt, ownerNamed, summaryText) {
   var value = JSON.stringify({ connection: { type: type, id: id, display_label: label, label_source: !ownerNamed && (type === "oauth" || type === "publisher") ? "registered app name (self-reported)" : "owner-assigned label" }, status: status,
     saved_access_checked_at: checkedAt || null, expires_at: expires || null, last_activity_at: activity || null,
     projects: projects, successful_operations: "not measured",
     check: "Saved access checked. Ask the intended client to " + (type === "publisher" ? "GET /v1/app/connection-info" : type === "api_key" ? "GET /v1/connection-info" : "run connection_info") + " and compare IDs. This does not prove the client is connected or test reads, rendering, transfers or writes." }, null, 2);
   var field = h("textarea", { readOnly: true, rows: 9, class: "full-w", "aria-label": "Safe connection summary", value: value });
   var feedback = h("p", { class: "msg", role: "status", "aria-live": "polite" });
-  return h("details", { class: "connection-summary" }, h("summary", { text: "Connection ID: " + id }),
+  return h("details", { class: "connection-summary" }, h("summary", { text: summaryText || "Connection ID: " + id }),
     h("p", { class: "small muted", text: "Saved access checked · successful operations: not measured. Last activity is authentication/request telemetry, not proof of a file operation." }), field,
     h("button", { type: "button", class: "secondary", onclick: function () { field.select(); copyText(value, feedback); } }, icon("copy"), "Copy safe summary"), feedback);
 }
@@ -3230,7 +3270,9 @@ function viewPublishingApps() {
       status:statusBadge(c.disabled?"disabled":active.length?"active":"registered"),inactive:!!c.disabled,
       accessLabel:active.length?"Publishes into:":"Not connected to any project yet. Connect from the app and choose a destination; you approve it on a consent page.",
       access:active.length?active.map(function(p){return {title:projectTitles[p.project_id]||p.project_id,access:(p.folder_id?"own folder":"project root")+(p.shared_edit?" · shared editing":"")};}):undefined,
-      diagnostic: h("div", null, active.map(function(p) { return sharingToggle(c, p); }), pubs.map(function(p) { return connectionSummary("publisher", p.publisher_id, c.display_name, [{ project_id: p.project_id, folder_id: p.folder_id, access: p.shared_edit ? "own files, also editable by people and agents" : "own files only" }], null, null, c.disabled ? "disabled" : p.status, c.checked_at); })),
+      diagnostic: h("div", null, active.map(function(p) { return sharingToggle(c, p); }), pubs.length > 1 ? h("p", { class: "small muted connection-count", text: pubs.length + " connections" + (active.length < pubs.length ? " (" + active.length + " active)" : "") }) : null, pubs.map(function(p) { return connectionSummary("publisher", p.publisher_id, c.display_name, [{ project_id: p.project_id, folder_id: p.folder_id, access: p.shared_edit ? "own files, also editable by people and agents" : "own files only" }], null, null, c.disabled ? "disabled" : p.status, c.checked_at, false,
+        // Each connection says where it publishes and when it was made, so several rows can be told apart.
+        (projectTitles[p.project_id] || p.project_id) + " · " + (p.folder_id ? "own folder" : "project root") + " · connected " + fmtDate(p.created_at) + (p.status === "revoked" ? " (revoked)" : "") + " · ID " + p.publisher_id); })),
       foot:["Callbacks: "+(c.redirect_uris||[]).join(", ")].concat(c.suggested_project||c.suggested_folder?["Suggests: "+(c.suggested_project||"first project")+" / "+(c.suggested_folder||"app name")]:[]).concat(["Registered "+fmtDate(c.created_at)])}),
       h("details",null,h("summary",{text:"Public client ID (not a secret)"}),h("div",{class:"row"},id,h("button",{type:"button",class:"secondary",onclick:function(){id.select();copyText(c.client_id,msg);}},icon("copy"),"Copy"))));
   });}
@@ -3671,13 +3713,13 @@ async function viewArtifact(pid, aid, initialTab) {
     titleEl.textContent = A.meta.title;
     setCrumbs(projCrumbs(pid, [{ t: A.meta.title }])); fdArtifactCrumbs(pid, A.meta);
   }
-  async function reloadMeta() { try { var r = await api("GET", base); A.meta = r.artifact; fillMeta(); if (A.rvRedraw) A.rvRedraw(); } catch (e) {} }
+  async function reloadMeta() { try { var r = await api("GET", base); A.meta = r.artifact; fillMeta(); if (A.rvRedraw) A.rvRedraw(); if (A.refreshUpdated) A.refreshUpdated(); } catch (e) {} }
   async function patchMeta(fields, okText) {
     try {
       var r = await api("PATCH", base, Object.assign({ expected_meta_version: A.meta.meta_version }, fields), { key: uuid() });
       if (fDescription) A.meta.template_description = r.template_description;
       A.meta.meta_version = r.meta_version; A.meta.title = r.title; A.meta.folder = r.folder; A.meta.tags = r.tags; A.meta.trashed = r.trashed;
-      fillMeta(); showMsg(metaMsg, okText, true); return r;
+      fillMeta(); if (A.refreshUpdated) A.refreshUpdated(); showMsg(metaMsg, okText, true); return r;
     } catch (err) {
       if (err.status === 409) { showMsg(metaMsg, "Details were changed elsewhere (now version " + (err.data.error.current_meta_version || "?") + "). Reloaded; review and try again."); await reloadMeta(); }
       else showErr(metaMsg, err);
@@ -3904,9 +3946,12 @@ async function viewArtifact(pid, aid, initialTab) {
         current ? h("span", { class: "badge accent", text: "current" }) : null,
         h("button", { type: "button", class: "secondary vh-open", onclick: function () { open(v.rev); } }, current ? "View" : "Compare", h("span", { class: "sr", text: " version " + v.rev }))));
     }
+    // An open restore confirmation that a redraw is about to remove is answered "cancel" (so nothing waits on it).
+    function dropConfirm() { if (inlineConfirmOpen && root.querySelector(".inline-confirm")) inlineConfirmOpen(false, true); }
     function draw() {
+      dropConfirm();
       list.replaceChildren(); list.removeAttribute("aria-busy");
-      rvPendingRows(A, pid, function () { rvLoadPending(A, pid, aid).then(function () { draw(); var f = list.querySelector(".rv-load-err button, .rv-pending a.vh-open"); if (f) f.focus(); }); }).forEach(function (li) { list.append(li); });
+      rvPendingRows(A, pid, function () { rvLoadPending(A, pid, aid).then(function () { if (root.querySelector(".inline-confirm")) { loadDeferred = true; return; } draw(); var f = list.querySelector(".rv-load-err button, .rv-pending a.vh-open"); if (f) f.focus(); }); }).forEach(function (li) { list.append(li); });
       if ((A.rvPendingFailed || A.rvPending && A.rvPending.length) && revs.length) list.append(h("li", { class: "group", text: "Versions" }));
       if (!revs.length) { list.append(h("li", { class: "empty", text: "No versions yet." })); return; }
       groups().forEach(function (g) {
@@ -3959,18 +4004,37 @@ async function viewArtifact(pid, aid, initialTab) {
         else moreMeta.focus();
       } catch (err) { showErr(msg, err); }
       finally { loading = false; moreMeta.disabled = false; }
+      runDeferredLoad();
     };
+    // A reload while a restore confirmation is open (History shown again, a review list refresh) would redraw the
+    // list and detail under it and remove it: wait until it is answered (restoring reloads anyway).
+    var loadDeferred = false;
+    // The flag is cleared only when a load actually starts (load() does that), so one asked for during another
+    // load (e.g. "Show older versions") isn't lost: it runs when that load finishes.
+    function runDeferredLoad() { if (loadDeferred && !loading) load(); }
+    root.addEventListener("inlineconfirmclosed", runDeferredLoad);
     async function load(again) {
-      if (loading) return; loading = true; more.disabled = true;
+      if (!again && root.querySelector(".inline-confirm")) { loadDeferred = true; return; }
+      if (loading) return; loading = true; more.disabled = true; if (!again) loadDeferred = false;
       try {
         await Promise.all([again ? null : rvLoadPending(A, pid, aid), fetchPage(again)]);
         // A requested version older than the loaded pages: keep paging until it is loaded (or the history ends).
         while (!again && openRev && cursor && !revs.some(function (x) { return x.rev === openRev; }) && openRev < revs[revs.length - 1].rev) await fetchPage(true);
+        // A confirmation opened while this was loading: draw once it's answered (the deferred load fetches again).
+        if (!again && root.querySelector(".inline-confirm")) { loadDeferred = true; return; }
+        // A focused restore button (e.g. after Cancel) is rebuilt by the redraw: focus its new copy, not <body>.
+        var f = document.activeElement, metaRow = f && root.contains(f) && f.closest("[data-meta]");
+        var refocus = !f || !root.contains(f) ? null : metaRow ? '[data-meta="' + metaRow.dataset.meta + '"] .vh-side button' : detail.contains(f) && f.textContent === "Restore this version" ? "restore" : null;
         draw();
         if (again) fillPicker();
         if (openRev && !again) await open(openRev, true);
+        if (refocus && (!document.activeElement || document.activeElement === document.body)) {
+          var nb = refocus === "restore" ? [].filter.call(detail.querySelectorAll("button"), function (b) { return b.textContent === "Restore this version"; })[0] : list.querySelector(refocus);
+          if (nb) nb.focus({ preventScroll: true });
+        }
       } catch (err) { list.removeAttribute("aria-busy"); showErr(msg, err); }
       finally { loading = false; more.disabled = false; }
+      if (loadDeferred && !root.querySelector(".inline-confirm")) load();
     }
     more.onclick = function () { load(true); };
     function link(n) { return docUrl(pid, aid) + "?v=" + n; }
@@ -4048,7 +4112,9 @@ async function viewArtifact(pid, aid, initialTab) {
       // Any other version is one pick away.
       if (diffable) await showDiff(against || n, n, body);
       else claim(body).replaceChildren(mediaFor(v.mime, base + "/content?rev=" + n, A.meta.title));
-      if (!quiet || VH.focusOnOpen) { title.focus({ preventScroll: true }); title.scrollIntoView({ block: "start", behavior: "smooth" }); VH.focusOnOpen = false; }
+      // A restore confirmation opened before the diff arrived keeps focus (and the page stays put).
+      if ((!quiet || VH.focusOnOpen) && !detail.querySelector(".inline-confirm")) { title.focus({ preventScroll: true }); title.scrollIntoView({ block: "start", behavior: "smooth" }); }
+      VH.focusOnOpen = false;
     }
     // An older version opened and compared with current reads as such; anything else as a plain range.
     function caption(from, to) { return to === A.rev && openRev === from ? "Current (v" + to + ") compared with v" + from : "Changes from v" + from + " to v" + to; }
@@ -4126,9 +4192,22 @@ async function viewArtifact(pid, aid, initialTab) {
       catch (err) { into.replaceChildren(h("p", { class: "msg error", role: "alert", text: "Couldn't load the text: " + err.message })); }
     }
     function conflictRev(err) { return ((err.data || {}).error || {}).current_revision || "?"; }
+    // The document as the person saw it when the confirmation opened; a background refresh may have moved it since.
+    function seen() { return { rev: A.rev, meta: A.meta.meta_version }; }
+    function changedSince(was) { return was.rev !== A.rev || was.meta !== A.meta.meta_version; }
+    async function refuseChanged(btn) {
+      if (btn.isConnected) btn.focus({ preventScroll: true });
+      showMsg(msg, "The document changed (now version " + A.rev + "). The list is refreshed; try again.");
+      if (A.reload) await A.reload();
+      loadDeferred = false; load();
+    }
     async function restoreRev(n, btn) {
       if (A.isBusy && A.isBusy()) { showMsg(msg, "Save or discard your local edits before restoring an older version."); return; }
-      if (!confirm("Restore version " + n + "? This adds a new version with its content. Nothing is deleted.")) return;
+      var was = seen();
+      if (!await inlineConfirm(btn, btn.closest(".row") || btn, "Restore version " + n + "?", "This adds a new version with its content. Nothing is deleted.", "Restore version " + n)) return;
+      // The confirmation doesn't block the page: text typed meanwhile must never be replaced by the restore.
+      if (A.isBusy && A.isBusy()) { showMsg(msg, "Save or discard your local edits before restoring an older version."); runDeferredLoad(); return; }
+      if (changedSince(was)) return refuseChanged(btn);
       busy(btn, true);
       try {
         var r = await api("POST", base + "/restore", { expected_revision: A.rev, from_revision: n }, { key: uuid() });
@@ -4137,31 +4216,34 @@ async function viewArtifact(pid, aid, initialTab) {
         toast("Restored version " + n + " as version " + r.revision);
         showMsg(msg, "Restored version " + n + " as version " + r.revision + ".", true);
       } catch (err) {
-        busy(btn, false);
+        busy(btn, false); if (btn.isConnected) btn.focus({ preventScroll: true }); // the confirmation that had focus is gone
         if (err.status === 409) { showMsg(msg, "The document changed (now version " + conflictRev(err) + "). The list is refreshed; try again."); if (A.reload) await A.reload(); load(); }
         else showErr(msg, err);
         msg.scrollIntoView({ block: "nearest" });
-      }
+      } finally { runDeferredLoad(); }
     }
     async function restoreMeta(m, btn) {
       // Say plainly when the restore also moves the document into or out of the trash.
       var trashNote = m.trashed && !A.meta.trashed ? " This also moves the document to the trash." : !m.trashed && A.meta.trashed ? " This also takes the document out of the trash." : "";
-      if (!confirm("Restore the title “" + m.title + "”" + (m.folder ? ", folder and tags" : " and tags") + " from details version " + m.version + "?" + trashNote + " Nothing is deleted.")) return;
+      var was = seen();
+      if (!await inlineConfirm(btn, btn.closest(".vh-side") || btn, "Restore details from version " + m.version + "?", "The title “" + m.title + "”" + (m.folder ? ", folder and tags" : " and tags") + " come back as a new details version." + trashNote + " Nothing is deleted.", "Restore details")) return;
+      if (changedSince(was)) return refuseChanged(btn);
       busy(btn, true);
       try {
         var r = await api("POST", base + "/meta-restore", { expected_meta_version: A.meta.meta_version, from_version: m.version }, { key: uuid() });
         A.meta.meta_version = r.meta_version; A.meta.title = r.title; A.meta.folder = r.folder; A.meta.tags = r.tags; A.meta.trashed = r.trashed;
         if (fillMeta) fillMeta();
+        if (A.refreshUpdated) A.refreshUpdated();
         await load();
         toast("Restored details from version " + m.version);
         var row = list.querySelector('[data-meta="' + r.meta_version + '"]');
         if (row) { row.setAttribute("tabindex", "-1"); row.focus({ preventScroll: false }); }
       } catch (err) {
-        busy(btn, false);
+        busy(btn, false); if (btn.isConnected) btn.focus({ preventScroll: true }); // the confirmation that had focus is gone
         if (err.status === 409) { showMsg(msg, "Details were changed elsewhere. The list is refreshed; try again."); await reloadMeta(); load(); }
         else showErr(msg, err);
         msg.scrollIntoView({ block: "nearest" });
-      }
+      } finally { runDeferredLoad(); }
     }
     function requestedVersion() {
       var q = /[?&]v=([0-9]{1,9})(?:&|$)/.exec(location.search) || /[?&]v=([0-9]{1,9})(?:&|$)/.exec(location.hash);
@@ -4169,45 +4251,6 @@ async function viewArtifact(pid, aid, initialTab) {
     }
     return { root: root, load: function () { return load(false); }, open: function (n) { openRev = linkRev = n; VH.focusOnOpen = true; }, requestedVersion: requestedVersion, focusOnOpen: false };
   })();
-  // history (previous list, kept for its view/restore helpers)
-  var histMsg = h("p", { class: "msg", role: "status" }), histList = h("ul", { class: "list" }), histView = h("div");
-  async function loadHistory() {
-    try {
-      var r = await api("GET", base + "/history");
-      histList.replaceChildren();
-      r.revisions.forEach(function (v) {
-        var li = h("li", null, h("strong", { text: "rev " + v.rev }),
-          h("span", { class: "grow muted small", text: fmtDate(v.created_at) + " - " + fmtBytes(v.size) + " - " + (v.author_id || "") + (v.restored_from ? " - restored from rev " + v.restored_from : "") }),
-          h("button", { type: "button", class: "secondary", onclick: function () { viewRev(v); } }, "View"));
-        if (v.rev !== A.rev && !A.readOnly) li.append(h("button", { type: "button", "data-write": "", onclick: function () { restoreRev(v.rev); } }, "Restore as new revision"));
-        else li.append(h("span", { class: "badge", text: "current" }));
-        histList.append(li);
-      });
-    } catch (err) { showErr(histMsg, err); }
-  }
-  async function viewRev(v) {
-    histView.replaceChildren();
-    if (isTextDoc(A.meta.kind)) {
-      try { var r = await api("GET", base + "?rev=" + v.rev); histView.append(h("h2", { text: "Revision " + v.rev + " (source)" }), h("pre", { class: "raw", text: r.body })); }
-      catch (err) { showErr(histMsg, err); }
-    } else {
-      var url = base + "/content?rev=" + v.rev;
-      histView.append(h("h2", { text: "Revision " + v.rev }), mediaFor(v.mime, url, A.meta.title));
-    }
-  }
-  async function restoreRev(n) {
-    if (A.isBusy && A.isBusy()) { showMsg(histMsg, "Save or discard your local edits before restoring an older revision."); return; }
-    if (!confirm("Restore revision " + n + " as a new revision? Current history is kept.")) return;
-    try {
-      var r = await api("POST", base + "/restore", { expected_revision: A.rev, from_revision: n }, { key: uuid() });
-      showMsg(histMsg, "Restored rev " + n + " as rev " + r.revision + ".", true);
-      if (A.reload) await A.reload();
-      loadHistory();
-    } catch (err) {
-      if (err.status === 409) showMsg(histMsg, "The artifact changed (server is at rev " + ((err.data.error || {}).current_revision || "?") + "). Reload and try again.");
-      else showErr(histMsg, err);
-    }
-  }
   // comments
   var comMsg = h("p", { class: "msg", role: "status" }), comList = h("ul", { class: "list com-list", "aria-label": "Comments, newest first" }), comText = h("textarea", { class: "half com-text", maxLength: 4000, rows: 3, "aria-label": "New comment", placeholder: "Comment on the current revision" });
   var comPending = null, comCursor = null;
@@ -4927,7 +4970,12 @@ function renderMarkdownEditor(A, data, ui) {
     statusEl.dataset.state = state; statusEl.textContent = text;
     saveBtn.classList.toggle("secondary", !(state === "dirty" || state === "error"));
   }
-  function setSaved() { setStatus("saved", "Saved - rev " + A.rev); if (A.rvRedraw) A.rvRedraw(); }
+  function setSaved() { setStatus("saved", "Saved - rev " + A.rev); if (A.rvRedraw) A.rvRedraw(); drawUpdated(); }
+  // The header's "updated" time follows every save, restore and refresh (A.meta.updated_at), not only page loads.
+  var updatedEl = h("time");
+  function drawUpdated() { updatedEl.dateTime = A.meta.updated_at || ""; updatedEl.textContent = fmtDate(A.meta.updated_at); }
+  // Saves and details changes don't answer with the new time: refresh() reads the server's (never the client clock).
+  A.refreshUpdated = function () { refresh(); };
   function showBanner(t) { banner.textContent = t; banner.hidden = !t; }
   function persistDraft(body) { writeDraft(pid, aid, A.rev, body); }
   A.isBusy = function () { return isDirty() || D.saving || !!D.conflict; };
@@ -4992,6 +5040,7 @@ function renderMarkdownEditor(A, data, ui) {
     if (isDirty()) { persistDraft(ta.value); setStatus("dirty", "Unsaved changes"); schedule(D.again ? 300 : 800); }
     else { clearDraft(pid, aid); setSaved(); }
     D.again = false;
+    refresh();
     if (A.tab === "preview") loadPreview();
   }
   A.flush = function () { if (isDirty() && !D.conflict) return saveNow(); };
@@ -5063,16 +5112,20 @@ function renderMarkdownEditor(A, data, ui) {
   function exitConflict(body, rev) {
     D.conflict = null; conflictBox.hidden = true; conflictBox.replaceChildren();
     A.rev = rev; D.savedBody = body; savedSize = utf8Len(body); ta.value = body; ta.readOnly = false;
-    clearDraft(pid, aid); showBanner(""); setSaved(); ui.fillMeta();
+    clearDraft(pid, aid); showBanner(""); setSaved(); ui.fillMeta(); refresh();
   }
 
   // Clean-view refresh on focus/visibility + 10s poll; never replaces a dirty draft.
+  // Responses can arrive out of order: a read is applied only if no later-started read was applied already (so a
+  // slow link still gets each response), and never one older than what is shown.
+  var readSeq = 0, appliedSeq = 0;
   async function refresh() {
     if (!A.alive || document.hidden || D.saving || D.conflict) return;
-    var r;
-    try { r = await api("GET", A.base); } catch (err) { if (err.status === 404) showBanner("This artifact is no longer available (trashed or removed)."); return; }
-    if (!A.alive || D.saving || D.conflict) return;
-    A.meta = r.artifact; ui.fillMeta();
+    var r, my = ++readSeq;
+    try { r = await api("GET", A.base); } catch (err) { if (err.status === 404 && my > appliedSeq) showBanner("This artifact is no longer available (trashed or removed)."); return; }
+    if (!A.alive || D.saving || D.conflict || my < appliedSeq || r.revision.rev < A.rev) return;
+    appliedSeq = my;
+    A.meta = r.artifact; ui.fillMeta(); drawUpdated();
     if (r.revision.rev > A.rev) {
       if (isDirty()) showBanner("A newer revision (rev " + r.revision.rev + ") exists on the server. Your edits are kept; saving will open the conflict view.");
       else {
@@ -5083,8 +5136,19 @@ function renderMarkdownEditor(A, data, ui) {
     }
   }
   A.reload = async function () {
+    var my = ++readSeq;
     var r = await api("GET", A.base);
-    A.meta = r.artifact; A.rev = r.revision.rev; D.savedBody = r.body; savedSize = r.revision.size; ta.value = r.body; clearDraft(pid, aid); setSaved(); ui.fillMeta();
+    // Same rule as refresh(): never older than a read already applied, nor than the shown revision.
+    if (my < appliedSeq || r.revision.rev < A.rev) return;
+    appliedSeq = my;
+    A.meta = r.artifact; ui.fillMeta(); drawUpdated();
+    // Text typed meanwhile (e.g. during a restore) is never replaced: it stays, with its draft, and saving it opens
+    // the conflict view, as for any newer revision found by a refresh.
+    if (isDirty() || D.conflict) {
+      if (r.revision.rev > A.rev) showBanner("A newer revision (rev " + r.revision.rev + ") exists on the server. Your edits are kept; saving will open the conflict view.");
+      return;
+    }
+    A.rev = r.revision.rev; D.savedBody = r.body; savedSize = r.revision.size; ta.value = r.body; clearDraft(pid, aid); setSaved();
   };
   var poll = setInterval(refresh, 10000);
   var onFocus = function () { refresh(); };
@@ -5132,7 +5196,7 @@ function renderMarkdownEditor(A, data, ui) {
     }
   }
 
-  var docMeta = h("p", { class: "doc-meta" }, (isHtml ? "Page" : "Doc") + " · ", h("span", { dataset: { projectTitle: pid }, text: projectTitles[pid] || pid }), " · updated " + fmtDate(A.meta.updated_at));
+  var docMeta = h("p", { class: "doc-meta" }, (isHtml ? "Page" : "Doc") + " · ", h("span", { dataset: { projectTitle: pid }, text: projectTitles[pid] || pid }), " · updated ", updatedEl);
   var templateNote = A.meta.is_template ? h("p", { class: "template-note" }, h("span", { class: "badge", text: "Template" }), " Edits affect future copies only.") : null;
   var sourceNote = h("p", { class: "muted small", hidden: !A.meta.source });
   A.templateSourceNote = sourceNote;

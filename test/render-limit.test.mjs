@@ -423,7 +423,11 @@ test("Chrome: refresh, conflict reload, History restore and reload use each kind
         await tab("History"); await page.waitForSelector(`.vh-row[data-rev="${from}"] button`);
         await page.click(`.vh-row[data-rev="${from}"] button`);
         await page.waitForFunction(() => [...document.querySelectorAll(".vh-detail button")].some(e => e.textContent === "Restore this version"));
+        await page.waitForSelector(".vh-body .muted.small");
         await page.$$eval(".vh-detail button", es => es.find(e => e.textContent === "Restore this version").click());
+        // Restoring asks in the page (an in-page confirmation, not a native dialog).
+        await page.waitForSelector(".inline-confirm button.confirm-go");
+        await page.click(".inline-confirm button.confirm-go");
         await saved(rev); await tab(view);
         await page.waitForFunction((html, isLarge) => document.querySelector(html ? ".render-notice" : ".preview-note")?.hidden === !isLarge, {}, html, isLarge);
         assert.equal(await page.evaluate(() => window.renderLimitDocument), true);
