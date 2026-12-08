@@ -16,6 +16,10 @@ Templates: use `list_templates`, inspect a pinned revision with `read_artifact`,
 
 Tools: `list_projects`, `list_artifacts`, `read_artifact`, `read_file`, `create_markdown`, `save_markdown`, `upload_file`, `upload_begin`, `upload_finish`, `artifact_history`, `diff_revisions`, `restore_revision`, `restore_metadata`, `list_templates` and `create_from_template` (plus `read_records` with App Connect enabled). Read-only connections only see the read tools. Clients that can't do remote MCP with OAuth can use the HTTP API below.
 
+### Scopes
+
+The MCP resource's metadata (`/.well-known/oauth-protected-resource/mcp`) and its `401` challenge list only `agentlib:read`, the scope a token needs to reach `/mcp`, so clients that follow RFC 9728 (such as the MCP SDK) ask for just that. They still get edit access when you choose **Edit** for a project: the consent page always approves `agentlib:read agentlib:write offline_access`, whatever scope the client asked for, and your per-project Read or Edit choice is what decides whether the agent can change anything. Because of this, a read-only connection can be given edit access later under **Connections** without reconnecting. The authorization server's metadata lists every scope it supports.
+
 ### Files and large text uploads
 
 Connections see files (images, PDFs, videos and other uploads), not just documents:

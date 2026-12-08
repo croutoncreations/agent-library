@@ -834,6 +834,9 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 @media (prefers-reduced-motion:no-preference){.onb-wait .spinner{animation:onb-spin .9s linear infinite}}
 @keyframes onb-spin{to{transform:rotate(360deg)}}
 .onb-alt{margin-top:14px;font-size:14px}
+.connect-steps{margin:12px 0;padding-left:20px;display:flex;flex-direction:column;gap:6px}
+.connect-trouble{margin-top:8px}
+.connect-trouble ul{margin:4px 0 10px;padding-left:20px;display:flex;flex-direction:column;gap:6px}
 .onb-alt summary{cursor:pointer;color:var(--muted)}
 .onb-foot{margin-top:8px}
 .onb-home{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px}

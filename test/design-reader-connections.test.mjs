@@ -123,6 +123,93 @@ test("connections: reader apps show the server's saved per-project access; revok
   assert.match(await page.$eval("article.conn", (c) => c.innerText), /Had access to \(no longer active\)/);
 });
 
+test("connections: 'Connect an agent' is open on Reader apps with the MCP address, a copy button, per-client steps and guided setup; troubleshooting is collapsed and plain", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  await page.goto(`${APP}/#/settings/apps`); await page.waitForSelector(".connection-help");
+  await page.evaluate(() => { window.copied = null; Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (s) => { window.copied = s; } } }); });
+  const help = await page.$eval(".connection-help", (d) => ({ open: d.open, summary: d.querySelector(":scope > summary").textContent, text: d.innerText,
+    url: d.querySelector(".onb-copy-text")?.textContent, codeLabel: d.querySelector(".onb-copy-text")?.getAttribute("aria-label") ?? null,
+    copyLabel: d.querySelector(".onb-copy button")?.getAttribute("aria-label"), guided: !!d.querySelector('a[href="#/welcome"]'),
+    trouble: [...d.querySelectorAll("details")].map((t) => ({ open: t.open, summary: t.querySelector("summary").textContent })) }));
+  assert.equal(help.open, true, "open by default");
+  assert.equal(help.summary, "Connect an agent");
+  assert.equal(help.url, `${h.issuer}/mcp`);
+  assert.equal(help.copyLabel, "Copy MCP address", "the button names what it copies");
+  assert.equal(help.codeLabel, null, "the address itself is read as text, not relabelled");
+  for (const step of ["Settings → Connectors → Add custom connector", "Settings → Plugins (called Apps in some versions)", "developer mode",
+    `Codex: Run codex mcp add agent-library --url ${h.issuer}/mcp, then codex mcp login agent-library.`, "Cursor", "remote MCP server"]) assert.ok(help.text.includes(step), step);
+  assert.deepEqual(await page.$$eval(".connection-help .connect-steps code", (c) => c.map((e) => e.textContent)),
+    [`codex mcp add agent-library --url ${h.issuer}/mcp`, "codex mcp login agent-library"], "each Codex command is its own code element, punctuation outside");
+  assert.ok(help.guided, "links to guided setup");
+  assert.deepEqual(help.trouble, [{ open: false, summary: "Troubleshooting" }]);
+  await page.evaluate(() => document.querySelector(".connection-help .onb-copy button").click());
+  await page.waitForFunction(() => window.copied !== null);
+  assert.equal(await page.evaluate(() => window.copied), `${h.issuer}/mcp`);
+  const trouble = await page.evaluate(() => { const t = document.querySelector(".connection-help details"); t.open = true; return t.innerText; });
+  assert.match(trouble, /connection_info/);
+  assert.match(trouble, /Edit projects/);
+  for (const jargon of [/None proves/, /own destination only/, /external client's state/]) assert.doesNotMatch(help.text + trouble, jargon);
+  // The other Connections tabs keep the panel collapsed.
+  for (const tab of ["publishing", "api-keys", "tokens"]) {
+    await page.goto(`${APP}/#/settings/${tab}`);
+    await page.waitForFunction((tab) => document.querySelector('.tabs a[aria-current="page"]')?.getAttribute("href") === "#/settings/" + tab, {}, tab);
+    assert.equal(await page.$eval(".connection-help", (d) => d.open), false, tab);
+  }
+});
+
+// A signed-in page whose /api/me reports apiBase as the installation's API base (null: MCP_HOST unset).
+async function pageWithApiBase(ctx, apiBase) {
+  const p = await ctx.newPage();
+  const [cn, cv] = owner.cookie.split("=");
+  await p.setCookie({ name: cn, value: cv, url: APP });
+  await p.evaluateOnNewDocument((apiBase) => {
+    const real = window.fetch;
+    window.fetch = async (...a) => {
+      const r = await real(...a);
+      if (new URL(String(a[0] instanceof Request ? a[0].url : a[0]), location.href).pathname !== "/api/me" || !r.ok) return r;
+      const j = await r.json(); j.api_base = apiBase;
+      return new Response(JSON.stringify(j), { status: r.status, headers: r.headers });
+    };
+  }, apiBase);
+  return p;
+}
+
+test("connections: without an MCP address (MCP_HOST unset) the panel says so and who to ask, with no steps that need the address", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  const ctx = await browser.createBrowserContext();
+  try {
+    const p = await pageWithApiBase(ctx, null);
+    await p.goto(`${APP}/#/settings/apps`); await p.waitForSelector(".connection-help");
+    const text = await p.$eval(".connection-help", (d) => d.innerText);
+    assert.ok(text.includes("This installation hasn't set its MCP address (MCP_HOST). Ask whoever runs it."), text.slice(0, 300));
+    assert.equal(await p.$(".connection-help .onb-copy"), null, "nothing to copy");
+    assert.equal(await p.$(".connection-help .connect-steps"), null, "no per-client steps without an address");
+    assert.doesNotMatch(text, /this address|paste the address/i);
+  } finally { await ctx.close(); }
+});
+
+test("connections: at phone width (390x844) a long MCP address wraps in the copy box, the Codex commands and troubleshooting; nothing scrolls sideways", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  const host = "mcp." + "synthetic".repeat(8) + ".example.test";
+  const ctx = await browser.createBrowserContext();
+  try {
+    const p = await pageWithApiBase(ctx, `https://${host}/v1`);
+    await p.setViewport({ width: 390, height: 844 });
+    await p.goto(`${APP}/#/settings/apps`); await p.waitForSelector(".connection-help .onb-copy-text");
+    await p.evaluate(() => { document.querySelector(".connection-help .connect-trouble").open = true; });
+    assert.deepEqual(await p.$$eval(".connection-help .connect-trouble code", (c) => c.map((e) => e.textContent)), [`GET https://${host}/v1/connection-info`], "the API route is code, so it wraps");
+    const m = await p.evaluate(() => {
+      const box = document.querySelector(".connection-help .onb-copy-text");
+      // Rendered lines of the text itself: one client rect per line box of a Range over the text node (padding-free).
+      const r = document.createRange(); r.selectNodeContents(box);
+      const tops = new Set([...r.getClientRects()].filter((x) => x.width > 0).map((x) => Math.round(x.top)));
+      return { scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth, text: box.textContent, boxLines: tops.size,
+        boxFits: box.scrollWidth <= box.clientWidth };
+    });
+    assert.equal(m.text, `https://${host}/mcp`);
+    assert.ok(m.scrollWidth <= m.innerWidth, `page scrolls sideways: ${m.scrollWidth} > ${m.innerWidth}`);
+    assert.ok(m.boxLines > 1, `the address wraps (${m.boxLines} line)`);
+    assert.ok(m.boxFits, "the address stays inside its box");
+  } finally { await ctx.close(); }
+});
+
 test("connections: publishing apps are separate; only a connected publisher shows a destination", { skip: !haveChrome && "Chrome not installed" }, async () => {
   await page.goto(`${APP}/#/settings/publishing`);
   await page.waitForFunction(() => document.querySelectorAll("article.conn").length === 2);
