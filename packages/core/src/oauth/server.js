@@ -417,7 +417,9 @@ function cxStart(handle, choices = [], siteKey = null, gated = false, appOrigin 
 <form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signin"><div class="bar"><button name="decision" value="deny">Cancel</button></div></form>`;
 }
 // Create an account stays on this page (authorize/signup, same tab); resetting a password still happens in the app.
-const cxPasswordLinks = (c, appOrigin, handle) => (c.signup && handle) || (appOrigin && c.reset) ? `<p class="fine cx-links">${c.signup && handle ? `<a href="/authorize/signup?h=${esc(encodeURIComponent(handle))}">Create an account</a>` : ""}${c.signup && handle && appOrigin && c.reset ? " · " : ""}${appOrigin && c.reset ? `<a href="${esc(appOrigin)}/#/reset-password" target="_blank" rel="noopener">Forgot password?</a>` : ""}</p>` : "";
+// "Create an account" submits the sign-in form to /authorize/signup (POST; only handle and email are read there), so the
+// email already typed is filled in; the page runs no script.
+const cxPasswordLinks = (c, appOrigin, handle) => (c.signup && handle) || (appOrigin && c.reset) ? `<p class="fine cx-links">${c.signup && handle ? `<button class="linkbtn" formaction="/authorize/signup" formmethod="post" formnovalidate>Create an account</button>` : ""}${c.signup && handle && appOrigin && c.reset ? " · " : ""}${appOrigin && c.reset ? `<a href="${esc(appOrigin)}/#/reset-password" target="_blank" rel="noopener">Forgot password?</a>` : ""}</p>` : "";
 // Password and email link both offered: one form, one email field and one human check, with a Password / Email me a
 // link switch. The page runs no script, so the switch is a pair of radios named step (password -> step=password,
 // link -> step=signin with the email choice; step=password ignores choice) and CSS shows the picked mode's fields.
@@ -589,24 +591,32 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
 }
 // Create an account without leaving the consent page (Create an account under the password form; the page runs no
 // script, so it's a plain page of its own). It posts step=signup to /authorize.
-function cxSignupPage(env, handle, d, { error = "", status = 200, headers } = {}) {
+function cxSignupPage(env, handle, d, { error = "", status = 200, headers, email = "" } = {}) {
   const ts = cxTurnstile(env) ? `<div class="cf-turnstile" data-sitekey="${esc(cxTurnstile(env))}" data-size="flexible"></div>` : "";
   const min = PASSWORD_MIN;
   return page("Create your account", cxShell(`${cxPair(d.clientName)}
 <h1>Create your account</h1><p class="lede">Then choose what ${esc(d.clientName)} can use. Nothing is shared yet.</p>
 ${clientFacts(d)}${cxErr(error)}
 <form method="post" action="/authorize" class="cx-signin"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signup"><input type="hidden" name="decision" value="approve">
-<div class="fld"><label class="fine" for="cx-email">Email</label><input id="cx-email" name="email" type="email" required autocomplete="username" placeholder="you@example.com" pattern="[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}" title="Enter an address like you@example.com"></div>
+<div class="fld"><label class="fine" for="cx-email">Email</label><input id="cx-email" name="email" type="email" required autocomplete="username" value="${esc(email)}" placeholder="you@example.com" pattern="[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}" title="Enter an address like you@example.com"></div>
 <div class="fld"><label class="fine" for="cx-pw">Password (at least ${min} characters)</label><input id="cx-pw" name="password" type="password" required minlength="${min}" maxlength="128" autocomplete="new-password"></div>${ts}<button class="primary">Create account</button>
 <p class="fine cx-links">We'll email you a link and a code to confirm your address. Already have an account? <a href="/authorize/resume?h=${esc(encodeURIComponent(handle))}">Sign in</a></p></form>
 <form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signin"><div class="bar"><button name="decision" value="deny">Cancel</button></div></form>${cxTurnstileScript(env)}`),
     headers ?? new Headers({ "cache-control": "no-store" }), status, [], { turnstile: !!cxTurnstile(env) });
 }
-async function authorizeSignupGet(env, url) {
-  const handle = url.searchParams.get("h") ?? "";
+async function authorizeSignupGet(env, url, req) {
+  let handle = url.searchParams.get("h") ?? "", email = "";
+  // From the sign-in form's Create an account button: the form's handle and the email typed so far (nothing else).
+  if (req?.method === "POST") {
+    if (Number(req.headers.get("content-length") ?? 0) > 16 * 1024) return errorPage("Request too large.", 413);
+    const f = new URLSearchParams(await req.text());
+    handle = String(f.get("handle") ?? "");
+    const e = String(f.get("email") ?? "").trim().toLowerCase();
+    if (EMAIL_RE.test(e) && e.length <= 254) email = e;
+  }
   const risk = /^[A-Za-z0-9_-]{20,200}$/.test(handle) ? await env.OAUTH_KV.get(`cxrisk:${await sha(handle)}`, "json") : null;
   if ((risk?.state !== "clear" && risk?.state !== "accepted") || !risk.view || !cxChoices(env).some((c) => c.password && c.signup)) return errorPage("This consent page expired. Start connecting again from the app.");
-  return cxSignupPage(env, handle, risk.view);
+  return cxSignupPage(env, handle, risk.view, { email });
 }
 /** The person confirmed their address (identity/signup-wait.js): on to choosing what to share, as after any sign-in. */
 function consentSignupDone(env, as, origin, url, rec, ident) {
@@ -1256,9 +1266,9 @@ async function handleOAuthHost(req, env, ctx, host) {
       if (req.method === "POST") return await authorizePost(req, env, as, origin);
       return new Response(null, { status: 405, headers: { allow: "GET, POST" } });
     }
-    if (url.pathname === "/authorize/signup" && req.method === "GET") {
+    if (url.pathname === "/authorize/signup" && (req.method === "GET" || req.method === "POST")) {
       await rateLimit(env, "oauthauthz:" + ip, lim(env, "authorize"));
-      return await authorizeSignupGet(env, url);
+      return await authorizeSignupGet(env, url, req);
     }
     if (url.pathname === "/authorize/resume" && req.method === "GET") {
       await rateLimit(env, "oauthauthz:" + ip, lim(env, "authorize"));
@@ -1522,6 +1532,8 @@ a.btnlink.primary{border-color:var(--accent);background:var(--accent);color:var(
 .cx-signin :is(input[type=email],input[type=password]),.email-signin :is(input[type=email],input[type=password]){min-height:44px;border-radius:10px}
 .cx-signin button,.email-signin button{width:100%;min-height:44px;border-radius:10px}
 .cx-links{margin:-4px 0 0;text-align:center}
+.cx-signin button.linkbtn,.email-signin button.linkbtn,button.linkbtn{display:inline;width:auto;min-height:0;padding:0;border:0;background:none;color:var(--accent);font:inherit;font-weight:inherit;cursor:pointer}
+button.linkbtn:hover{background:none;text-decoration:underline}
 :is(.cx-signin,.email-signin)~form .bar{margin-top:24px}
 /* The Password / Email me a link switch: a soft track with the picked mode raised, no outline. */
 .email-signin .modes{--seg-on:var(--card);display:flex;padding:4px;gap:4px;border-radius:12px}.email-signin .modes label{flex:1}
@@ -1536,6 +1548,21 @@ a.btnlink.primary{border-color:var(--accent);background:var(--accent);color:var(
 .state.neutral .big{color:var(--muted);background:var(--sunk)}
 .state.off .big{color:var(--bad);background:color-mix(in srgb,var(--bad) 12%,transparent)}
 .state .lede{margin-bottom:8px}
+/* Status pages: actions sit centred under the message, no footer strip. */
+.bar.center{position:static;justify-content:center;border-top:0;background:none;margin:8px 0 0;padding:0}
+.cx-center{text-align:center;margin:16px 0 0}
+/* "Check your email": the code from the email, one box per digit, revealed after a moment. */
+.cx-codebox{margin:20px 0 4px;padding:18px 0 0;border-top:1px solid var(--line)}
+.cx-codebox.in{animation:cx-fade .25s ease-out both}
+@keyframes cx-fade{from{opacity:0;transform:translateY(4px)}}
+.cx-codehint{margin:0 0 12px;text-align:center;color:var(--muted);font-size:14px}
+.cx-codeform{display:flex;flex-direction:column;align-items:stretch;gap:16px}
+.cx-digits{display:flex;justify-content:center;gap:8px}
+.cx-digits input.cx-digit{width:46px;min-width:0;height:54px;padding:0;text-align:center;font-size:24px;font-weight:650;font-variant-numeric:tabular-nums;border:1px solid var(--line2);border-radius:10px;background:var(--field);color:var(--fg);outline:none}
+.cx-digits input.cx-digit:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.cx-codeform button{min-height:44px;border-radius:10px}
+.cx-wait{margin:18px 0 0;text-align:center}
+@media (max-width:400px){.cx-digits{gap:6px}.cx-digits input.cx-digit{width:40px;height:50px;font-size:22px}}
 @keyframes pop{from{transform:scale(.6);opacity:0}}
 @media (max-width:480px){body{justify-content:flex-start;padding-top:max(16px,env(safe-area-inset-top))}.card{padding:22px 18px}.bar{margin:20px -18px 0;padding:12px 18px;flex-wrap:wrap}.count{flex-basis:100%}.bar button{flex:1}h1{font-size:20px}.proj{flex-wrap:wrap}}
 @media (pointer:coarse){.seg span{min-height:40px;display:flex;align-items:center;justify-content:center;padding:0 12px}.more summary,button,input[type=text],select{min-height:44px}}
@@ -1568,7 +1595,7 @@ function openaiAppsChallenge(req, env) {
 function statusPage(title, msg, { status = 200, icon = "alert", actions = [], headers } = {}) {
   const links = actions.filter((a) => typeof a.href === "string" && a.href.startsWith("/") && !a.href.startsWith("//"))
     .map((a) => `<a class="btnlink${a.primary ? " primary" : ""}" href="${esc(a.href)}">${esc(a.label)}</a>`).join("");
-  return page(title, cxShell(`<div class="state${icon === "alert" ? " off" : icon === "check" ? " on" : " neutral"}"><span class="big" aria-hidden="true">${cxIcon(icon)}</span><h1>${esc(title)}</h1><p class="lede">${esc(msg)}</p></div>${links ? `<div class="bar">${links}</div>` : ""}`, false), headers, status);
+  return page(title, cxShell(`<div class="state${icon === "alert" ? " off" : icon === "check" ? " on" : " neutral"}"><span class="big" aria-hidden="true">${cxIcon(icon)}</span><h1>${esc(title)}</h1><p class="lede">${esc(msg)}</p></div>${links ? `<div class="bar center">${links}</div>` : ""}`, false), headers, status);
 }
 /** "Set a new password" form (app host, after a reset link): posts mode=set with the single-use handle. */
 function setPasswordPage({ handle, email, min, error = null, status = 200, headers }) {

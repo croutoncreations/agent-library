@@ -822,6 +822,9 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 .onb-copy-text{flex:1 1 260px;display:block;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sunk);user-select:all}
 .onb-copy .msg{flex-basis:100%;margin:0}
 .onb-wait{display:flex;align-items:center;gap:8px;margin:12px 0 0;color:var(--muted);font-size:14px}
+.onb-wait-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:12px 0 0}
+.onb-wait-row .onb-wait{margin:0}
+.onb-card-foot{max-width:680px;margin-top:8px}
 .onb-wait .spinner{width:14px;height:14px;border-radius:50%;border:2px solid var(--line2);border-top-color:var(--accent);flex:none}
 @media (prefers-reduced-motion:no-preference){.onb-wait .spinner{animation:onb-spin .9s linear infinite}}
 @keyframes onb-spin{to{transform:rotate(360deg)}}
@@ -834,7 +837,7 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 /* Agent / CLI approval (#/cli/CODE): recognise the agent first, then choose what it can use */
 .cx-lede{font-size:17px;margin:0 0 4px}
 .cx-code{font:700 30px/1.2 ui-monospace,Menlo,monospace;letter-spacing:.12em;text-align:center;padding:16px;margin:14px 0;border-radius:var(--r2);background:var(--sunk);border:1px dashed var(--line2)}
-.cx-yes-row{margin:12px 0 4px}
+.cx-yes-row{margin:16px 0 4px;justify-content:center;flex-direction:column;gap:6px}
 button.cx-yes{font-size:16px;padding:12px 22px;min-height:48px;transition:background .2s,border-color .2s,color .2s}
 button.cx-yes.ok,button.cx-yes.ok:disabled{background:var(--ok);border-color:var(--ok);color:#fff;opacity:1}
 button.cx-yes svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}

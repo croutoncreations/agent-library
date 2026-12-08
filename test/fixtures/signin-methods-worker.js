@@ -32,7 +32,7 @@ const upstream = {
     return { issuer: "https://idp.example.test", subject: "synthetic-ada", email, emailVerified: true };
   },
   async passwordSignUp({ email, password, redirectUri, state }) {
-    const code = String(10000000 + Math.floor(Math.random() * 89999999)), lc = "lc" + Math.random().toString(36).slice(2, 12);
+    const code = String(100000 + Math.floor(Math.random() * 899999)), lc = "lc" + Math.random().toString(36).slice(2, 12);
     linkCodes.set(lc, email);
     const link = `${redirectUri}?state=${encodeURIComponent(state)}&token_hash=${lc}`;
     pending.set(email, { code, password, lc });

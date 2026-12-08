@@ -124,8 +124,8 @@ async function signUp(page, rec, email) {
   await typeIn(page, "#signin-pw", PASSWORD);
   const after = Date.now();
   await click(page, "form.signin-password button[type=submit]");
-  await page.waitForSelector("#cx-code", { timeout: 30000 });
-  await caption(page, "This tab waits: Agent Library emails a link and a code (real email)", 2600);
+  await page.waitForSelector("#cx-codebox", { timeout: 30000 });
+  await caption(page, "This tab waits: Agent Library emails a link (real email)", 2600);
   rec.pause();
   const link = await emailedLink("confirm " + email, after);
   rec.resume();
@@ -133,9 +133,9 @@ async function signUp(page, rec, email) {
   const mailTab = await newPage(page.browserContext());
   await rec.attach(mailTab);
   await mailTab.goto(link, { waitUntil: "domcontentloaded" }).catch(() => {});
-  await mailTab.waitForFunction(() => /other tab continues/.test(document.body.innerText), { timeout: 30000 });
-  await caption(mailTab, "The link confirms the address. This tab says the first one carries on", 2600);
-  await mailTab.close();
+  await mailTab.waitForFunction(() => /other tab is continuing/.test(document.body.innerText), { timeout: 30000 });
+  await caption(mailTab, "The link confirms the address. This tab closes itself; the first one carries on", 2600);
+  await mailTab.close().catch(() => {});
   await rec.attach(page);
   await page.waitForFunction(() => location.hostname.startsWith("agentlibrary") && location.pathname === "/", { timeout: 30000 });
   await caption(page, "Back in the first tab: it noticed and signed them in by itself", 0);
@@ -321,23 +321,25 @@ const paths = {
       onSignIn: async (p) => {
         await caption(p, "Someone without an account adds Agent Library in ChatGPT. ChatGPT opens this page", 3200);
         if (await p.$("form button.primary") && !(await p.$("#cx-email, #cx-pw-email"))) await click(p, "form button.primary");
-        await p.waitForSelector(".cx-links a[href^='/authorize/signup']", { timeout: 30000 });
-        await caption(p, "No account yet: they choose Create an account, right here", 2600);
-        await click(p, ".cx-links a[href^='/authorize/signup']");
+        await p.waitForSelector(".cx-links button.linkbtn", { timeout: 30000 });
+        await caption(p, "No account yet: they type their email, then choose Create an account, right here", 2600);
+        await typeIn(p, "form.email-signin #cx-email", email);
+        await click(p, ".cx-links button.linkbtn");
         await p.waitForSelector("#cx-email", { timeout: 30000 });
-        await caption(p, "Same tab: email and password", 1200);
-        await typeIn(p, "#cx-email", email);
+        await caption(p, "Same tab, email carried over: they add a password", 1200);
         await typeIn(p, "#cx-pw", PASSWORD);
         const after = Date.now();
         await click(p, "form.cx-signin button.primary");
-        await p.waitForSelector("#cx-code", { timeout: 30000 });
-        await caption(p, "The page waits. The email has a link and a code (real email)", 2600);
+        await p.waitForSelector("#cx-codebox", { timeout: 30000 });
+        await caption(p, "The page waits for the link in the email (real email)", 2600);
+        await p.waitForSelector("#cx-codebox:not([hidden])", { timeout: 10000 });
+        await caption(p, "After a moment: a code box, for reading the email on another device", 2200);
         rec.pause();
         const code = await emailedLink("code " + email, after);
         rec.resume();
-        await caption(p, "They type the code from the email (it works from a phone too)", 1500);
-        await typeIn(p, "#cx-code", code);
-        await click(p, "form.cx-signin button.primary");
+        await caption(p, "They type the 6-digit code; the last digit sends it", 1500);
+        await p.focus("#cx-code");
+        await Promise.all([p.waitForNavigation({ timeout: 30000 }).catch(() => {}), p.keyboard.type(code, { delay: 180 })]);
       },
       onConsent: async (p) => {
         await caption(p, "Choose what ChatGPT can use. With no projects yet, the new one is named Agent Artifacts", 3800);

@@ -58,6 +58,11 @@ function readCookie(req, name) {
 }
 const bindCookie = (url, v, maxAge) => `${cookieName(url)}=${v}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${url.protocol === "https:" ? "; Secure" : ""}`;
 
+/** Digits in the emailed code: SIGNUP_CODE_LENGTH (6-10, default 6), the upstream's setting (hosted: Supabase's Email OTP length). */
+export const signupCodeLength = (env) => { const n = Number(env.SIGNUP_CODE_LENGTH); return Number.isInteger(n) && n >= 6 && n <= 10 ? n : 6; };
+// The waiting tab says it's open (status polls); the link's tab then closes itself instead of finishing there. A key of
+// its own (never the record), so a poll can't overwrite a confirmation written at the same moment.
+const seenKey = async (t) => `sgnseen:${await sha256Hex(t)}`;
 /** Whether the upstream can check the emailed code (then the waiting page has a code box). */
 export const signupCodeSupported = (env) => typeof adapters(env).identity.upstream(env)?.passwordSignUpVerify === "function";
 
@@ -159,22 +164,63 @@ export async function signupLinkLanded(req, env, url, callbackPath) {
     const { pw: _pw, ...kept } = rec;
     await putRec(env, k, { ...kept, status: "confirmed", ident });
   }
-  return statusPage("Email confirmed", "Your other tab continues by itself. You can close this one.", { icon: "check", actions: [{ href: `/auth/signup/continue?t=${t}`, label: "Continue here instead" }] });
+  // The waiting tab polled in the last half minute: it carries on, and this tab closes itself. Otherwise (closed,
+  // asleep) continue here.
+  const seen = Number(await env.OAUTH_KV.get(await seenKey(t)) ?? 0);
+  if (Date.now() - seen > 30000) return new Response(null, { status: 302, headers: { location: `${url.origin}/auth/signup/continue?t=${t}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+  const body = `<div class="state on"><span class="big" aria-hidden="true">${CHECK_SVG}</span><h1>Email confirmed</h1>
+<p class="lede" id="cx-done-msg" data-close="1">You're all set. Your other tab is continuing, and this one will close itself.</p></div>
+<p class="cx-center"><a class="btnlink" href="/auth/signup/continue?t=${esc(t)}">Continue in this tab instead</a></p>
+<script src="/auth/signup-wait.js"></script>`;
+  return cxPage("Email confirmed", cxShell(body, false), new Headers({ "cache-control": "no-store" }), 200, [], { script: true });
 }
+const CHECK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
-function waitPage(url, t, rec, { error = "", status = 200 } = {}) {
+function waitPage(url, t, rec, { error = "", status = 200, len = 6 } = {}) {
   const code = rec.code !== false;
+  // The code is for reading the email on another device: it shows after a few seconds (the script), straight away
+  // after a wrong code or without script. One box per digit; the script moves along and sends the last one.
+  const boxes = Array.from({ length: len }, (_, i) => `<input class="cx-digit" name="d${i}"${i === 0 ? ' id="cx-code"' : ""} inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="${i === 0 ? "one-time-code" : "off"}" aria-label="Digit ${i + 1} of ${len}" required>`).join("");
   const body = `<div class="state on"><span class="big" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v12H4zM4 7l8 6 8-6"/></svg></span><h1>Check your email</h1>
-<p class="lede">We sent ${code ? "a link and a code" : "a link"} to <strong>${esc(rec.email)}</strong>. Open the link in this browser and this page continues by itself${code ? ", or enter the code here" : ""}.</p></div>
+<p class="lede">We sent a link to <strong>${esc(rec.email)}</strong>. Open it in this browser and this page continues by itself.</p></div>
 ${cxErr(error)}
-${code ? `<form method="post" action="/auth/signup/code" class="cx-signin"><input type="hidden" name="t" value="${esc(t)}"><div class="fld"><label class="fine" for="cx-code">Code from the email</label><input id="cx-code" name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,12}" maxlength="14" title="The digits from the email"></div><button class="primary">Continue</button></form>
-<p class="fine">Reading your email on another device? Enter the code here.</p>` : ""}
-<p class="fine cx-wait" data-wait-status="/auth/signup/status?t=${esc(t)}" data-wait-continue="/auth/signup/continue?t=${esc(t)}">Nothing arrived? Check your spam folder. The link and code work for an hour.</p>
+${code ? `<section class="cx-codebox" id="cx-codebox"${error ? ' data-open="1"' : ""}><p class="cx-codehint">Opened the email on another device? Enter the code from it here.</p>
+<form method="post" action="/auth/signup/code" class="cx-codeform"><input type="hidden" name="t" value="${esc(t)}"><div class="cx-digits" role="group" aria-label="Code from the email">${boxes}</div><button class="primary">Continue</button></form></section>` : ""}
+<p class="fine cx-wait" data-wait-status="/auth/signup/status?t=${esc(t)}" data-wait-continue="/auth/signup/continue?t=${esc(t)}">Nothing arrived? Check your spam folder. The link${code ? " and code work" : " works"} for an hour.</p>
 <script src="/auth/signup-wait.js"></script>`;
   return cxPage("Check your email", cxShell(body, false), new Headers({ "cache-control": "no-store" }), status, [], { script: true });
 }
 
 const WAIT_JS = `(function () {
+  // "Email confirmed" in the link's tab: close it (browsers allow that for a tab a mail app opened); if it stays open,
+  // say so instead.
+  var done = document.getElementById("cx-done-msg");
+  if (done) {
+    setTimeout(function () { window.close(); setTimeout(function () { done.textContent = "You're all set. Your other tab is continuing; you can close this one."; }, 400); }, 2500);
+    return;
+  }
+  // The code boxes: hidden at first (the link in this browser is the usual way), shown after 3 seconds.
+  var box = document.getElementById("cx-codebox");
+  if (box && !box.hasAttribute("data-open")) { box.hidden = true; setTimeout(function () { box.hidden = false; box.classList.add("in"); }, 3000); }
+  var digits = [].slice.call(document.querySelectorAll(".cx-digit")), form = box && box.querySelector("form");
+  function fill(from, text) {
+    var chars = String(text).replace(/\\D/g, "").split("");
+    for (var i = from; i < digits.length && chars.length; i++) digits[i].value = chars.shift();
+    var next = digits.find(function (d) { return !d.value; });
+    if (next) next.focus(); else { digits[digits.length - 1].focus(); if (form && !form.dataset.sent) { form.dataset.sent = "1"; form.requestSubmit ? form.requestSubmit() : form.submit(); } }
+  }
+  digits.forEach(function (d, i) {
+    d.addEventListener("input", function () { var v = d.value; d.value = ""; if (v) fill(i, v); });
+    d.addEventListener("keydown", function (e) {
+      if (e.key === "Backspace" && !d.value && i > 0) { digits[i - 1].value = ""; digits[i - 1].focus(); e.preventDefault(); }
+      else if (e.key === "ArrowLeft" && i > 0) digits[i - 1].focus();
+      else if (e.key === "ArrowRight" && i < digits.length - 1) digits[i + 1].focus();
+    });
+    d.addEventListener("paste", function (e) { var v = (e.clipboardData || window.clipboardData).getData("text"); if (v) { e.preventDefault(); fill(i, v); } });
+    d.addEventListener("focus", function () { d.select(); });
+  });
+  if (form) form.addEventListener("submit", function () { form.dataset.sent = "1"; });
+  // Polling for the link opened in this browser.
   var el = document.querySelector("[data-wait-status]"); if (!el || !window.fetch) return;
   var status = el.getAttribute("data-wait-status"), next = el.getAttribute("data-wait-continue"), until = Date.now() + 60 * 60 * 1000;
   function tick() {
@@ -183,7 +229,7 @@ const WAIT_JS = `(function () {
       if (j && j.done) location.replace(next); else setTimeout(tick, 3000);
     }, function () { setTimeout(tick, 6000); });
   }
-  setTimeout(tick, 3000);
+  setTimeout(tick, 1500);
 })();
 `;
 
@@ -201,11 +247,15 @@ export async function signupRoute(req, env, url, host, finish) {
   if (m === "GET") {
     const t = url.searchParams.get("t") ?? "";
     const rec = (await bound(req, env, url, t, host))?.rec;
+    if (p === "/auth/signup/status" && rec) {
+      const sk = await seenKey(t), last = Number(await env.OAUTH_KV.get(sk) ?? 0);
+      if (Date.now() - last > 15000) await env.OAUTH_KV.put(sk, String(Date.now()), { expirationTtl: 120 });
+    }
     if (p === "/auth/signup/status") return new Response(JSON.stringify({ done: rec?.status === "confirmed" }), { status: rec ? 200 : 404, headers: { "content-type": "application/json", "cache-control": "no-store" } });
     if (!rec) return expired();
-    if (p === "/auth/signup/wait") return waitPage(url, t, { ...rec, code: signupCodeSupported(env) });
+    if (p === "/auth/signup/wait") return waitPage(url, t, { ...rec, code: signupCodeSupported(env) }, { len: signupCodeLength(env) });
     if (p === "/auth/signup/continue") {
-      if (rec.status !== "confirmed") return waitPage(url, t, { ...rec, code: signupCodeSupported(env) }, { error: "Your email isn't confirmed yet. Open the link in the email, or enter the code.", status: 400 });
+      if (rec.status !== "confirmed") return waitPage(url, t, { ...rec, code: signupCodeSupported(env) }, { error: "Your email isn't confirmed yet. Open the link in the email, or enter the code.", status: 400, len: signupCodeLength(env) });
       await take(t);
       return finish(rec, rec.ident);
     }
@@ -222,11 +272,12 @@ export async function signupRoute(req, env, url, host, finish) {
   const got = await bound(req, env, url, t, host);
   if (!got) return expired();
   const { rec, b } = got;
-  const again = (msg, status = 400) => waitPage(url, t, { ...rec, code: signupCodeSupported(env) }, { error: msg, status });
+  const again = (msg, status = 400) => waitPage(url, t, { ...rec, code: signupCodeSupported(env) }, { error: msg, status, len: signupCodeLength(env) });
   const up = adapters(env).identity.upstream(env);
   if (p !== "/auth/signup/code" || !signupCodeSupported(env)) return null;
-  const code = String(form.get("code") ?? "").replace(/\s+/g, "");
-  if (!/^\d{6,12}$/.test(code)) return again("Enter the digits from the email.");
+  const len = signupCodeLength(env);
+  const code = (form.has("code") ? String(form.get("code")) : Array.from({ length: len }, (_, i) => String(form.get(`d${i}`) ?? "")).join("")).replace(/\s+/g, "");
+  if (!new RegExp(`^\\d{${len}}$`).test(code)) return again(`Enter the ${len} digits from the email.`);
   let ident;
   try {
     // Each try counts against the address, like a password attempt (D1, atomic), and against this sign-up: after

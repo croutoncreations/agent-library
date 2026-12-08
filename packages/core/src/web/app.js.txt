@@ -593,13 +593,16 @@ function legalFoot() {
 // Password forms (when the installation offers a password choice): sign in on the card; #/signup and #/reset-password
 // show the same card with one form each. All are plain same-origin form posts to /auth/password.
 var PW_MODES = { "#/signup": "signup", "#/reset-password": "reset" };
+// The email typed on the sign-in card, carried to Create an account / Forgot password (this tab only, not stored).
+var TYPED_EMAIL = "";
+function keepEmail(input) { if (TYPED_EMAIL) input.value = input.value || TYPED_EMAIL; input.addEventListener("input", function () { TYPED_EMAIL = input.value.trim(); }); return input; }
 function passwordForm(c, mode, nextHash) {
   var human = AUTH && AUTH.turnstile_site_key ? h("div", { class: "signin-human" }) : null;
   var label = mode === "signup" ? "Create account" : mode === "reset" ? "Email me a reset link" : c.label;
   var send = h("button", { type: "submit" }, label);
   if (human) renderTurnstile(human, AUTH.turnstile_site_key, send);
-  var em = h("input", { type: "email", id: "signin-pw-email", name: "email", required: true, autocomplete: mode === "reset" ? "email" : "username", placeholder: "you@example.com",
-    pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" });
+  var em = keepEmail(h("input", { type: "email", id: "signin-pw-email", name: "email", required: true, autocomplete: mode === "reset" ? "email" : "username", placeholder: "you@example.com",
+    pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" }));
   var pw = mode === "reset" ? null : h("input", { type: "password", id: "signin-pw", name: "password", required: true, maxlength: "128",
     autocomplete: mode === "signup" ? "new-password" : "current-password" });
   if (pw && mode === "signup") pw.setAttribute("minlength", String(AUTH.password_min || 12));
@@ -620,8 +623,8 @@ function emailSignInForm(pwc, emc, nextHash) {
   var human = AUTH && AUTH.turnstile_site_key ? h("div", { class: "signin-human" }) : null;
   var send = h("button", { type: "submit" });
   if (human) renderTurnstile(human, AUTH.turnstile_site_key, send);
-  var em = h("input", { type: "email", id: "signin-email", name: "email", required: true, autocomplete: "username", placeholder: "you@example.com",
-    pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" });
+  var em = keepEmail(h("input", { type: "email", id: "signin-email", name: "email", required: true, autocomplete: "username", placeholder: "you@example.com",
+    pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" }));
   var pw = h("input", { type: "password", id: "signin-pw", name: "password", required: true, maxlength: "128", autocomplete: "current-password" });
   var pwLabel = h("label", { for: "signin-pw", class: "small muted", text: "Password" });
   var modeIn = h("input", { type: "hidden", name: "mode", value: "signin" }), choiceIn = h("input", { type: "hidden", name: "choice", value: emc.id });
@@ -724,8 +727,8 @@ function viewLogin(note) {
         if (parts.length) parts.push(h("div", { class: "signin-or", "aria-hidden": "true" }, "or"));
         parts.push(passwordForm(c, "signin", nextHash), passwordLinks(c));
       } else if (c.email) {
-        var em = h("input", { type: "email", id: "signin-email", name: "email", required: true, autocomplete: "email", placeholder: "you@example.com",
-          pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" });
+        var em = keepEmail(h("input", { type: "email", id: "signin-email", name: "email", required: true, autocomplete: "email", placeholder: "you@example.com",
+          pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}", title: "Enter an address like you@example.com" }));
         var send = h("button", { type: "submit" }, icon("mail"), c.label);
         // Human check (Cloudflare Turnstile) when the installation turns it on; the widget adds cf-turnstile-response.
         var human = AUTH && AUTH.turnstile_site_key ? h("div", { class: "signin-human" }) : null;
@@ -2349,6 +2352,9 @@ async function viewWelcome(pick) {
     var a = byKey[chosen]; if (!a) return drawPicker();
     clearTimeout(timer);
     var status = h("p", { class: "onb-wait", role: "status", "aria-live": "polite" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Waiting for " + a.name + " to connect…");
+    // "I've connected it" sits with the waiting line (the page also notices by itself).
+    var checkNow = h("button", { type: "button", class: "secondary", onclick: function () { onbLoad(true).then(function (r) { d = r; if (r.connections > connectedAt) drawTry(); else showMsg(msg, "No new connection yet. Finish the steps in " + a.name + ", then check again."); }, function () { showMsg(msg, "Couldn't check. Try again."); }); } }, "I've connected it");
+    var waitRow = h("div", { class: "onb-wait-row" }, status, checkNow);
     var ol = h("ol", { class: "onb-steps" });
     a.steps.forEach(function (t, i) {
       var li = h("li", null, h("span", { text: t }));
@@ -2363,9 +2369,8 @@ async function viewWelcome(pick) {
       a.how !== "agent-connect" ? h("p", { class: "small" }, "Agent can't add MCP servers? Ask it to open " + a.mcp_url.replace(/\/mcp$/, "/agent-connect") + " instead; it will send you a link and a code to approve.") : null) : null;
     body.replaceChildren(head("Connect " + a.name, a.how === "agent-connect" ? a.name + " connects itself; you approve it and choose what it can see." : "You'll sign in to Agent Library and choose which projects " + a.name + " can use. Start with one project; you can change it any time."),
       onbProgress(d.steps), msg,
-      h("div", { class: "card onb-card" }, h("div", { class: "onb-card-head" }, a.generic ? null : onbAgentLogo(a), h("h2", { text: a.name })), ol, status, alt),
-      h("div", { class: "row" }, h("button", { type: "button", class: "ghost", onclick: drawPicker }, "Choose a different agent"), h("span", { class: "spacer" }),
-        h("button", { type: "button", class: "secondary", onclick: function () { onbLoad(true).then(function (r) { d = r; if (r.connections > connectedAt) drawTry(); else showMsg(msg, "No new connection yet. Finish the steps in " + a.name + ", then check again."); }, function () { showMsg(msg, "Couldn't check. Try again."); }); } }, "I've connected it")));
+      h("div", { class: "card onb-card" }, h("div", { class: "onb-card-head" }, a.generic ? null : onbAgentLogo(a), h("h2", { text: a.name })), ol, waitRow, alt),
+      h("div", { class: "row onb-card-foot" }, h("button", { type: "button", class: "ghost", onclick: drawPicker }, "Choose a different agent")));
     applyRouteFocus();
     poll(function (r) { return r.connections > connectedAt; }, function () { drawTry(); });
   }
@@ -2379,7 +2384,7 @@ async function viewWelcome(pick) {
       h("div", { class: "card onb-card" }, h("div", { class: "onb-card-head" }, a.icon && !a.generic ? onbAgentLogo(a) : null, h("h2", { text: "Try it" })),
         a.prompt ? [h("p", null, "Send " + a.name + " this:"), onbCopyBox(a.prompt, "Prompt")] : h("p", null, "Save a document with your agent or script, then come back here."),
         status),
-      h("div", { class: "row" }, h("span", { class: "spacer" }), h("button", { type: "button", class: "ghost", onclick: drawAnother }, "Skip this")));
+      h("div", { class: "row onb-card-foot" }, h("button", { type: "button", class: "ghost", onclick: drawAnother }, "Skip this")));
     applyRouteFocus();
     if (d.steps.first_save) return drawSaved();
     poll(function (r) { return r.steps.first_save; }, drawSaved);
