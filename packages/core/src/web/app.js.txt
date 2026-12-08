@@ -3051,17 +3051,18 @@ function connectionSummary(type, id, label, projects, expires, activity, status,
 // full per-agent steps; this is the short version with the address to paste. Wording matches onboarding/agents.js.
 function connectionHelp(open) {
   var base = /^https?:\/\//.test(API_BASE_HINT) ? API_BASE_HINT.replace(/\/v1\/?$/, "") : null;
-  var mcp = base + "/mcp"; // only shown when base is set
-  var steps = [["Claude", "Settings → Connectors → Add custom connector. Name it Agent Library and paste the address."],
+  // Steps exist only with an address (MCP_HOST set): each one pastes it.
+  var mcp = base ? base + "/mcp" : null;
+  var steps = mcp ? [["Claude", "Settings → Connectors → Add custom connector. Name it Agent Library and paste the address."],
     ["ChatGPT", "Settings → Plugins (called Apps in some versions), turn on developer mode, then Create. Paste the address and choose OAuth."],
     // Commands are <code> (it wraps anywhere, so a long address never widens the page at phone width).
     ["Codex", ["Run ", h("code", { text: "codex mcp add agent-library --url " + mcp }), ", then ", h("code", { text: "codex mcp login agent-library" }), "."]],
-    ["Cursor and other agents", "Add a remote MCP server in the agent's MCP settings and paste the address."]];
+    ["Cursor and other agents", "Add a remote MCP server in the agent's MCP settings and paste the address."]] : null;
   return h("details", { class: "card connection-help", open: !!open }, h("summary", { text: "Connect an agent" }),
     // Without an address (MCP_HOST unset) there is nothing to paste, so no steps; the guided setup link and API keys stay.
     h("p", { text: (base ? "Add Agent Library to your agent with this address. " : "Agents connect to Agent Library with its MCP address. ") + "The agent opens a sign-in page where you choose which projects it can use, and whether it can only read them or also edit." }),
-    base ? onbCopyBox(base + "/mcp", "MCP address") : h("p", { class: "muted", text: "This installation hasn't set its MCP address (MCP_HOST). Ask whoever runs it." }),
-    base ? h("ul", { class: "connect-steps" }, steps.map(function (s) { return h("li", null, h("b", { text: s[0] + ": " }), s[1]); })) : null,
+    mcp ? onbCopyBox(mcp, "MCP address") : h("p", { class: "muted", text: "This installation hasn't set its MCP address (MCP_HOST). Ask whoever runs it." }),
+    steps ? h("ul", { class: "connect-steps" }, steps.map(function (s) { return h("li", null, h("b", { text: s[0] + ": " }), s[1]); })) : null,
     h("p", null, "Want step-by-step help for your agent? ", h("a", { href: "#/welcome" }, "Open guided setup"), ". Scripts and bots use an ", h("a", { href: "#/settings/api-keys" }, "API key"), "."),
     h("details", { class: "connect-trouble" }, h("summary", { text: "Troubleshooting" }),
       h("ul", null,
