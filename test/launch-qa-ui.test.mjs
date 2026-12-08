@@ -184,6 +184,22 @@ test("an open restore confirmation (details and version) survives a background r
   assert.equal((await owner.req("GET", docUrl(id))).body.body, "one\ntwo");
 });
 
+test("History shown twice in quick succession (first list still loading) ends with the list drawn", { skip }, async () => {
+  const id = await threeVersions("Twice");
+  const historyGet = (r) => r.method() === "GET" && new URL(r.url()).pathname === docUrl(id) + "/history" && !new URL(r.url()).search;
+  await page.goto(`${APP}/#/p/lqa`); await page.waitForSelector("main h1");
+  const held = await holdRequests(historyGet);
+  try {
+    await page.goto(`${APP}/#/p/lqa/a/${id}?tab=history`);
+    for (let i = 0; i < 200 && !held.held.length; i++) await sleep(25);
+    assert.equal(held.held.length, 1, "the first History load is in flight");
+    await tab("History"); // a second load is asked for while the first runs
+    await held.release();
+  } finally { await held.stop(); }
+  await page.waitForSelector('.vh-list .vh-row[data-rev="3"]', { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector(".vh-list").getAttribute("aria-busy") !== "true");
+});
+
 test("a restore confirmed while History is still loading shows the restored version once that load ends (stale list answered last)", { skip }, async () => {
   const id = await threeVersions("Mid-load");
   const mv = (await owner.req("GET", docUrl(id))).body.artifact.meta_version;
