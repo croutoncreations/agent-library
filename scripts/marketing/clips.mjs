@@ -207,6 +207,8 @@ try {
         await sleep(2000);
         await p.evaluate(() => window.scrollTo({ top: 0, behavior: "smooth" })); await sleep(500);
         await (await btnByText(p, "Restore this version")).click();
+        await p.waitForSelector(".inline-confirm button.confirm-go"); await sleep(700);
+        await p.click(".inline-confirm button.confirm-go");
         await p.waitForFunction((g) => new RegExp(`restored from v${g}`).test(document.body.innerText), { timeout: 15000 }, goodRev);
         await p.evaluate(() => window.scrollTo({ top: 0, behavior: "smooth" }));
         await sleep(2200);
