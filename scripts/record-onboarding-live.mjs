@@ -124,15 +124,21 @@ async function signUp(page, rec, email) {
   await typeIn(page, "#signin-pw", PASSWORD);
   const after = Date.now();
   await click(page, "form.signin-password button[type=submit]");
-  await page.waitForFunction(() => /check your email|confirm/i.test(document.body.innerText), { timeout: 30000 });
-  await caption(page, "Agent Library emails a confirmation link (real email)", 2500);
+  await page.waitForSelector("#cx-code", { timeout: 30000 });
+  await caption(page, "This tab waits: Agent Library emails a link and a code (real email)", 2600);
   rec.pause();
   const link = await emailedLink("confirm " + email, after);
   rec.resume();
-  // Opening the link navigates across origins (the sign-in provider, then back), which can swap the tab's frame.
-  await page.goto(link, { waitUntil: "domcontentloaded" }).catch(() => {});
-  await page.waitForFunction(() => location.hostname.startsWith("agentlibrary"), { timeout: 30000 }).catch(() => {});
-  await caption(page, "They open the link from the email: the account is confirmed and they're signed in", 0);
+  // They open the email's link: it opens in a new tab of the same browser (as a mail app would).
+  const mailTab = await newPage(page.browserContext());
+  await rec.attach(mailTab);
+  await mailTab.goto(link, { waitUntil: "domcontentloaded" }).catch(() => {});
+  await mailTab.waitForFunction(() => /other tab continues/.test(document.body.innerText), { timeout: 30000 });
+  await caption(mailTab, "The link confirms the address. This tab says the first one carries on", 2600);
+  await mailTab.close();
+  await rec.attach(page);
+  await page.waitForFunction(() => location.hostname.startsWith("agentlibrary") && location.pathname === "/", { timeout: 30000 });
+  await caption(page, "Back in the first tab: it noticed and signed them in by itself", 0);
 }
 async function signInOnConsent(page, rec, email) {
   // The connect page's own sign-in: email + password (the Password mode is the default).
@@ -169,6 +175,8 @@ async function oauthConnect(page, { name, callback, onSignIn, onConsent }) {
   };
   page.on("request", handler);
   await page.goto(`${MCP}/authorize?${q}`);
+  // The connect page checks with the app host for a session first (a redirect, a one-step refresh, and back).
+  await page.waitForFunction(() => location.pathname === "/authorize/resume" || /Choose what/.test(document.body?.innerText ?? ""), { timeout: 30000, polling: 200 }).catch(() => {});
   await sleep(1200);
   await onSignIn(page);
   await page.waitForFunction(() => /Choose what/.test(document.body.innerText), { timeout: 60000 });
@@ -222,8 +230,9 @@ const paths = {
     await rec.attach(tab);
     const token = await oauthConnect(tab, { name: "Claude", callback: "https://claude.ai/api/mcp/auth_callback",
       onSignIn: async (p) => {
-        // Already signed in to the app in this browser: the connect page may still ask (it's a different host).
-        if (await p.$("#cx-pw-email, #cx-email")) await signInOnConsent(p, rec, email);
+        // Already signed in to the app in this browser: the connect page checks once and skips its sign-in.
+        if (await p.$("#cx-pw-email, #cx-email")) throw new Error("connect page asked to sign in again");
+        await caption(p, "Already signed in to Agent Library, so the connect page skips signing in", 2400);
       },
       onConsent: async (p) => {
         await caption(p, "They give Claude Read & edit on Agent Artifacts and connect", 2200);
@@ -252,7 +261,7 @@ const paths = {
   },
 
   async "2-direct-instinct"(browser) {
-    const email = `${PREFIX}-instinct@${DOMAIN}`;
+    const email = process.env.INSTINCT_EMAIL ?? `${PREFIX}-instinct@${DOMAIN}`;
     const ctx = await browser.createBrowserContext();
     const page = await newPage(ctx);
     const rec = new Recorder("2-direct-instinct"); await rec.attach(page);
@@ -312,32 +321,23 @@ const paths = {
       onSignIn: async (p) => {
         await caption(p, "Someone without an account adds Agent Library in ChatGPT. ChatGPT opens this page", 3200);
         if (await p.$("form button.primary") && !(await p.$("#cx-email, #cx-pw-email"))) await click(p, "form button.primary");
-        await p.waitForSelector(".cx-links a[href$='#/signup']", { timeout: 30000 });
-        await caption(p, "No account yet: they choose Create an account (it opens in a new tab)", 2600);
-        const href = await p.$eval(".cx-links a[href$='#/signup']", (a) => a.href);
-        await moveTo(p, ".cx-links a[href$='#/signup']");
-        const back = p.url();
-        const signupTab = await newPage(ctx);
-        await rec.attach(signupTab);
-        await signupTab.goto(href);
-        await signupTab.waitForSelector("#signin-pw-email", { timeout: 30000 });
-        await caption(signupTab, "They create the account with email and password", 1200);
-        await typeIn(signupTab, "#signin-pw-email", email);
-        await typeIn(signupTab, "#signin-pw", PASSWORD);
+        await p.waitForSelector(".cx-links a[href^='/authorize/signup']", { timeout: 30000 });
+        await caption(p, "No account yet: they choose Create an account, right here", 2600);
+        await click(p, ".cx-links a[href^='/authorize/signup']");
+        await p.waitForSelector("#cx-email", { timeout: 30000 });
+        await caption(p, "Same tab: email and password", 1200);
+        await typeIn(p, "#cx-email", email);
+        await typeIn(p, "#cx-pw", PASSWORD);
         const after = Date.now();
-        await click(signupTab, "form.signin-password button[type=submit]");
-        await signupTab.waitForFunction(() => /check your email|confirm/i.test(document.body.innerText), { timeout: 30000 });
-        await caption(signupTab, "A confirmation email arrives (real email)", 2000);
+        await click(p, "form.cx-signin button.primary");
+        await p.waitForSelector("#cx-code", { timeout: 30000 });
+        await caption(p, "The page waits. The email has a link and a code (real email)", 2600);
         rec.pause();
-        const link = await emailedLink("confirm " + email, after);
+        const code = await emailedLink("code " + email, after);
         rec.resume();
-        await signupTab.goto(link, { waitUntil: "domcontentloaded" }).catch(() => {});
-        await signupTab.waitForFunction(() => location.hostname.startsWith("agentlibrary") && document.querySelector("#nav a"), { timeout: 30000 });
-        await caption(signupTab, "Confirmed. They go back to the ChatGPT tab to finish connecting", 2500);
-        await signupTab.close();
-        await rec.attach(p);
-        void back;
-        await signInOnConsent(p, rec, email);
+        await caption(p, "They type the code from the email (it works from a phone too)", 1500);
+        await typeIn(p, "#cx-code", code);
+        await click(p, "form.cx-signin button.primary");
       },
       onConsent: async (p) => {
         await caption(p, "Choose what ChatGPT can use. With no projects yet, the new one is named Agent Artifacts", 3800);
