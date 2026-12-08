@@ -4070,7 +4070,9 @@ async function viewArtifact(pid, aid, initialTab) {
       // Any other version is one pick away.
       if (diffable) await showDiff(against || n, n, body);
       else claim(body).replaceChildren(mediaFor(v.mime, base + "/content?rev=" + n, A.meta.title));
-      if (!quiet || VH.focusOnOpen) { title.focus({ preventScroll: true }); title.scrollIntoView({ block: "start", behavior: "smooth" }); VH.focusOnOpen = false; }
+      // A restore confirmation opened before the diff arrived keeps focus (and the page stays put).
+      if ((!quiet || VH.focusOnOpen) && !detail.querySelector(".inline-confirm")) { title.focus({ preventScroll: true }); title.scrollIntoView({ block: "start", behavior: "smooth" }); }
+      VH.focusOnOpen = false;
     }
     // An older version opened and compared with current reads as such; anything else as a plain range.
     function caption(from, to) { return to === A.rev && openRev === from ? "Current (v" + to + ") compared with v" + from : "Changes from v" + from + " to v" + to; }
