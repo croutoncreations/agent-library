@@ -1029,7 +1029,7 @@ async function callback(req, env, as, origin) {
       const app = cxAppOrigin(env);
       return page(ALMOST_DONE.title, cxShell(`<div class="state off"><span class="big" aria-hidden="true">${cxIcon("alert")}</span><h1>${esc(ALMOST_DONE.title)}</h1>
 <p class="lede">Your email is confirmed, but we couldn't finish setting your password, and the connection wasn't completed. Nothing was shared.</p>
-<p class="fine">Start connecting again from ${esc(resumed.request.redirectUri ? new URL(resumed.request.redirectUri).host : "your app")}, and sign in with an email link there. To use a password, set one with Forgot password? first.</p></div>
+<p class="fine">Start connecting again from ${esc(await almostDoneFrom(oauth, resumed.request))}, and sign in with an email link there. To use a password, set one with Forgot password? first.</p></div>
 ${app ? `<div class="bar center"><a class="btnlink primary" href="${esc(app)}/#/reset-password">Set a password</a></div>` : ""}`, false), resumed.headers, 502);
     }
     console.log("upstream_signin_failed", e?.code ?? "error");
@@ -1037,6 +1037,17 @@ ${app ? `<div class="bar center"><a class="btnlink primary" href="${esc(app)}/#/
     return new Response(null, { status: 302, headers: resumed.headers });
   }
   return signedInConsent(env, oauth, resumed, ident, origin);
+}
+/**
+ * Where "Almost done" sends the person to start connecting again: the app's own host only when the consent page could
+ * vouch for it (verified, known, or a local app); "your app" for an unverified or impersonating one, so the page never
+ * points at a host the person was warned about (or that was never checked).
+ */
+async function almostDoneFrom(oauth, request) {
+  try {
+    const d = await cxDescribe(oauth, request), t = cxTrust(d);
+    return t.kind === "verified" || t.kind === "known" || t.kind === "local" ? d.redirectHost : "your app";
+  } catch { return "your app"; }
 }
 /**
  * After the person signed in on the consent flow (upstream callback, or a password checked in place): map the identity
