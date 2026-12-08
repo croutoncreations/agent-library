@@ -407,6 +407,11 @@ main > .tabs,main > nav.tabs{margin:16px 0 12px}
 .preview h1{font-size:26px;margin-top:.4em}.preview h2{font-size:20px}.preview h3{font-size:17px}
 .preview p,.preview ul,.preview ol,.preview blockquote{margin:0 0 1em}
 .preview blockquote{margin-left:0;padding:2px 0 2px 16px;border-left:3px solid var(--accent-line);color:var(--muted)}
+.preview blockquote > :last-child,.template-preview blockquote > :last-child{margin-bottom:0}
+.preview li > ul,.preview li > ol{margin:0}
+.preview li.task,.template-preview li.task{list-style:none}
+.preview li.task > input,.template-preview li.task > input{margin:0 .45em 0 -1.4em;vertical-align:-.1em}
+.preview hr,.template-preview hr{border:0;border-top:1px solid var(--line2);margin:1.5em 0}
 .preview code{background:var(--sunk);padding:1px 5px;border-radius:var(--r1)}
 .preview a{text-decoration:underline;text-underline-offset:2px}
 /* ---------- Markdown tables: contained horizontal scroll, readable columns, optional cards ---------- */

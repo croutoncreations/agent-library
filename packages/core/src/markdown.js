@@ -4,27 +4,64 @@ var esc2 = /* @__PURE__ */ __name((s) => s.replace(/&/g, "&amp;").replace(/</g, 
 function imageRefs(src) {
   return [...new Set([...src.matchAll(/!\[[^\]]*\]\((art_[A-Za-z0-9_-]{1,64})\)/g)].map((m) => m[1]))].slice(0, 50);
 }
+var LINK_ATTRS = 'rel="noopener noreferrer nofollow" target="_blank"';
+var anchor = (url, html) => `<a href="${esc2(url)}" ${LINK_ATTRS}>${html}</a>`;
+// Emphasis on already-escaped text. Every pattern's content is a negated class of its own delimiter, so each attempt
+// stops at the next delimiter (linear, no catastrophic backtracking). Delimiters must hug non-space text; "_"/"__"
+// must not touch a letter, digit or "_" outside (snake_case_names stay literal); "*" may be intraword like GFM.
+function emphasis(s) {
+  return s
+    .replace(/\*\*(?=[^\s*])([^*]*[^\s*])\*\*/g, "<strong>$1</strong>")
+    .replace(/(?<![\p{L}\p{N}_])__(?=[^\s_])([^_]*[^\s_])__(?![\p{L}\p{N}_])/gu, "<strong>$1</strong>")
+    .replace(/\*(?=[^\s*])([^*]*[^\s*])\*/g, "<em>$1</em>")
+    .replace(/(?<![\p{L}\p{N}_])_(?=[^\s_])([^_]*[^\s_])_(?![\p{L}\p{N}_])/gu, "<em>$1</em>")
+    .replace(/(?<!~)~~(?=[^\s~])([^~]*[^\s~])~~(?!~)/g, "<del>$1</del>");
+}
+// GFM extended autolink end: trailing punctuation is not part of the URL; a ")" only when it is unbalanced.
+function trimUrl(u) {
+  let end = u.length, open = 0, close = 0;
+  for (const c of u) { if (c === "(") open++; else if (c === ")") close++; }
+  while (end > 0) {
+    const c = u[end - 1];
+    if (".,:;!?*_~'\"".includes(c)) end--;
+    else if (c === ")" && close > open) { close--; end--; }
+    else break;
+  }
+  return u.slice(0, end);
+}
+// Escape-first inline renderer. Code spans, backslash escapes, images, links and autolinks are rendered from the raw
+// text into finished HTML and parked behind \0N\0 placeholders (renderMarkdown replaces source NULs, so they cannot
+// forge one); the remaining text is escaped, gets emphasis, and the placeholders are restored. No source markup is emitted.
 function inline(raw, image) {
-  const codes = [];
-  let s = raw.replace(/`([^`]+)`/g, (_, c) => {
-    codes.push(`<code>${esc2(c)}</code>`);
-    return `\0${codes.length - 1}\0`;
+  const holds = [], plains = [];
+  const hold = (html, text) => {
+    holds.push(html);
+    plains.push(unhold(text));
+    return `\0${holds.length - 1}\0`;
+  };
+  const restore = (s) => s.replace(/\0(\d+)\0/g, (_, i) => holds[Number(i)]);
+  const unhold = (s) => s.replace(/\0(\d+)\0/g, (_, i) => plains[Number(i)]);
+  const span = (s) => restore(emphasis(esc2(s)));
+  let s = raw.replace(/`([^`]+)`/g, (m, c) => hold(`<code>${esc2(c)}</code>`, m));
+  s = s.replace(/\\([!-\/:-@\[-`{-~])/g, (_, c) => hold(esc2(c), c));
+  s = s.replace(/!\[([^\[\]]*)\]\(([^()\s]+)\)/g, (m, altRaw, refRaw) => {
+    const alt = esc2(unhold(altRaw)), ref = unhold(refRaw);
+    const m2 = image && /^art_[A-Za-z0-9_-]{1,64}$/.test(ref) ? image(ref) : null;
+    if (!m2) return hold(`[image: ${alt}]`, m);
+    if (m2.mime.startsWith("video/"))
+      return hold(`<video src="${esc2(m2.url)}" controls playsinline preload="metadata" title="${alt}" data-artifact="${ref}"></video>`, m);
+    return hold(`<img src="${esc2(m2.url)}" alt="${alt}" loading="lazy" data-artifact="${ref}">`, m);
   });
-  s = esc2(s);
-  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, ref) => {
-    const m = image && /^art_[A-Za-z0-9_-]{1,64}$/.test(ref) ? image(ref) : null;
-    if (!m) return `[image: ${alt}]`;
-    if (m.mime.startsWith("video/"))
-      return `<video src="${esc2(m.url)}" controls playsinline preload="metadata" title="${alt}" data-artifact="${ref}"></video>`;
-    return `<img src="${esc2(m.url)}" alt="${alt}" loading="lazy" data-artifact="${ref}">`;
+  s = s.replace(/\[([^\[\]]+)\]\(([^()\s]+(?:\([^()\s]*\)[^()\s]*)?)\)/g, (m, text, urlRaw) => {
+    const url = unhold(urlRaw);
+    return /^(https?:|mailto:)/i.test(url) ? hold(anchor(url, span(text)), unhold(text)) : text;
   });
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text, url) => {
-    const u = url.replace(/&amp;/g, "&");
-    if (!/^(https?:|mailto:)/i.test(u)) return text;
-    return `<a href="${esc2(u)}" rel="noopener noreferrer nofollow" target="_blank">${text}</a>`;
+  s = s.replace(/<(https?:\/\/[^\s<>\0]+)>/gi, (_, url) => hold(anchor(url, esc2(url)), url));
+  s = s.replace(/(?<![A-Za-z0-9])https?:\/\/[A-Za-z0-9][^\s<>\0]*/gi, (m) => {
+    const url = trimUrl(m);
+    return hold(anchor(url, esc2(url)), url) + m.slice(url.length);
   });
-  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\*([^*]+)\*/g, "<em>$1</em>");
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => codes[Number(i)]);
+  return span(s);
 }
 // GFM pipe tables. A table is a header row, a delimiter row (---, :--, --:, :-:) with the same number of
 // cells, then body rows until a blank or non-pipe line. Cells split on unescaped "|" outside inline code;
@@ -123,26 +160,78 @@ function renderTable(lines, i, inline_, budget) {
   out.push("</table>");
   return { html: out.join(""), next: j };
 }
+// Block patterns are anchored, single-pass and free of nested quantifiers over the same characters.
+var THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+// Setext h2: a "---" line (3+ dashes, no inner spaces) directly under paragraph text turns that paragraph into an <h2>.
+var SETEXT_H2 = /^ {0,3}-{3,}[ \t]*$/;
+var LIST_ITEM = /^([ \t]*)(?:([-*])|(\d{1,9})\.)[ \t]+(.*)$/;
+var TASK = /^\[([ xX])\](?:[ \t]+|$)/;
+var BLOCKQUOTE = /^ {0,3}> ?/;
+// Quote contents are parsed as blocks again; beyond this depth a ">" line is plain text (bounded work and output).
+var QUOTE_MAX_DEPTH = 8;
+// Nesting deeper than this continues at the deepest level (bounded output and no deep recursion in the browser).
+var LIST_MAX_DEPTH = 16;
+// A nested list starts when an item is indented at least 2 spaces more than its parent's marker.
+var LIST_NEST_INDENT = 2;
+// Indentation width of a list marker: a tab advances to the next multiple of 4 (GFM tab stops).
+function indentWidth(lead) {
+  let w = 0;
+  for (const c of lead) w = c === "\t" ? w + 4 - (w % 4) : w + 1;
+  return w;
+}
 function renderMarkdown(src, image) {
-  const inline_ = (s) => inline(s, image);
-  const tableBudget = { cells: TABLE_MAX_CELLS };
-  const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  // Source NULs would collide with inline()'s placeholders; they are replaced once here, for every block including fences.
+  const lines = src.replace(/\0/g, "\uFFFD").replace(/\r\n?/g, "\n").split("\n");
+  return renderBlocks(lines, { inline_: (s) => inline(s, image), tableBudget: { cells: TABLE_MAX_CELLS } }, 0);
+}
+function renderBlocks(lines, ctx, depth) {
+  const { inline_, tableBudget } = ctx;
+  // Entries are HTML strings, or list items ({ task, lines, close }) rendered at the end so continuation lines can join them.
   const out2 = [];
-  let list2 = null;
+  const lists = [];
   let para = [];
   const flush = () => {
     if (para.length) out2.push(`<p>${inline_(para.join(" "))}</p>`);
     para = [];
   };
+  const closeItem = () => {
+    const last = out2[out2.length - 1];
+    if (typeof last === "string") out2[out2.length - 1] = last + "</li>";
+    else last.close = true;
+  };
   const closeList = () => {
-    if (list2) out2.push(`</${list2}>`);
-    list2 = null;
+    closeItem();
+    out2.push(`</${lists.pop().kind}>`);
+  };
+  const closeLists = () => {
+    while (lists.length) closeList();
+  };
+  const openList = (kind, indent, start) => {
+    out2.push(kind === "ol" && start !== 1 ? `<ol start="${start}">` : `<${kind}>`);
+    lists.push({ kind, indent, item: null });
+  };
+  const listItem = (m) => {
+    const indent = indentWidth(m[1]), kind = m[2] ? "ul" : "ol", start = m[3] ? Number(m[3]) : 1;
+    while (lists.length > 1 && indent < lists[lists.length - 1].indent) closeList();
+    const top = lists[lists.length - 1];
+    if (!top) openList(kind, indent, start);
+    else if (indent >= top.indent + LIST_NEST_INDENT && lists.length < LIST_MAX_DEPTH) openList(kind, indent, start);
+    else if (top.kind === kind) closeItem();
+    else { closeList(); openList(kind, top.indent, start); }
+    const t = TASK.exec(m[4]);
+    const item = { task: t ? t[1] : null, lines: [t ? m[4].slice(t[0].length) : m[4]], close: false };
+    lists[lists.length - 1].item = item;
+    out2.push(item);
+  };
+  const renderItem = (it) => {
+    const box = it.task === null ? "" : it.task === " " ? '<input type="checkbox" disabled> ' : '<input type="checkbox" disabled checked> ';
+    return `<li${it.task === null ? "" : ' class="task"'}>${box}${inline_(it.lines.join(" "))}${it.close ? "</li>" : ""}`;
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (/^```/.test(line)) {
       flush();
-      closeList();
+      closeLists();
       const code = [];
       while (++i < lines.length && !/^```/.test(lines[i])) code.push(lines[i]);
       out2.push(`<pre><code>${esc2(code.join("\n"))}</code></pre>`);
@@ -150,41 +239,46 @@ function renderMarkdown(src, image) {
     }
     if (isTableStart(lines, i, tableBudget)) {
       flush();
-      closeList();
+      closeLists();
       const t = renderTable(lines, i, inline_, tableBudget);
       out2.push(t.html);
       i = t.next - 1;
       continue;
     }
     let m;
-    if (m = /^(#{1,6})\s+(.*)$/.exec(line)) {
+    if (para.length && SETEXT_H2.test(line)) {
+      out2.push(`<h2>${inline_(para.join(" "))}</h2>`);
+      para = [];
+    } else if (THEMATIC_BREAK.test(line)) {
       flush();
-      closeList();
+      closeLists();
+      out2.push("<hr>");
+    } else if (m = /^(#{1,6})\s+(.*)$/.exec(line)) {
+      flush();
+      closeLists();
       out2.push(`<h${m[1].length}>${inline_(m[2])}</h${m[1].length}>`);
-    } else if ((m = /^\s*[-*]\s+(.*)$/.exec(line)) || (m = /^\s*\d+\.\s+(.*)$/.exec(line))) {
+    } else if (m = LIST_ITEM.exec(line)) {
       flush();
-      const kind = /^\s*\d/.test(line) ? "ol" : "ul";
-      if (list2 !== kind) {
-        closeList();
-        out2.push(`<${kind}>`);
-        list2 = kind;
-      }
-      out2.push(`<li>${inline_(m[1])}</li>`);
-    } else if (m = /^>\s?(.*)$/.exec(line)) {
-      flush();
-      closeList();
-      out2.push(`<blockquote>${inline_(m[1])}</blockquote>`);
+      listItem(m);
     } else if (line.trim() === "") {
       flush();
-      closeList();
+    } else if (lists.length && /^[ \t]/.test(line)) {
+      lists[lists.length - 1].item.lines.push(line.trim());
+    } else if (depth < QUOTE_MAX_DEPTH && BLOCKQUOTE.test(line)) {
+      flush();
+      closeLists();
+      const inner = [];
+      for (; i < lines.length && BLOCKQUOTE.test(lines[i]); i++) inner.push(lines[i].replace(BLOCKQUOTE, ""));
+      i--;
+      out2.push(`<blockquote>${renderBlocks(inner, ctx, depth + 1)}</blockquote>`);
     } else {
-      closeList();
+      closeLists();
       para.push(line);
     }
   }
   flush();
-  closeList();
-  return out2.join("\n");
+  closeLists();
+  return out2.map((e) => typeof e === "string" ? e : renderItem(e)).join("\n");
 }
 
 export { imageRefs, renderMarkdown };
