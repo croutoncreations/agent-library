@@ -48,6 +48,7 @@ test('progress is derived from real data; the welcome document ticks itself and 
   assert.equal(claude.directory_url, 'https://claude.example.test/directory/agent-library', 'the configured listing is used');
   assert.equal(st.catalog.find((a) => a.key === 'chatgpt').directory_url, null, 'no listing configured: custom connector steps');
   assert.ok(st.catalog.find((a) => a.key === 'chatgpt').steps.join(' ').includes(`${API}/mcp`));
+  assert.ok(st.catalog.find((a) => a.key === 'chatgpt').steps[0].includes('Settings → Plugins (called Apps in some versions), turn on developer mode, then'), 'ChatGPT names its current settings section');
   assert.ok(!JSON.stringify(st).includes('javascript:'), 'a bad directory link is dropped');
   assert.ok(st.catalog.find((a) => a.key === 'instinct').message.includes(`${API}/agent-connect`));
 

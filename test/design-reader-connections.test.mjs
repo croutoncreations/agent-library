@@ -132,7 +132,7 @@ test("connections: 'Connect an agent' is open with the MCP address, a copy butto
   assert.equal(help.open, true, "open by default");
   assert.equal(help.summary, "Connect an agent");
   assert.equal(help.url, `${h.issuer}/mcp`);
-  for (const step of ["Settings → Connectors → Add custom connector", "Settings → Apps", "developer mode", "Codex", "Cursor", "remote MCP server"]) assert.ok(help.text.includes(step), step);
+  for (const step of ["Settings → Connectors → Add custom connector", "Settings → Plugins (called Apps in some versions)", "developer mode", "Codex", "Cursor", "remote MCP server"]) assert.ok(help.text.includes(step), step);
   assert.ok(help.guided, "links to guided setup");
   assert.deepEqual(help.trouble, [{ open: false, summary: "Troubleshooting" }]);
   await page.evaluate(() => [...document.querySelectorAll(".connection-help .onb-copy button")].find((b) => b.textContent === "Copy").click());

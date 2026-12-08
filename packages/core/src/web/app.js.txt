@@ -3051,7 +3051,7 @@ function connectionSummary(type, id, label, projects, expires, activity, status,
 function connectionHelp() {
   var base = /^https?:\/\//.test(API_BASE_HINT) ? API_BASE_HINT.replace(/\/v1\/?$/, "") : null;
   var steps = [["Claude", "Settings → Connectors → Add custom connector. Name it Agent Library and paste the address."],
-    ["ChatGPT", "Settings → Apps, turn on developer mode, then Create. Paste the address and choose OAuth."],
+    ["ChatGPT", "Settings → Plugins (called Apps in some versions), turn on developer mode, then Create. Paste the address and choose OAuth."],
     ["Codex, Cursor and other agents", "Add a remote MCP server in the agent's MCP settings and paste the address."]];
   return h("details", { class: "card connection-help", open: true }, h("summary", { text: "Connect an agent" }),
     h("p", { text: "Add Agent Library to your agent with this address. The agent opens a sign-in page where you choose which projects it can use, and whether it can only read them or also edit." }),

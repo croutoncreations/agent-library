@@ -7,7 +7,7 @@
 export const AGENTS = [
   { key: "chatgpt", name: "ChatGPT", sub: "Also Dots and Codex in ChatGPT", how: "directory", directory: "chatgpt",
     steps: ["Open the Agent Library listing in ChatGPT and click Connect.", "Sign in to Agent Library when ChatGPT asks, choose which projects it may use, and click Connect."],
-    fallback: ["In ChatGPT's settings, find where you add an app or connector and choose to add a custom MCP server.", "Paste {mcp}, choose OAuth, and create it.", "Sign in to Agent Library, choose the projects, and click Connect."],
+    fallback: ["In ChatGPT, open Settings → Plugins (called Apps in some versions), turn on developer mode, then Create.", "Paste {mcp}, choose OAuth, and create it.", "Sign in to Agent Library, choose the projects, and click Connect."],
     prompt: 'Save a short note called "Hello from ChatGPT" to my Agent Library.' },
   { key: "claude", name: "Claude", sub: "Web, desktop and mobile; also Duet", how: "directory", directory: "claude",
     steps: ["Open the Agent Library listing in Claude's connector directory and click Connect.", "Sign in to Agent Library, choose which projects Claude may use, and click Connect."],
