@@ -196,14 +196,14 @@ test("Chrome, consent page: one widget, the switch shows each mode's fields, and
     // Password mode (default): password, Sign in, account links.
     assert.equal(await visible(page, "#cx-pw"), 1);
     assert.equal(await page.$eval("form.email-signin button.primary", (b) => b.innerText.trim()), "Sign in");
-    assert.equal(await visible(page, "form.email-signin a[href^='/authorize/signup']"), 1);
+    assert.equal(await visible(page, "form.email-signin button.linkbtn"), 1);
     await page.type("#cx-email", EMAIL);
     await shot(page, `consent-password-${view}`);
     if (view === "mobile") await shotLight(page, `consent-password-${view}`);
     // Link mode: no password, "Email me a sign-in link"; the typed email stays.
     await page.click("form.email-signin .modes label:nth-child(2)");
     assert.equal(await visible(page, "#cx-pw"), 0);
-    assert.equal(await visible(page, "form.email-signin a[href^='/authorize/signup']"), 0);
+    assert.equal(await visible(page, "form.email-signin button.linkbtn"), 0);
     assert.equal(await page.$eval("form.email-signin button.primary", (b) => b.innerText.trim()), "Email me a sign-in link");
     assert.equal(await page.$eval("#cx-email", (e) => e.value), EMAIL);
     await shot(page, `consent-link-${view}`);
@@ -407,7 +407,7 @@ test("Chrome, consent page: the human check keeps its height, so the form below 
     const { page, errors, releaseWidget, close } = await chromePage(view, { holdWidget: true });
     await page.goto(await authorizeUrl(), { waitUntil: "domcontentloaded" });
     await page.waitForSelector(".cf-turnstile");
-    const link = { sel: "form.email-signin a", text: "Create an account" };
+    const link = { sel: "form.email-signin .linkbtn", text: "Create an account" };
     const before = await layout(page, { card: "main", box: ".cf-turnstile", link });
     assert.equal(before.box, 65, `${view}: room for the widget before it renders`);
     releaseWidget();

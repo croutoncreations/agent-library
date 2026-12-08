@@ -247,7 +247,8 @@ export async function signupRoute(req, env, url, host, finish) {
   if (m === "GET") {
     const t = url.searchParams.get("t") ?? "";
     const rec = (await bound(req, env, url, t, host))?.rec;
-    if (p === "/auth/signup/status" && rec) {
+    // The waiting tab is open (served or polling): the link's tab then hands over to it instead of finishing itself.
+    if ((p === "/auth/signup/status" || p === "/auth/signup/wait") && rec) {
       const sk = await seenKey(t), last = Number(await env.OAUTH_KV.get(sk) ?? 0);
       if (Date.now() - last > 15000) await env.OAUTH_KV.put(sk, String(Date.now()), { expirationTtl: 120 });
     }
