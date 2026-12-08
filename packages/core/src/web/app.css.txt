@@ -819,7 +819,7 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 .onb-steps li{line-height:1.5}
 .onb-steps .btn{margin-top:6px}
 .onb-copy{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 0}
-.onb-copy-text{flex:1 1 260px;min-width:0;overflow-wrap:anywhere;display:block;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sunk);user-select:all}
+.onb-copy-text{flex:1 1 260px;display:block;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sunk);user-select:all}
 .onb-copy .msg{flex-basis:100%;margin:0}
 .onb-wait{display:flex;align-items:center;gap:8px;margin:12px 0 0;color:var(--muted);font-size:14px}
 .onb-wait-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:12px 0 0}

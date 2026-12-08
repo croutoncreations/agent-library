@@ -3054,7 +3054,8 @@ function connectionHelp(open) {
   var mcp = base ? base + "/mcp" : "the address";
   var steps = [["Claude", "Settings → Connectors → Add custom connector. Name it Agent Library and paste the address."],
     ["ChatGPT", "Settings → Plugins (called Apps in some versions), turn on developer mode, then Create. Paste the address and choose OAuth."],
-    ["Codex", "run codex mcp add agent-library --url " + mcp + ", then codex mcp login agent-library."],
+    // Commands are <code> (it wraps anywhere, so a long address never widens the page at phone width).
+    ["Codex", ["run ", h("code", { text: "codex mcp add agent-library --url " + mcp }), ", then ", h("code", { text: "codex mcp login agent-library" }), "."]],
     ["Cursor and other agents", "Add a remote MCP server in the agent's MCP settings and paste the address."]];
   return h("details", { class: "card connection-help", open: !!open }, h("summary", { text: "Connect an agent" }),
     h("p", { text: "Add Agent Library to your agent with this address. The agent opens a sign-in page where you choose which projects it can use, and whether it can only read them or also edit." }),

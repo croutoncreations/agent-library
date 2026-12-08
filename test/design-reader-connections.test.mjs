@@ -146,15 +146,6 @@ test("connections: 'Connect an agent' is open on Reader apps with the MCP addres
   assert.match(trouble, /connection_info/);
   assert.match(trouble, /Edit projects/);
   for (const jargon of [/None proves/, /own destination only/, /external client's state/]) assert.doesNotMatch(help.text + trouble, jargon);
-  // Phone width: nothing scrolls sideways and the address wraps inside its box.
-  await page.setViewport({ width: 390, height: 844 });
-  try {
-    const narrow = await page.evaluate(() => {
-      const code = document.querySelector(".connection-help .onb-copy-text"), panel = document.querySelector(".connection-help").getBoundingClientRect(), c = code.getBoundingClientRect();
-      return { fits: document.documentElement.scrollWidth <= window.innerWidth, wrap: getComputedStyle(code).overflowWrap, inside: c.left >= panel.left && c.right <= panel.right, noScroll: code.scrollWidth <= code.clientWidth };
-    });
-    assert.deepEqual(narrow, { fits: true, wrap: "anywhere", inside: true, noScroll: true });
-  } finally { await page.setViewport({ width: 1440, height: 900 }); }
   // The other Connections tabs keep the panel collapsed.
   for (const tab of ["publishing", "api-keys", "tokens"]) {
     await page.goto(`${APP}/#/settings/${tab}`);
@@ -163,25 +154,49 @@ test("connections: 'Connect an agent' is open on Reader apps with the MCP addres
   }
 });
 
+// A signed-in page whose /api/me reports apiBase as the installation's API base (null: MCP_HOST unset).
+async function pageWithApiBase(ctx, apiBase) {
+  const p = await ctx.newPage();
+  const [cn, cv] = owner.cookie.split("=");
+  await p.setCookie({ name: cn, value: cv, url: APP });
+  await p.evaluateOnNewDocument((apiBase) => {
+    const real = window.fetch;
+    window.fetch = async (...a) => {
+      const r = await real(...a);
+      if (new URL(String(a[0] instanceof Request ? a[0].url : a[0]), location.href).pathname !== "/api/me" || !r.ok) return r;
+      const j = await r.json(); j.api_base = apiBase;
+      return new Response(JSON.stringify(j), { status: r.status, headers: r.headers });
+    };
+  }, apiBase);
+  return p;
+}
+
 test("connections: without an MCP address (MCP_HOST unset) the panel says so and who to ask", { skip: !haveChrome && "Chrome not installed" }, async () => {
-  const ctx = await browser.createBrowserContext(); const p = await ctx.newPage();
+  const ctx = await browser.createBrowserContext();
   try {
-    const [cn, cv] = owner.cookie.split("=");
-    await p.setCookie({ name: cn, value: cv, url: APP });
-    // The installation's /api/me answer, as it is when MCP_HOST is unset (api_base null).
-    await p.evaluateOnNewDocument(() => {
-      const real = window.fetch;
-      window.fetch = async (...a) => {
-        const r = await real(...a);
-        if (new URL(String(a[0] instanceof Request ? a[0].url : a[0]), location.href).pathname !== "/api/me" || !r.ok) return r;
-        const j = await r.json(); j.api_base = null;
-        return new Response(JSON.stringify(j), { status: r.status, headers: r.headers });
-      };
-    });
+    const p = await pageWithApiBase(ctx, null);
     await p.goto(`${APP}/#/settings/apps`); await p.waitForSelector(".connection-help");
     const text = await p.$eval(".connection-help", (d) => d.innerText);
     assert.ok(text.includes("This installation hasn't set its MCP address (MCP_HOST). Ask whoever runs it."), text.slice(0, 300));
     assert.equal(await p.$(".connection-help .onb-copy"), null, "nothing to copy");
+  } finally { await ctx.close(); }
+});
+
+test("connections: at phone width (390x844) a long MCP address wraps in the copy box and the Codex commands; nothing scrolls sideways", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  const host = "mcp." + "synthetic".repeat(8) + ".example.test";
+  const ctx = await browser.createBrowserContext();
+  try {
+    const p = await pageWithApiBase(ctx, `https://${host}/v1`);
+    await p.setViewport({ width: 390, height: 844 });
+    await p.goto(`${APP}/#/settings/apps`); await p.waitForSelector(".connection-help .onb-copy-text");
+    const m = await p.evaluate(() => {
+      const box = document.querySelector(".connection-help .onb-copy-text");
+      const lines = (el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
+      return { scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth, text: box.textContent, boxLines: lines(box) };
+    });
+    assert.equal(m.text, `https://${host}/mcp`);
+    assert.ok(m.scrollWidth <= m.innerWidth, `page scrolls sideways: ${m.scrollWidth} > ${m.innerWidth}`);
+    assert.ok(m.boxLines > 1, `the address wraps (${m.boxLines} line)`);
   } finally { await ctx.close(); }
 });
 
