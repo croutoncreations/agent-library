@@ -45,6 +45,13 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await h?.stop(); });
 
+// A document with versions 1-3 (synthetic text), so version 2 opens compared with version 1 (and has a caption).
+async function threeVersions(title) {
+  const id = (await owner.req("POST", "/api/projects/lqa/artifacts", { title, body: "one" })).body.artifact_id;
+  assert.equal((await owner.req("PUT", docUrl(id), { expected_revision: 1, body: "one\ntwo" })).status, 200);
+  assert.equal((await owner.req("PUT", docUrl(id), { expected_revision: 2, body: "one\ntwo\nthree" })).status, 200);
+  return id;
+}
 const tab = (label) => page.evaluate((l) => [...document.querySelectorAll("[role=tab]")].find((t) => t.textContent.trim() === l).click(), label);
 const docMetaTime = () => page.$eval(".doc-meta time", (t) => Date.parse(t.dateTime));
 
@@ -78,7 +85,8 @@ test("document header: 'updated' follows each autosave and restore without a rel
 });
 
 test("restore asks in the page (not window.confirm): labelled buttons, focus moves in, Escape cancels and returns focus", { skip }, async () => {
-  await page.goto(`${APP}/#/p/lqa/a/${DOC}?v=2`);
+  const id = await threeVersions("Confirm");
+  await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`);
   await page.waitForFunction(() => [...document.querySelectorAll(".vh-detail button")].some((b) => b.textContent === "Restore this version"));
   await page.waitForSelector(".vh-body .muted.small");
   const clickRestore = () => page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
@@ -97,7 +105,7 @@ test("restore asks in the page (not window.confirm): labelled buttons, focus mov
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
   assert.equal(await page.evaluate(() => document.activeElement.textContent), "Restore this version", "Escape returns focus to Restore");
-  assert.equal((await owner.req("GET", docUrl(DOC))).body.revision.rev, 3, "nothing restored on cancel");
+  assert.equal((await owner.req("GET", docUrl(id))).body.revision.rev, 3, "nothing restored on cancel");
   // Cancel button does the same; confirming restores.
   await clickRestore(); await page.waitForSelector(".inline-confirm");
   await page.evaluate(() => [...document.querySelectorAll(".inline-confirm button")].find((b) => b.textContent === "Cancel").click());
@@ -108,21 +116,41 @@ test("restore asks in the page (not window.confirm): labelled buttons, focus mov
   assert.deepEqual(nativeDialogs, [], "no native dialogs");
 });
 
+// Holds matching requests (request interception) until release(), which also lets later ones through.
+async function holdRequests(match) {
+  const held = []; let holding = true;
+  const on = (r) => { if (r.isInterceptResolutionHandled()) return; if (holding && match(r)) held.push(r); else r.continue(); };
+  await page.setRequestInterception(true); page.on("request", on);
+  return {
+    held,
+    async release() { holding = false; held.splice(0).forEach((r) => r.continue()); },
+    async stop() { held.splice(0).forEach((r) => r.continue()); page.off("request", on); await page.setRequestInterception(false); },
+  };
+}
+
 test("restore never discards text typed while its confirmation is open: it refuses and keeps the edit", { skip }, async () => {
-  const id = (await owner.req("POST", "/api/projects/lqa/artifacts", { title: "Busy", body: "one" })).body.artifact_id;
-  assert.equal((await owner.req("PUT", docUrl(id), { expected_revision: 1, body: "one\ntwo" })).status, 200);
-  await page.goto(`${APP}/#/p/lqa/a/${id}?v=1`);
+  const id = await threeVersions("Busy");
+  await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`);
   await page.waitForSelector(".vh-body .muted.small");
   await page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
   await page.waitForSelector(".inline-confirm button.confirm-go");
-  // Without closing the confirmation: switch to Edit, type, and come back before autosave runs.
-  await page.evaluate(() => { window.__go = document.querySelector(".inline-confirm button.confirm-go"); });
-  await tab("Edit"); await page.waitForSelector(".cm-content", { visible: true });
-  await page.click(".cm-content"); await page.keyboard.type("UNSAVED");
-  await page.evaluate(() => window.__go.click());
-  await page.waitForFunction(() => /Save or discard your local edits before restoring/.test(document.querySelector(".vh .msg")?.textContent || ""));
-  assert.equal((await owner.req("GET", docUrl(id))).body.revision.rev, 2, "nothing restored");
-  await page.waitForFunction(() => document.querySelector(".cm-content").textContent.includes("UNSAVED"));
+  // Autosave is held, so the typed text stays unsaved however long the steps below take.
+  const saves = await holdRequests((r) => r.method() === "PUT" && new URL(r.url()).pathname === docUrl(id));
+  try {
+    // Without closing the confirmation: switch to Edit, type, then confirm the restore.
+    await page.evaluate(() => { window.__go = document.querySelector(".inline-confirm button.confirm-go"); });
+    await tab("Edit"); await page.waitForSelector(".cm-content", { visible: true });
+    await page.click(".cm-content"); await page.keyboard.type("UNSAVED");
+    assert.equal(await page.evaluate(() => window.__go.isConnected), true, "the confirmation is still open");
+    await page.evaluate(() => window.__go.click());
+    await page.waitForFunction(() => /Save or discard your local edits before restoring an older version/.test(document.querySelector(".vh .msg")?.textContent || ""));
+    assert.equal((await owner.req("GET", docUrl(id))).body.revision.rev, 3, "nothing restored");
+    assert.match(await page.$eval(".cm-content", (e) => e.textContent), /UNSAVED/);
+    // Let the held save through: the text becomes version 4.
+    await saves.release();
+    await page.waitForFunction(() => document.querySelector(".status")?.textContent === "Saved - rev 4");
+  } finally { await saves.stop(); }
+  assert.match((await owner.req("GET", docUrl(id))).body.body, /UNSAVED/);
 });
 
 test("a project root with only folders says there are no documents here (not a blank area, not 'project is empty')", { skip }, async () => {
@@ -172,29 +200,53 @@ test("on Search, no sidebar item claims to be the current page; the breadcrumb m
   await page.waitForFunction(() => document.querySelector("#nav a[aria-current=page]")?.dataset.nav === "home");
 });
 
-test("document page: every button, field and link has a computed accessible name (Preview, Edit, History, Comments, Details)", { skip }, async () => {
-  await page.goto(`${APP}/#/p/lqa/a/${DOC}`);
-  await page.waitForSelector(".preview pre");
+test("document page: every button, field and link has a computed accessible name (Preview, Edit, History with a version and its confirmation open, Comments, Details)", { skip }, async () => {
+  const id = await threeVersions("Names");
+  await page.goto(`${APP}/#/p/lqa/a/${id}`);
+  await page.waitForSelector(".preview");
   await page.evaluate(() => { document.querySelector(".below details").open = true; });
-  // Every rendered control in the page (header, toolbar, tabs, panels, Details): its own computed name, not just a label element.
-  const unnamed = async (where) => {
+  // Every visible control on the page (header, toolbar, tabs, panels, Details), named by Chrome's computed name.
+  // A control the accessibility tree can't resolve counts as a failure, so the walk can't pass by checking nothing.
+  const walk = async (where) => {
     const els = await page.$$("button, input:not([type=hidden]), textarea, select, a[href], [role=button], [role=tab], [contenteditable=true]");
-    const out = [];
+    const bad = []; let checked = 0;
     for (const el of els) {
       if (!(await el.evaluate((e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) && !e.closest("[hidden], [inert]")))) continue;
+      checked++;
       const node = await page.accessibility.snapshot({ root: el, interestingOnly: false });
-      if (node && !(node.name || "").trim()) out.push(where + ": " + (await el.evaluate((e) => e.outerHTML.slice(0, 160))));
+      if (!node || !(node.name || "").trim()) bad.push(where + ": " + (node ? "" : "(no accessibility node) ") + (await el.evaluate((e) => e.outerHTML.slice(0, 160))));
     }
-    return out;
+    return { bad, checked };
   };
-  const bad = [...await unnamed("preview + details")];
+  // Positive control: a nameless button is reported.
+  await page.evaluate(() => { const b = Object.assign(document.createElement("button"), { id: "nameless-probe", type: "button" }); b.style.minWidth = b.style.minHeight = "24px"; document.querySelector(".titlebar").append(b); });
+  const probe = await walk("probe");
+  assert.ok(probe.bad.some((b) => b.includes("nameless-probe")), "the walk reports a nameless button");
+  await page.evaluate(() => document.getElementById("nameless-probe").remove());
+  const bad = [], counts = {};
+  const run = async (where, min) => { const r = await walk(where); bad.push(...r.bad); counts[where] = r.checked; assert.ok(r.checked >= min, `${where}: checked ${r.checked} controls, expected at least ${min}`); };
+  await run("preview + details", 10);
   await tab("Edit"); await page.waitForSelector(".cm-content", { visible: true });
-  bad.push(...await unnamed("edit"));
-  await tab("History"); await page.waitForSelector(".vh-list .vh-row");
-  bad.push(...await unnamed("history"));
+  await run("edit", 8);
+  // History with version 2 open (Restore, Compare with, Show full text, copy link) and its restore confirmation open.
+  await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`);
+  await page.waitForSelector(".vh-body .muted.small");
+  await page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  const shown = await page.evaluate(() => ({
+    restore: [...document.querySelectorAll(".vh-detail button")].some((b) => b.textContent === "Restore this version"),
+    compare: !!document.querySelector(".vh-detail select.vh-compare"),
+    fullText: [...document.querySelectorAll(".vh-detail button")].some((b) => b.textContent === "Show full text"),
+    copyLink: !!document.querySelector(".vh-detail .vh-head button.icon"),
+    confirm: document.querySelectorAll(".inline-confirm button").length === 2,
+  }));
+  assert.deepEqual(shown, { restore: true, compare: true, fullText: true, copyLink: true, confirm: true });
+  await run("history", 12);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
   await tab("Comments"); await page.waitForSelector(".com-text", { visible: true });
-  bad.push(...await unnamed("comments"));
-  assert.deepEqual(bad, []);
+  await run("comments", 8);
+  assert.deepEqual(bad, [], JSON.stringify(counts));
 });
 
 test("Publishing apps: several connections of one app are counted (active ones said apart) and each names its project and date", { skip }, async () => {
