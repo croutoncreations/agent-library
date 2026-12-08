@@ -148,6 +148,23 @@ test("an open restore confirmation survives a background reload of History (tab 
   assert.equal((await owner.req("GET", docUrl(id))).body.artifact.title, "Survives");
 });
 
+test("a restore confirmed after the document changed underneath (another writer, picked up by a refresh) is refused", { skip }, async () => {
+  const id = await threeVersions("Underneath");
+  await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`);
+  await page.waitForSelector(".vh-body .muted.small");
+  await page.waitForNetworkIdle({ idleTime: 300 });
+  await page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  // Another writer saves version 4; the page's refresh (window focus, as the 10s poll would) picks it up.
+  assert.equal((await owner.req("PUT", docUrl(id), { expected_revision: 3, body: "one\ntwo\nthree\nfour" })).status, 200);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => document.querySelector(".status")?.textContent === "Saved - rev 4");
+  await page.click(".inline-confirm button.confirm-go");
+  await page.waitForFunction(() => /The document changed \(now version 4\)\. The list is refreshed; try again\./.test(document.querySelector(".vh .msg")?.textContent || ""));
+  const cur = (await owner.req("GET", docUrl(id))).body;
+  assert.deepEqual([cur.revision.rev, cur.body], [4, "one\ntwo\nthree\nfour"], "no restore happened");
+});
+
 test("restore never discards text typed while its confirmation is open: it refuses and keeps the edit", { skip }, async () => {
   const id = await threeVersions("Busy");
   await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`);

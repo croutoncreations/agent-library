@@ -4169,11 +4169,22 @@ async function viewArtifact(pid, aid, initialTab) {
       catch (err) { into.replaceChildren(h("p", { class: "msg error", role: "alert", text: "Couldn't load the text: " + err.message })); }
     }
     function conflictRev(err) { return ((err.data || {}).error || {}).current_revision || "?"; }
+    // The document as the person saw it when the confirmation opened; a background refresh may have moved it since.
+    function seen() { return { rev: A.rev, meta: A.meta.meta_version }; }
+    function changedSince(was) { return was.rev !== A.rev || was.meta !== A.meta.meta_version; }
+    async function refuseChanged(btn) {
+      if (btn.isConnected) btn.focus({ preventScroll: true });
+      showMsg(msg, "The document changed (now version " + A.rev + "). The list is refreshed; try again.");
+      if (A.reload) await A.reload();
+      loadDeferred = false; load();
+    }
     async function restoreRev(n, btn) {
       if (A.isBusy && A.isBusy()) { showMsg(msg, "Save or discard your local edits before restoring an older version."); return; }
+      var was = seen();
       if (!await inlineConfirm(btn, btn.closest(".row") || btn, "Restore version " + n + "?", "This adds a new version with its content. Nothing is deleted.", "Restore version " + n)) return;
       // The confirmation doesn't block the page: text typed meanwhile must never be replaced by the restore.
       if (A.isBusy && A.isBusy()) { showMsg(msg, "Save or discard your local edits before restoring an older version."); runDeferredLoad(); return; }
+      if (changedSince(was)) return refuseChanged(btn);
       busy(btn, true);
       try {
         var r = await api("POST", base + "/restore", { expected_revision: A.rev, from_revision: n }, { key: uuid() });
@@ -4191,7 +4202,9 @@ async function viewArtifact(pid, aid, initialTab) {
     async function restoreMeta(m, btn) {
       // Say plainly when the restore also moves the document into or out of the trash.
       var trashNote = m.trashed && !A.meta.trashed ? " This also moves the document to the trash." : !m.trashed && A.meta.trashed ? " This also takes the document out of the trash." : "";
+      var was = seen();
       if (!await inlineConfirm(btn, btn.closest(".vh-side") || btn, "Restore details from version " + m.version + "?", "The title “" + m.title + "”" + (m.folder ? ", folder and tags" : " and tags") + " come back as a new details version." + trashNote + " Nothing is deleted.", "Restore details")) return;
+      if (changedSince(was)) return refuseChanged(btn);
       busy(btn, true);
       try {
         var r = await api("POST", base + "/meta-restore", { expected_meta_version: A.meta.meta_version, from_version: m.version }, { key: uuid() });
