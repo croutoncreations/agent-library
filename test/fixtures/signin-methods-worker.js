@@ -38,17 +38,18 @@ const upstream = {
     pending.set(email, { code, password, lc });
     console.log("synthetic_signup", email, code, link);
   },
-  async passwordSignUpVerify({ email, token }) {
+  // Like the hosted adapter: confirming sets the password typed in the confirming browser.
+  async passwordSignUpVerify({ email, token, password }) {
     const p = pending.get(email);
     if (!p || p.code !== token) throw new HttpError(400, "invalid_code", "That code didn't work. Check the digits, or open the link in the email.");
-    confirmed.set(email, p.password); pending.delete(email); linkCodes.delete(p.lc);
+    confirmed.set(email, password); pending.delete(email); linkCodes.delete(p.lc);
     return identity(email);
   },
-  async passwordSignUpConfirm({ tokenHash }) {
+  async passwordSignUpConfirm({ tokenHash, password }) {
     const email = linkCodes.get(tokenHash);
     if (!email) throw new HttpError(400, "invalid_code", "This link has expired or was already used.");
     linkCodes.delete(tokenHash);
-    confirmed.set(email, pending.get(email)?.password); pending.delete(email);
+    confirmed.set(email, password); pending.delete(email);
     return identity(email);
   },
   async passwordResetStart() {}

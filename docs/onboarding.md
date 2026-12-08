@@ -52,7 +52,12 @@ For this, the link must not confirm the address when it's opened. With an upstre
 `passwordSignUpConfirm`, the email links straight to our callback with a token hash (hosted template:
 `{{ .RedirectTo }}&token_hash={{ .TokenHash }}`), and core confirms it (Supabase `POST /verify {type: "signup",
 token_hash}`) only in the browser holding the binding cookie. Links in the upstream's default form (its own `/verify`
-first, then `?code=`) still finish in the same browser, but the upstream has already confirmed the address by then.
+first, then `?code=`) are refused when the upstream implements `passwordSignUpConfirm` (logged as
+`signup_link_wrong_template`): the upstream would already have confirmed the address in whatever browser opened it.
+Confirming (link or code) also sets the password typed in the waiting browser, held in the record encrypted under a
+key derived from the binding cookie: an earlier unconfirmed sign-up for the same address, by anyone, can leave its own
+password on the upstream user, and confirming must not hand that person the account. Wrong or spent link tokens count
+like wrong codes. The app host limits `/auth/callback` and `/auth/signup/*` per IP.
 
 Every step needs the browser's binding cookie (`__Host-al_signup`) and the host the sign-up started on, so the id in the
 URL alone does nothing. The record (KV `sgn:<hash>`, an hour from the start, never extended) holds the PKCE verifier

@@ -24,6 +24,26 @@ import { randomToken } from "./jwt.js";
 import { limitPasswordAddress, passwordFailure } from "./password.js";
 
 const TTL = 3600, CODE_TRIES = 5;
+const te = new TextEncoder();
+// The sign-up password waits in the record encrypted under a key only the starting browser holds (derived from its
+// binding cookie; the record keeps only that cookie's hash), so the record alone reveals nothing.
+async function pwKey(bind) {
+  const raw = await crypto.subtle.digest("SHA-256", te.encode("agent-library signup password\0" + bind));
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+const b64 = (u8) => btoa(String.fromCharCode(...u8));
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function sealPassword(bind, password) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await pwKey(bind), te.encode(password)));
+  return `${b64(iv)}.${b64(ct)}`;
+}
+async function openPassword(bind, sealed) {
+  try {
+    const [iv, ct] = String(sealed ?? "").split(".");
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(iv) }, await pwKey(bind), unb64(ct)));
+  } catch { return null; }
+}
 // KV keeps a record until its original deadline (an update never extends it).
 const putRec = async (env, k, rec) => env.OAUTH_KV.put(k, JSON.stringify(rec), { expiration: Math.max(rec.exp ?? Math.floor(Date.now() / 1000) + TTL, Math.floor(Date.now() / 1000) + 60) });
 const key = async (t) => `sgn:${await sha256Hex(t)}`;
@@ -54,7 +74,7 @@ export async function startSignup(env, url, { email, password, callbackPath }) {
     t,
     async save(extra) {
       const bind = randomToken(32);
-      await putRec(env, await key(t), { bind: await sha256Hex(bind), verifier, email, status: "pending", tries: 0, exp: Math.floor(Date.now() / 1000) + TTL, ...extra });
+      await putRec(env, await key(t), { bind: await sha256Hex(bind), pw: await sealPassword(bind, password), verifier, email, status: "pending", tries: 0, exp: Math.floor(Date.now() / 1000) + TTL, ...extra });
       return new Response(null, { status: 302, headers: { location: `${url.origin}/auth/signup/wait?t=${t}`, "cache-control": "no-store", "referrer-policy": "no-referrer", "set-cookie": bindCookie(url, bind, TTL) } });
     }
   };
@@ -66,7 +86,7 @@ async function bound(req, env, url, t, host) {
   const rec = await env.OAUTH_KV.get(await key(t), "json");
   const b = readCookie(req, cookieName(url));
   if (!rec || !b || await sha256Hex(b) !== rec.bind || rec.host !== host) return null;
-  return rec;
+  return { rec, b };
 }
 
 /** The callback for a sign-up link, when its state is a wait id (else null: not ours). */
@@ -85,19 +105,35 @@ export async function signupLinkLanded(req, env, url, callbackPath) {
   if (rec.status !== "confirmed") {
     const up = adapters(env).identity.upstream(env);
     const tokenHash = url.searchParams.get("token_hash");
+    const confirmHere = typeof up.passwordSignUpConfirm === "function";
     let ident;
     try {
-      // Our link (token_hash): the address is confirmed now, by us, in this browser. Links that went through the
-      // upstream first (?code=) are exchanged with the PKCE verifier.
-      if (tokenHash && typeof up.passwordSignUpConfirm === "function") ident = await up.passwordSignUpConfirm({ tokenHash });
-      else if (url.searchParams.get("code")) ident = await up.finish({ url, redirectUri: `${url.origin}${callbackPath}`, verifier: rec.verifier, nonce: null });
-      else return failed();
+      if (tokenHash && confirmHere) {
+        // Our link: the address is confirmed now, by us, in this browser, and the password typed here is set again
+        // (an earlier unconfirmed sign-up for this address, by anyone, may have left another password on the user).
+        const password = await openPassword(b, rec.pw);
+        if (!password) return failed();
+        ident = await up.passwordSignUpConfirm({ tokenHash, password });
+      } else if (url.searchParams.get("code") && !confirmHere) {
+        // Upstreams that confirm on their own page first, then come back with a PKCE code.
+        ident = await up.finish({ url, redirectUri: `${url.origin}${callbackPath}`, verifier: rec.verifier, nonce: null });
+      } else {
+        // A link in the upstream's default form when this one confirms here: the email template is out of date.
+        if (url.searchParams.get("code")) console.error("signup_link_wrong_template");
+        return failed();
+      }
       if (!ident?.emailVerified || ident.email !== rec.email) return failed();
     } catch (e) {
-      if (e instanceof HttpError && e.status < 500) return failed();
+      if (e instanceof HttpError && e.status < 500) {
+        // A wrong or spent token counts like a wrong code.
+        const tries = (rec.tries ?? 0) + 1;
+        if (tries >= CODE_TRIES) await env.OAUTH_KV.delete(k); else await putRec(env, k, { ...rec, tries });
+        return failed();
+      }
       throw e;
     }
-    await putRec(env, k, { ...rec, status: "confirmed", ident });
+    const { pw: _pw, ...kept } = rec;
+    await putRec(env, k, { ...kept, status: "confirmed", ident });
   }
   return statusPage("Email confirmed", "Your other tab continues by itself. You can close this one.", { icon: "check", actions: [{ href: `/auth/signup/continue?t=${t}`, label: "Continue here instead" }] });
 }
@@ -140,7 +176,7 @@ export async function signupRoute(req, env, url, host, finish) {
   const take = async (t) => { await env.OAUTH_KV.delete(await key(t)); };
   if (m === "GET") {
     const t = url.searchParams.get("t") ?? "";
-    const rec = await bound(req, env, url, t, host);
+    const rec = (await bound(req, env, url, t, host))?.rec;
     if (p === "/auth/signup/status") return new Response(JSON.stringify({ done: rec?.status === "confirmed" }), { status: rec ? 200 : 404, headers: { "content-type": "application/json", "cache-control": "no-store" } });
     if (!rec) return expired();
     if (p === "/auth/signup/wait") return waitPage(url, t, { ...rec, code: signupCodeSupported(env) });
@@ -159,8 +195,9 @@ export async function signupRoute(req, env, url, host, finish) {
   if (Number(req.headers.get("content-length") ?? 0) > 4096) return statusPage("Can't continue", "That was too much to send.", { status: 413 });
   const form = new URLSearchParams(await req.text());
   const t = String(form.get("t") ?? "");
-  const rec = await bound(req, env, url, t, host);
-  if (!rec) return expired();
+  const got = await bound(req, env, url, t, host);
+  if (!got) return expired();
+  const { rec, b } = got;
   const again = (msg, status = 400) => waitPage(url, t, { ...rec, code: signupCodeSupported(env) }, { error: msg, status });
   const up = adapters(env).identity.upstream(env);
   if (p !== "/auth/signup/code" || !signupCodeSupported(env)) return null;
@@ -171,7 +208,10 @@ export async function signupRoute(req, env, url, host, finish) {
     // Each try counts against the address, like a password attempt (D1, atomic), and against this sign-up: after
     // CODE_TRIES wrong codes it's gone, so guessing can't go on for the whole hour.
     await limitPasswordAddress(env, rec.email);
-    ident = await up.passwordSignUpVerify({ email: rec.email, token: code });
+    // As with the link: the password typed in this browser is set again once the address is confirmed.
+    const password = await openPassword(b, rec.pw);
+    if (!password) return expired();
+    ident = await up.passwordSignUpVerify({ email: rec.email, token: code, password });
     if (!ident?.emailVerified || ident.email !== rec.email) throw new HttpError(400, "invalid_code", "That code didn't work. Check the digits, or open the link in the email.");
   } catch (e) {
     if (e instanceof HttpError && e.code === "invalid_code") {

@@ -454,6 +454,20 @@ test("sign-up link opened in another browser (or by a mail scanner) confirms not
   assert.equal((await b.go(link)).status, 400);
 });
 
+test("confirming hands the upstream the password typed in the waiting browser (link and code)", async () => {
+  for (const how of ["link", "code"]) {
+    const email = `pw-${how}-${randomBytes(3).toString("hex")}@example.test`;
+    const { b, t } = await consentSignup(email);
+    const { link, code } = await signupMail(email);
+    if (how === "link") { assert.equal((await b.go(link)).status, 200); assert.equal((await b.go(`${MCP}/auth/signup/continue?t=${t}`)).status, 200); }
+    else assert.equal((await codePost(b, t, code)).status, 200);
+    // The fixture's upstream stores whatever password confirmation gave it: the consent-page password form now works with it.
+    const { b: b2, handle } = await consentPage();
+    const r = await b2.go(`${MCP}/authorize`, { ...form({ handle, step: "password", decision: "approve", email, password: "a long synthetic passphrase", "cf-turnstile-response": HUMAN }), headers: { "content-type": "application/x-www-form-urlencoded", origin: MCP } });
+    assert.equal(r.status, 200, `${how}`); assert.match(await r.text(), /Choose what Synthetic Agent can use/);
+  }
+});
+
 test("sign-up: five wrong codes stop it, even for the right code afterwards", async () => {
   const email = `guess-${randomBytes(3).toString("hex")}@example.test`;
   const { b, t } = await consentSignup(email);
