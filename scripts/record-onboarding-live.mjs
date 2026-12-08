@@ -366,6 +366,103 @@ const paths = {
     await caption(tab2, "");
     await rec.end(); await ctx.close();
   },
+  // Round 4 (UI fixes only): app sign-up's wait page, the link tab closing itself, guided setup's waiting row and the
+  // approval page's Yes / No.
+  async "4a-signup-link-and-approve"(browser) {
+    const email = process.env.R4A_EMAIL ?? `${PREFIX}-r4a@${DOMAIN}`;
+    const ctx = await browser.createBrowserContext();
+    const page = await newPage(ctx);
+    const rec = new Recorder("4a-signup-link-and-approve"); await rec.attach(page);
+    await page.goto(`${APP}/#/signup`);
+    await page.waitForSelector("#signin-pw-email");
+    await caption(page, "Creating an account in the app", 1500);
+    await typeIn(page, "#signin-pw-email", email);
+    await typeIn(page, "#signin-pw", PASSWORD);
+    const after = Date.now();
+    await click(page, "form.signin-password button[type=submit]");
+    await page.waitForSelector("#cx-codebox", { timeout: 30000 });
+    await caption(page, "Check your email: just \"open the link in this browser\"", 2200);
+    await page.waitForSelector("#cx-codebox:not([hidden])", { timeout: 10000 });
+    await caption(page, "After 3 seconds the code boxes fade in, for an email opened on another device", 3500);
+    await moveTo(page, "#cx-code"); await sleep(800);
+    rec.pause();
+    const link = await emailedLink("confirm " + email, after);
+    rec.resume();
+    await caption(page, "They open the email's link in this browser…", 1200);
+    const mailTab = await newPage(ctx);
+    await rec.attach(mailTab);
+    await mailTab.goto(link, { waitUntil: "domcontentloaded" }).catch(() => {});
+    await mailTab.waitForFunction(() => /other tab is continuing/.test(document.body.innerText), { timeout: 30000 });
+    await caption(mailTab, "The link's tab: confirmed, centered button, and it closes itself", 0);
+    for (let i = 0; i < 40 && !mailTab.isClosed(); i++) await sleep(100);
+    console.log("link tab closed itself:", mailTab.isClosed());
+    if (!mailTab.isClosed()) { await sleep(800); await mailTab.close().catch(() => {}); }
+    await rec.attach(page);
+    await page.waitForFunction(() => location.hash.startsWith("#/welcome") && document.querySelector(".onb-grid img"), { timeout: 30000 });
+    await caption(page, "The first tab carried on by itself into guided setup", 2200);
+    await click(page, 'a.onb-agent[href="#/welcome/instinct"]');
+    await page.waitForFunction(() => /Connect Instinct/.test(document.body.textContent));
+    await moveTo(page, ".onb-wait-row");
+    await caption(page, "\"I've connected it\" now sits next to the waiting status", 3200);
+    const actx = await browser.createBrowserContext();
+    const agent = await newPage(actx, { js: false });
+    await agent.goto(`${MCP}/agent-connect`);
+    await agent.type("#ac1-name", "Instinct");
+    await Promise.all([agent.waitForNavigation(), agent.click("#ac1-submit")]);
+    const approve = await agent.$eval("#ac1-approve", (x) => x.getAttribute("href"));
+    await actx.close();
+    const tab = await newPage(ctx);
+    await rec.attach(tab);
+    await tab.goto(approve);
+    await tab.waitForSelector("button.cx-yes", { timeout: 30000 });
+    await moveTo(tab, "button.cx-yes");
+    await caption(tab, "Approving an agent: Yes / No are centered under the code", 3200);
+    await click(tab, "button.cx-yes");
+    await tab.waitForFunction(() => !document.querySelector(".cx-step2").hidden);
+    await sleep(1200);
+    await click(tab, "button.cx-go");
+    await tab.waitForFunction(() => /is connected/.test(document.body.textContent), { timeout: 30000 });
+    await caption(tab, "Connected", 1500);
+    await caption(tab, "");
+    await rec.end(); await ctx.close();
+  },
+  // Round 4: the connect page's Create an account keeps the typed email; the code boxes advance and send themselves.
+  async "4b-connect-signup-code"(browser) {
+    const email = process.env.R4B_EMAIL ?? `${PREFIX}-r4b@${DOMAIN}`;
+    const ctx = await browser.createBrowserContext();
+    const tab = await newPage(ctx);
+    const rec = new Recorder("4b-connect-signup-code"); await rec.attach(tab);
+    await oauthConnect(tab, { name: "ChatGPT", callback: "https://chatgpt.com/connector_platform_oauth_redirect",
+      onSignIn: async (p) => {
+        if (await p.$("form button.primary") && !(await p.$("#cx-email, #cx-pw-email"))) await click(p, "form button.primary");
+        await p.waitForSelector(".cx-links button.linkbtn", { timeout: 30000 });
+        await caption(p, "A new person on the connect page types their email, then chooses Create an account", 2200);
+        await typeIn(p, "form.email-signin #cx-email", email);
+        await click(p, ".cx-links button.linkbtn");
+        await p.waitForSelector("#cx-email", { timeout: 30000 });
+        await moveTo(p, "#cx-email");
+        await caption(p, "The email came along to the sign-up form", 2400);
+        await typeIn(p, "#cx-pw", PASSWORD);
+        const after = Date.now();
+        await click(p, "form.cx-signin button.primary");
+        await p.waitForSelector("#cx-codebox", { timeout: 30000 });
+        await caption(p, "They read the email on their phone, so they'll use the code", 1500);
+        await p.waitForSelector("#cx-codebox:not([hidden])", { timeout: 10000 });
+        await sleep(800);
+        rec.pause();
+        const code = await emailedLink("code " + email, after);
+        rec.resume();
+        await caption(p, "Six boxes: each digit moves to the next box, and the last one sends it", 1200);
+        await click(p, "#cx-code");
+        await Promise.all([p.waitForNavigation({ timeout: 30000 }).catch(() => {}), p.keyboard.type(code, { delay: 350 })]);
+      },
+      onConsent: async (p) => {
+        await caption(p, "Signed up and straight on to choosing what ChatGPT can use", 3000);
+        await click(p, 'button[name="decision"][value="approve"].primary');
+        await caption(p, "");
+      } });
+    await rec.end(); await ctx.close();
+  },
   // The end of path 3 on its own (the account already exists): open the app later, sign in, see the Home card.
   async "3b-assistant-chatgpt-home"(browser) {
     const email = process.env.CHATGPT_EMAIL ?? `${PREFIX}-chatgpt@${DOMAIN}`;
