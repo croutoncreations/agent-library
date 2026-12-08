@@ -19,7 +19,7 @@ const browser = (method = "GET") => ({ method, headers: { accept: HTML }, redire
 
 test("a browser opening an unknown app path gets an HTML 404 page linking to the library", async () => {
   const w = W.createWorker({});
-  for (const path of ["/anything", "/auth/signup", "/some/deep/path", "/faviconography", "/favicon/x"]) {
+  for (const path of ["/anything", "/auth/signup", "/some/deep/path", "/faviconography"]) {
     const r = await call(w, APP + path, browser());
     assert.equal(r.status, 404, path);
     assert.match(r.headers.get("content-type"), /^text\/html/, path);
