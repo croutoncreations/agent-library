@@ -4010,8 +4010,9 @@ async function viewArtifact(pid, aid, initialTab) {
         // A confirmation opened while this was loading: draw once it's answered (the deferred load fetches again).
         if (!again && root.querySelector(".inline-confirm")) { loadDeferred = true; return; }
         // A full reload was asked for meanwhile (e.g. a restore landed): this answer may predate it, so leave drawing
-        // and opening to that reload, which runs next with fresh data.
-        if (!again && loadDeferred) return;
+        // and opening to that reload, which runs next (below, after finally) with fresh data. Not a return: a return
+        // here would skip that tail.
+        if (again || !loadDeferred) {
         // A focused restore button (e.g. after Cancel) is rebuilt by the redraw: focus its new copy, not <body>.
         var f = document.activeElement, metaRow = f && root.contains(f) && f.closest("[data-meta]");
         var refocus = !f || !root.contains(f) ? null : metaRow ? '[data-meta="' + metaRow.dataset.meta + '"] .vh-side button' : detail.contains(f) && f.textContent === "Restore this version" ? "restore" : null;
@@ -4021,6 +4022,7 @@ async function viewArtifact(pid, aid, initialTab) {
         if (refocus && (!document.activeElement || document.activeElement === document.body)) {
           var nb = refocus === "restore" ? [].filter.call(detail.querySelectorAll("button"), function (b) { return b.textContent === "Restore this version"; })[0] : list.querySelector(refocus);
           if (nb) nb.focus({ preventScroll: true });
+        }
         }
       } catch (err) { list.removeAttribute("aria-busy"); showErr(msg, err); }
       finally { loading = false; more.disabled = false; }
