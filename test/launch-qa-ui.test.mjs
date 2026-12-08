@@ -56,8 +56,10 @@ test("document header: 'updated' follows each autosave and restore without a rel
   await sleep(1500);
   await page.click(".cm-content"); await page.keyboard.type(" more");
   await page.waitForFunction(() => document.querySelector(".status")?.textContent === "Saved - rev 2");
-  const afterSave = await docMetaTime();
-  assert.ok(afterSave > created + 1000, `updated moved forward after autosave (${afterSave} vs ${created})`);
+  // The header shows the server's time (read once more after the save), never the browser clock.
+  const afterSave = Date.parse((await owner.req("GET", docUrl(DOC))).body.artifact.updated_at);
+  assert.ok(afterSave > created + 1000, `the server's updated_at moved forward (${afterSave} vs ${created})`);
+  await page.waitForFunction((t) => Date.parse(document.querySelector(".doc-meta time").dateTime) === t, {}, afterSave);
   assert.match(await page.$eval(".doc-meta", (e) => e.textContent), / · updated /);
   // Restore version 1 from History: the header shows the restore's time.
   await sleep(1500);
