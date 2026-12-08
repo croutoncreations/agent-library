@@ -128,6 +128,26 @@ async function holdRequests(match) {
   };
 }
 
+test("an open restore confirmation survives a background reload of History (tab shown again, window focus) and still works", { skip }, async () => {
+  const id = await threeVersions("Survives");
+  const mv = (await owner.req("GET", docUrl(id))).body.artifact.meta_version;
+  assert.equal((await owner.req("PATCH", docUrl(id), { expected_meta_version: mv, title: "Survives renamed" })).status, 200);
+  await page.goto(`${APP}/#/p/lqa/a/${id}?tab=history`);
+  await page.waitForSelector(`.vh-row[data-meta="${mv}"] button`);
+  await page.waitForNetworkIdle({ idleTime: 300 });
+  await page.evaluate((n) => document.querySelector(`.vh-row[data-meta="${n}"] button`).click(), mv);
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  await page.evaluate(() => { window.__box = document.querySelector(".inline-confirm"); });
+  // Background redraw triggers: showing History again reloads its list; window focus refreshes the document.
+  await tab("History");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForNetworkIdle({ idleTime: 500 });
+  assert.equal(await page.evaluate(() => window.__box.isConnected && document.querySelector(".inline-confirm") === window.__box), true, "the same confirmation is still open");
+  await page.click(".inline-confirm button.confirm-go");
+  await page.waitForSelector(`.vh-row[data-meta="${mv + 2}"]`);
+  assert.equal((await owner.req("GET", docUrl(id))).body.artifact.title, "Survives");
+});
+
 test("restore never discards text typed while its confirmation is open: it refuses and keeps the edit", { skip }, async () => {
   const id = await threeVersions("Busy");
   await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`);

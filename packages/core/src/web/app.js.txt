@@ -445,6 +445,9 @@ function inlineConfirm(opener, after, title, text, goLabel) {
     function done(ok, quiet) {
       if (!box.isConnected && inlineConfirmOpen !== done) return;
       box.remove(); if (inlineConfirmOpen === done) inlineConfirmOpen = null;
+      // Cancelled: a view that deferred a redraw while the confirmation was open runs it now. (Confirmed: the
+      // caller acts on it and reloads the view itself.)
+      if (!ok) after.dispatchEvent(new CustomEvent("inlineconfirmclosed", { bubbles: true }));
       var k = S.cleanups.indexOf(onLeave); if (k >= 0) S.cleanups.splice(k, 1);
       if (!ok && !quiet && opener && opener.isConnected) opener.focus();
       resolve(ok);
@@ -3929,7 +3932,7 @@ async function viewArtifact(pid, aid, initialTab) {
     }
     function draw() {
       list.replaceChildren(); list.removeAttribute("aria-busy");
-      rvPendingRows(A, pid, function () { rvLoadPending(A, pid, aid).then(function () { draw(); var f = list.querySelector(".rv-load-err button, .rv-pending a.vh-open"); if (f) f.focus(); }); }).forEach(function (li) { list.append(li); });
+      rvPendingRows(A, pid, function () { rvLoadPending(A, pid, aid).then(function () { if (root.querySelector(".inline-confirm")) { loadDeferred = true; return; } draw(); var f = list.querySelector(".rv-load-err button, .rv-pending a.vh-open"); if (f) f.focus(); }); }).forEach(function (li) { list.append(li); });
       if ((A.rvPendingFailed || A.rvPending && A.rvPending.length) && revs.length) list.append(h("li", { class: "group", text: "Versions" }));
       if (!revs.length) { list.append(h("li", { class: "empty", text: "No versions yet." })); return; }
       groups().forEach(function (g) {
@@ -3983,12 +3986,20 @@ async function viewArtifact(pid, aid, initialTab) {
       } catch (err) { showErr(msg, err); }
       finally { loading = false; moreMeta.disabled = false; }
     };
+    // A reload while a restore confirmation is open (History shown again, a review list refresh) would redraw the
+    // list and detail under it and remove it: wait until it is answered (restoring reloads anyway).
+    var loadDeferred = false;
+    function runDeferredLoad() { if (loadDeferred) { loadDeferred = false; load(); } }
+    root.addEventListener("inlineconfirmclosed", runDeferredLoad);
     async function load(again) {
-      if (loading) return; loading = true; more.disabled = true;
+      if (!again && root.querySelector(".inline-confirm")) { loadDeferred = true; return; }
+      if (loading) return; loading = true; more.disabled = true; if (!again) loadDeferred = false;
       try {
         await Promise.all([again ? null : rvLoadPending(A, pid, aid), fetchPage(again)]);
         // A requested version older than the loaded pages: keep paging until it is loaded (or the history ends).
         while (!again && openRev && cursor && !revs.some(function (x) { return x.rev === openRev; }) && openRev < revs[revs.length - 1].rev) await fetchPage(true);
+        // A confirmation opened while this was loading: draw once it's answered (the deferred load fetches again).
+        if (!again && root.querySelector(".inline-confirm")) { loadDeferred = true; return; }
         draw();
         if (again) fillPicker();
         if (openRev && !again) await open(openRev, true);
@@ -4155,7 +4166,7 @@ async function viewArtifact(pid, aid, initialTab) {
       if (A.isBusy && A.isBusy()) { showMsg(msg, "Save or discard your local edits before restoring an older version."); return; }
       if (!await inlineConfirm(btn, btn.closest(".row") || btn, "Restore version " + n + "?", "This adds a new version with its content. Nothing is deleted.", "Restore version " + n)) return;
       // The confirmation doesn't block the page: text typed meanwhile must never be replaced by the restore.
-      if (A.isBusy && A.isBusy()) { showMsg(msg, "Save or discard your local edits before restoring an older version."); return; }
+      if (A.isBusy && A.isBusy()) { showMsg(msg, "Save or discard your local edits before restoring an older version."); runDeferredLoad(); return; }
       busy(btn, true);
       try {
         var r = await api("POST", base + "/restore", { expected_revision: A.rev, from_revision: n }, { key: uuid() });
