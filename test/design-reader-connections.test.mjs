@@ -144,6 +144,28 @@ test("connections: 'Connect an agent' is open with the MCP address, a copy butto
   for (const jargon of [/None proves/, /own destination only/, /external client's state/]) assert.doesNotMatch(help.text + trouble, jargon);
 });
 
+test("connections: without an MCP address (MCP_HOST unset) the panel says so and who to ask", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  const ctx = await browser.createBrowserContext(); const p = await ctx.newPage();
+  try {
+    const [cn, cv] = owner.cookie.split("=");
+    await p.setCookie({ name: cn, value: cv, url: APP });
+    // The installation's /api/me answer, as it is when MCP_HOST is unset (api_base null).
+    await p.evaluateOnNewDocument(() => {
+      const real = window.fetch;
+      window.fetch = async (...a) => {
+        const r = await real(...a);
+        if (new URL(String(a[0] instanceof Request ? a[0].url : a[0]), location.href).pathname !== "/api/me" || !r.ok) return r;
+        const j = await r.json(); j.api_base = null;
+        return new Response(JSON.stringify(j), { status: r.status, headers: r.headers });
+      };
+    });
+    await p.goto(`${APP}/#/settings/apps`); await p.waitForSelector(".connection-help");
+    const text = await p.$eval(".connection-help", (d) => d.innerText);
+    assert.ok(text.includes("This installation hasn't set its MCP address (MCP_HOST). Ask whoever runs it."), text.slice(0, 300));
+    assert.equal(await p.$(".connection-help .onb-copy"), null, "nothing to copy");
+  } finally { await ctx.close(); }
+});
+
 test("connections: publishing apps are separate; only a connected publisher shows a destination", { skip: !haveChrome && "Chrome not installed" }, async () => {
   await page.goto(`${APP}/#/settings/publishing`);
   await page.waitForFunction(() => document.querySelectorAll("article.conn").length === 2);
