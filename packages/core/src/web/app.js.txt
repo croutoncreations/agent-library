@@ -4195,45 +4195,6 @@ async function viewArtifact(pid, aid, initialTab) {
     }
     return { root: root, load: function () { return load(false); }, open: function (n) { openRev = linkRev = n; VH.focusOnOpen = true; }, requestedVersion: requestedVersion, focusOnOpen: false };
   })();
-  // history (previous list, kept for its view/restore helpers)
-  var histMsg = h("p", { class: "msg", role: "status" }), histList = h("ul", { class: "list" }), histView = h("div");
-  async function loadHistory() {
-    try {
-      var r = await api("GET", base + "/history");
-      histList.replaceChildren();
-      r.revisions.forEach(function (v) {
-        var li = h("li", null, h("strong", { text: "rev " + v.rev }),
-          h("span", { class: "grow muted small", text: fmtDate(v.created_at) + " - " + fmtBytes(v.size) + " - " + (v.author_id || "") + (v.restored_from ? " - restored from rev " + v.restored_from : "") }),
-          h("button", { type: "button", class: "secondary", onclick: function () { viewRev(v); } }, "View"));
-        if (v.rev !== A.rev && !A.readOnly) li.append(h("button", { type: "button", "data-write": "", onclick: function () { restoreRev(v.rev); } }, "Restore as new revision"));
-        else li.append(h("span", { class: "badge", text: "current" }));
-        histList.append(li);
-      });
-    } catch (err) { showErr(histMsg, err); }
-  }
-  async function viewRev(v) {
-    histView.replaceChildren();
-    if (isTextDoc(A.meta.kind)) {
-      try { var r = await api("GET", base + "?rev=" + v.rev); histView.append(h("h2", { text: "Revision " + v.rev + " (source)" }), h("pre", { class: "raw", text: r.body })); }
-      catch (err) { showErr(histMsg, err); }
-    } else {
-      var url = base + "/content?rev=" + v.rev;
-      histView.append(h("h2", { text: "Revision " + v.rev }), mediaFor(v.mime, url, A.meta.title));
-    }
-  }
-  async function restoreRev(n) {
-    if (A.isBusy && A.isBusy()) { showMsg(histMsg, "Save or discard your local edits before restoring an older revision."); return; }
-    if (!confirm("Restore revision " + n + " as a new revision? Current history is kept.")) return;
-    try {
-      var r = await api("POST", base + "/restore", { expected_revision: A.rev, from_revision: n }, { key: uuid() });
-      showMsg(histMsg, "Restored rev " + n + " as rev " + r.revision + ".", true);
-      if (A.reload) await A.reload();
-      loadHistory();
-    } catch (err) {
-      if (err.status === 409) showMsg(histMsg, "The artifact changed (server is at rev " + ((err.data.error || {}).current_revision || "?") + "). Reload and try again.");
-      else showErr(histMsg, err);
-    }
-  }
   // comments
   var comMsg = h("p", { class: "msg", role: "status" }), comList = h("ul", { class: "list com-list", "aria-label": "Comments, newest first" }), comText = h("textarea", { class: "half com-text", maxLength: 4000, rows: 3, "aria-label": "New comment", placeholder: "Comment on the current revision" });
   var comPending = null, comCursor = null;
