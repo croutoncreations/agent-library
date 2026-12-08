@@ -3046,17 +3046,26 @@ function connectionSummary(type, id, label, projects, expires, activity, status,
     h("p", { class: "small muted", text: "Saved access checked · successful operations: not measured. Last activity is authentication/request telemetry, not proof of a file operation." }), field,
     h("button", { type: "button", class: "secondary", onclick: function () { field.select(); copyText(value, feedback); } }, icon("copy"), "Copy safe summary"), feedback);
 }
+// The first thing on every Connections tab: how to connect an agent (open), then plain-language troubleshooting (closed).
+// Guided setup (#/welcome) has the full per-agent steps; this is the short version with the address to paste.
 function connectionHelp() {
   var base = /^https?:\/\//.test(API_BASE_HINT) ? API_BASE_HINT.replace(/\/v1\/?$/, "") : null;
-  return h("details", { class: "card connection-help" }, h("summary", { text: "Connect or troubleshoot an agent" }),
-    h("p", { text: "Registering an app, signing in, granting project access and making a request from your agent are separate steps." }),
-    h("p", null, "MCP URL: ", h("code", { text: base ? base + "/mcp" : "Unavailable until installation settings load; reconnect and refresh." })),
-    h("p", null, "API base: ", h("code", { text: API_BASE_HINT })),
-    h("p", { text: "ChatGPT: add a connector in Settings → Apps. Claude: add a remote MCP connector. Codex or Cursor: add a remote MCP server in your client's MCP settings. Use the MCP URL above, sign in and select the intended projects." }),
-    h("p", { text: "Ask the intended agent to run connection_info with no arguments. API key clients: GET /v1/connection-info. Publishers: GET /v1/app/connection-info (own destination only). Compare the returned ID with the card below." }),
-    h("p", { text: "Wrong project or ID? Check this connection's project selection or reconnect from the intended client. For an expired or revoked connection, inspect its status here and reconnect. Permission changes use the existing owner controls." }),
-    h("p", { text: "401/403: authentication or permission failure. Offline/network failure: check connectivity, then retry. 5xx: server failure; retry later. None proves an external client's state. Never paste credentials or request headers into chat." }),
-    h("a", { href: "https://github.com/croutoncreations/agent-library/blob/main/docs/agent-setup.md", target: "_blank", rel: "noopener" }, "MCP and API setup guide"));
+  var steps = [["Claude", "Settings → Connectors → Add custom connector. Name it Agent Library and paste the address."],
+    ["ChatGPT", "Settings → Apps, turn on developer mode, then Create. Paste the address and choose OAuth."],
+    ["Codex, Cursor and other agents", "Add a remote MCP server in the agent's MCP settings and paste the address."]];
+  return h("details", { class: "card connection-help", open: true }, h("summary", { text: "Connect an agent" }),
+    h("p", { text: "Add Agent Library to your agent with this address. The agent opens a sign-in page where you choose which projects it can use, and whether it can only read them or also edit." }),
+    base ? onbCopyBox(base + "/mcp", "MCP address") : h("p", { class: "muted", text: "The address appears once your installation's settings load. Reconnect and refresh." }),
+    h("ul", { class: "connect-steps" }, steps.map(function (s) { return h("li", null, h("b", { text: s[0] + ": " }), s[1]); })),
+    h("p", null, "Want step-by-step help for your agent? ", h("a", { href: "#/welcome" }, "Open guided setup"), ". Scripts and bots use an ", h("a", { href: "#/settings/api-keys" }, "API key"), "."),
+    h("details", { class: "connect-trouble" }, h("summary", { text: "Troubleshooting" }),
+      h("ul", null,
+        h("li", { text: "Not sure which connection your agent is using? Ask it to run connection_info, then compare the ID it gives with the Connection ID on its card below. Scripts using an API key can call GET " + (base ? base + "/v1" : "/v1") + "/connection-info." }),
+        h("li", { text: "Agent can't see a project, or can't edit? Use Edit projects on its card. Changes apply on its next request; it doesn't need to reconnect." }),
+        h("li", { text: "Connection says expired or revoked, or the agent gets a sign-in error (401 or 403)? Connect it again from the agent." }),
+        h("li", { text: "Network errors or server errors (5xx)? Check your internet connection and try again in a little while." }),
+        h("li", { text: "Never paste keys, tokens or request headers into a chat." })),
+      h("a", { href: "https://github.com/croutoncreations/agent-library/blob/main/docs/agent-setup.md", target: "_blank", rel: "noopener" }, "MCP and API setup guide")));
 }
 function connCard(o) {
   // o: { name, sub, status, access:[{title, access}], foot:[text], actions:[el], inactive }

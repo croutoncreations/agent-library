@@ -123,6 +123,27 @@ test("connections: reader apps show the server's saved per-project access; revok
   assert.match(await page.$eval("article.conn", (c) => c.innerText), /Had access to \(no longer active\)/);
 });
 
+test("connections: 'Connect an agent' is open with the MCP address, a copy button, per-client steps and guided setup; troubleshooting is collapsed and plain", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  await page.goto(`${APP}/#/settings/apps`); await page.waitForSelector(".connection-help");
+  await page.evaluate(() => { window.copied = null; Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (s) => { window.copied = s; } } }); });
+  const help = await page.$eval(".connection-help", (d) => ({ open: d.open, summary: d.querySelector(":scope > summary").textContent, text: d.innerText,
+    url: d.querySelector(".onb-copy-text")?.textContent, guided: !!d.querySelector('a[href="#/welcome"]'),
+    trouble: [...d.querySelectorAll("details")].map((t) => ({ open: t.open, summary: t.querySelector("summary").textContent })) }));
+  assert.equal(help.open, true, "open by default");
+  assert.equal(help.summary, "Connect an agent");
+  assert.equal(help.url, `${h.issuer}/mcp`);
+  for (const step of ["Settings → Connectors → Add custom connector", "Settings → Apps", "developer mode", "Codex", "Cursor", "remote MCP server"]) assert.ok(help.text.includes(step), step);
+  assert.ok(help.guided, "links to guided setup");
+  assert.deepEqual(help.trouble, [{ open: false, summary: "Troubleshooting" }]);
+  await page.evaluate(() => [...document.querySelectorAll(".connection-help .onb-copy button")].find((b) => b.textContent === "Copy").click());
+  await page.waitForFunction(() => window.copied !== null);
+  assert.equal(await page.evaluate(() => window.copied), `${h.issuer}/mcp`);
+  const trouble = await page.evaluate(() => { const t = document.querySelector(".connection-help details"); t.open = true; return t.innerText; });
+  assert.match(trouble, /connection_info/);
+  assert.match(trouble, /Edit projects/);
+  for (const jargon of [/None proves/, /own destination only/, /external client's state/]) assert.doesNotMatch(help.text + trouble, jargon);
+});
+
 test("connections: publishing apps are separate; only a connected publisher shows a destination", { skip: !haveChrome && "Chrome not installed" }, async () => {
   await page.goto(`${APP}/#/settings/publishing`);
   await page.waitForFunction(() => document.querySelectorAll("article.conn").length === 2);
