@@ -127,16 +127,19 @@ test("connections: 'Connect an agent' is open with the MCP address, a copy butto
   await page.goto(`${APP}/#/settings/apps`); await page.waitForSelector(".connection-help");
   await page.evaluate(() => { window.copied = null; Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (s) => { window.copied = s; } } }); });
   const help = await page.$eval(".connection-help", (d) => ({ open: d.open, summary: d.querySelector(":scope > summary").textContent, text: d.innerText,
-    url: d.querySelector(".onb-copy-text")?.textContent, guided: !!d.querySelector('a[href="#/welcome"]'),
+    url: d.querySelector(".onb-copy-text")?.textContent, codeLabel: d.querySelector(".onb-copy-text")?.getAttribute("aria-label") ?? null,
+    copyLabel: d.querySelector(".onb-copy button")?.getAttribute("aria-label"), guided: !!d.querySelector('a[href="#/welcome"]'),
     trouble: [...d.querySelectorAll("details")].map((t) => ({ open: t.open, summary: t.querySelector("summary").textContent })) }));
   assert.equal(help.open, true, "open by default");
   assert.equal(help.summary, "Connect an agent");
   assert.equal(help.url, `${h.issuer}/mcp`);
+  assert.equal(help.copyLabel, "Copy MCP address", "the button names what it copies");
+  assert.equal(help.codeLabel, null, "the address itself is read as text, not relabelled");
   for (const step of ["Settings → Connectors → Add custom connector", "Settings → Plugins (called Apps in some versions)", "developer mode",
     `codex mcp add agent-library --url ${h.issuer}/mcp`, "codex mcp login agent-library", "Cursor", "remote MCP server"]) assert.ok(help.text.includes(step), step);
   assert.ok(help.guided, "links to guided setup");
   assert.deepEqual(help.trouble, [{ open: false, summary: "Troubleshooting" }]);
-  await page.evaluate(() => [...document.querySelectorAll(".connection-help .onb-copy button")].find((b) => b.textContent === "Copy").click());
+  await page.evaluate(() => document.querySelector(".connection-help .onb-copy button").click());
   await page.waitForFunction(() => window.copied !== null);
   assert.equal(await page.evaluate(() => window.copied), `${h.issuer}/mcp`);
   const trouble = await page.evaluate(() => { const t = document.querySelector(".connection-help details"); t.open = true; return t.innerText; });

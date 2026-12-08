@@ -2277,8 +2277,8 @@ function onbAgentLogo(a, size) {
 function onbCopyBox(text, label) {
   var m = sectionMsg();
   return h("div", { class: "onb-copy" },
-    h("code", { class: "onb-copy-text", text: text, "aria-label": label }),
-    h("button", { type: "button", class: "secondary", onclick: function () { copyText(text, m); } }, icon("copy"), "Copy"), m);
+    h("code", { class: "onb-copy-text", text: text }),
+    h("button", { type: "button", class: "secondary", "aria-label": "Copy " + label, onclick: function () { copyText(text, m); } }, icon("copy"), "Copy"), m);
 }
 var ONB_STEPS = [["project", "Project ready"], ["agent", "Connect an agent"], ["first_save", "First save"], ["second_agent", "Add another agent"]];
 function onbProgress(steps) {
