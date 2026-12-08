@@ -365,8 +365,9 @@ function cxPair(name) {
   return `<div class="pair" aria-hidden="true"><span class="av" style="--h:${hue}">${esc(ch)}</span><span class="link"><i></i><i></i><i></i></span><span class="mark lg"></span></div>`;
 }
 // wrap: the chip shows a host, which is never cut off (an ellipsis could hide the real domain at the end).
-function cxChip(kind, icon, text, wrap = false) {
-  return `<span class="chip${kind ? " " + kind : ""}${wrap ? " host" : ""}">${cxIcon(icon)}<span>${text}</span></span>`;
+// title: plain text for the tooltip (escaped here).
+function cxChip(kind, icon, text, wrap = false, title = "") {
+  return `<span class="chip${kind ? " " + kind : ""}${wrap ? " host" : ""}"${title ? ` title="${esc(title)}"` : ""}>${cxIcon(icon)}<span>${text}</span></span>`;
 }
 function cxDate(iso) {
   const d = new Date(iso);
@@ -463,13 +464,16 @@ function clientFacts(d) {
       : t.kind === "verified" ? cxChip("ok", "check", `Verified \u00B7 ${host}`, true)
       : t.kind === "known" ? cxChip("ok", "check", `Known app \u00B7 ${host}`, true)
       : cxChip("warn", "alert", "Name not verified"),
-    cxChip("", "back", `Returns to ${esc(d.redirectHost)}`, true)
+    cxChip("", "back", `Returns to ${esc(d.redirectHost)}`, true, d.redirectUri ?? "")
   ];
+  // The return address is said once, in the chip; its tooltip has the full callback URL. For an app Agent Library can't
+  // vouch for (local, unverified, impersonating) the full URL also stays on the page, since it is what to check.
+  const fullUrl = d.redirectUri && t.kind !== "verified" && t.kind !== "known" ? `<p class="note">Full address <code class="url">${esc(d.redirectUri)}</code></p>` : "";
   const callout = t.kind === "local" ? `<div class="callout warn">${cxIcon("alert")}<div><strong>This sends access to an app on this computer.</strong> Continue only if you just started connecting from it.</div></div>`
     : t.kind === "impersonation" ? `<div class="callout bad risk" role="alert">${cxIcon("alert")}<div><strong>This may not be ${esc(t.brand)}.</strong> It calls itself \u201C${esc(d.clientName)}\u201D, but it would send access to <strong>${host}</strong>, which isn't ${esc(t.brand)}'s.${t.official ? ` The real ${esc(t.brand)} connects from ${esc(t.official)}.` : ""} Don't continue unless you set up this app yourself.</div></div>`
     : t.kind === "unverified" ? `<div class="callout warn">${cxIcon("alert")}<div><strong>Agent Library can't verify this app.</strong> It would send access to <strong>${host}</strong>. Continue only if you just started connecting from ${host} and trust it.</div></div>`
     : "";
-  return `<div class="chips">${chips.join("")}</div>${d.redirectUri ? `<p class="note">Returns to <code class="url">${esc(d.redirectUri)}</code></p>` : ""}${callout}`;
+  return `<div class="chips">${chips.join("")}</div>${fullUrl}${callout}`;
 }
 // The owner's most recent live connection for this exact client_id. Never matched by name: client names are
 // self-asserted, so a look-alike registration must not inherit another app's access or be offered its replacement.
@@ -1603,4 +1607,4 @@ function setPasswordPage({ handle, email, min, error = null, status = 200, heade
 <form method="post" action="/auth/password"><input type="hidden" name="mode" value="set"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="email" value="${esc(email ?? "")}" autocomplete="username"><label class="fine" for="cx-newpw">New password</label><input id="cx-newpw" name="password" type="password" required minlength="${Number(min)}" maxlength="128" autocomplete="new-password" style="width:100%;min-height:44px;margin:4px 0 12px"><button class="primary" style="width:100%">Save password and sign in</button></form>`, false), headers, status);
 }
 const cxPage = (...a) => page(...a);
-export { MAX_CONN_PROJECTS, SCOPES, _servers, cxErr, cxPage, cxShell, cxStart, esc, watchedBrands, setPasswordPage, cleanConnectionName, handleOAuthHost, liveConnection, livePublisher, originFor, servers, statusPage };
+export { MAX_CONN_PROJECTS, SCOPES, _servers, clientFacts, cxErr, cxGrantPage, cxPage, cxShell, cxStart, esc, watchedBrands, setPasswordPage, cleanConnectionName, handleOAuthHost, liveConnection, livePublisher, originFor, servers, statusPage };
