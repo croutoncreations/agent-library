@@ -46,7 +46,7 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null } = 
         const email = links.get(tokenHash);
         if (!email) throw new lib.HttpError(401, "upstream_denied", "This sign-in link has expired or was already used.");
         links.delete(tokenHash);
-        if (type === "signup" && rotationFails) throw new lib.HttpError(502, "password_not_set", "Finishing your account isn't available right now.", { confirmedEmail: email });
+        if (type === "signup" && rotationFails) throw Object.assign(new lib.HttpError(502, "password_not_set", "Finishing your account isn't available right now."), { confirmedEmail: email });
         return ident(email);
       }
     } : {})

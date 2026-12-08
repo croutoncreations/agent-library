@@ -109,7 +109,13 @@ export function heldWhile(env, email, confirm) {
       settled = true;
       return ident;
     } catch (e) {
-      if (e instanceof HttpError && e.code === "password_not_set") await holdPasswordSignIn(env, email);
+      if (e instanceof HttpError && e.code === "password_not_set") {
+        await holdPasswordSignIn(env, email);
+        // The address the upstream actually confirmed (e.confirmedEmail: a token from another sign-up): held too. Never
+        // shown (a property of its own, not `extra`, which error responses include).
+        const other = typeof e.confirmedEmail === "string" ? e.confirmedEmail.toLowerCase() : null;
+        if (other && (typeof email === "object" ? await sha256Hex(other) !== email.sha256 : other !== email)) await holdPasswordSignIn(env, other);
+      }
       settled = true;
       throw e;
     } finally {
