@@ -2885,7 +2885,8 @@ async function viewList(pid, trash, fid) {
       doneLoading(list);
       if (reset) list.replaceChildren();
       r.artifacts.forEach(function (a) { list.append(row(a)); });
-      if (reset && !r.artifacts.length && fdInfo && fdInfo.kids.length && !term) { list.hidden = true; }
+      // Only subfolders here: say so under the tabs instead of leaving a blank area (the project isn't empty).
+      if (reset && !r.artifacts.length && fdInfo && fdInfo.kids.length && !term) { list.hidden = true; empty.hidden = false; empty.replaceChildren(h("p", { class: "muted only-folders", text: canWrite(pid) ? "No documents here yet. Open a folder above, or create a document." : "No documents here yet. Open a folder above." })); }
       else if (reset && !r.artifacts.length && fid && !term) { list.hidden = true; empty.hidden = false; empty.replaceChildren(stateBox("", "folder", "This folder is empty", canWrite(pid) ? "Write a document or upload a file here, or create a subfolder." : "Nothing has been added to this folder yet.")); }
       else if (reset && !r.artifacts.length) { list.hidden = true; empty.hidden = false; empty.replaceChildren(emptyFor(term)); }
       cursor = r.next_cursor; more.hidden = !cursor;
