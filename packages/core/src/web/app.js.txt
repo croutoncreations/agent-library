@@ -3930,7 +3930,10 @@ async function viewArtifact(pid, aid, initialTab) {
         current ? h("span", { class: "badge accent", text: "current" }) : null,
         h("button", { type: "button", class: "secondary vh-open", onclick: function () { open(v.rev); } }, current ? "View" : "Compare", h("span", { class: "sr", text: " version " + v.rev }))));
     }
+    // An open restore confirmation that a redraw is about to remove is answered "cancel" (so nothing waits on it).
+    function dropConfirm() { if (inlineConfirmOpen && root.querySelector(".inline-confirm")) inlineConfirmOpen(false, true); }
     function draw() {
+      dropConfirm();
       list.replaceChildren(); list.removeAttribute("aria-busy");
       rvPendingRows(A, pid, function () { rvLoadPending(A, pid, aid).then(function () { if (root.querySelector(".inline-confirm")) { loadDeferred = true; return; } draw(); var f = list.querySelector(".rv-load-err button, .rv-pending a.vh-open"); if (f) f.focus(); }); }).forEach(function (li) { list.append(li); });
       if ((A.rvPendingFailed || A.rvPending && A.rvPending.length) && revs.length) list.append(h("li", { class: "group", text: "Versions" }));
@@ -3985,11 +3988,14 @@ async function viewArtifact(pid, aid, initialTab) {
         else moreMeta.focus();
       } catch (err) { showErr(msg, err); }
       finally { loading = false; moreMeta.disabled = false; }
+      runDeferredLoad();
     };
     // A reload while a restore confirmation is open (History shown again, a review list refresh) would redraw the
     // list and detail under it and remove it: wait until it is answered (restoring reloads anyway).
     var loadDeferred = false;
-    function runDeferredLoad() { if (loadDeferred) { loadDeferred = false; load(); } }
+    // The flag is cleared only when a load actually starts (load() does that), so one asked for during another
+    // load (e.g. "Show older versions") isn't lost: it runs when that load finishes.
+    function runDeferredLoad() { if (loadDeferred && !loading) load(); }
     root.addEventListener("inlineconfirmclosed", runDeferredLoad);
     async function load(again) {
       if (!again && root.querySelector(".inline-confirm")) { loadDeferred = true; return; }
@@ -4005,6 +4011,7 @@ async function viewArtifact(pid, aid, initialTab) {
         if (openRev && !again) await open(openRev, true);
       } catch (err) { list.removeAttribute("aria-busy"); showErr(msg, err); }
       finally { loading = false; more.disabled = false; }
+      if (loadDeferred && !root.querySelector(".inline-confirm")) load();
     }
     more.onclick = function () { load(true); };
     function link(n) { return docUrl(pid, aid) + "?v=" + n; }
@@ -4179,7 +4186,7 @@ async function viewArtifact(pid, aid, initialTab) {
         if (err.status === 409) { showMsg(msg, "The document changed (now version " + conflictRev(err) + "). The list is refreshed; try again."); if (A.reload) await A.reload(); load(); }
         else showErr(msg, err);
         msg.scrollIntoView({ block: "nearest" });
-      }
+      } finally { runDeferredLoad(); }
     }
     async function restoreMeta(m, btn) {
       // Say plainly when the restore also moves the document into or out of the trash.
@@ -4200,7 +4207,7 @@ async function viewArtifact(pid, aid, initialTab) {
         if (err.status === 409) { showMsg(msg, "Details were changed elsewhere. The list is refreshed; try again."); await reloadMeta(); load(); }
         else showErr(msg, err);
         msg.scrollIntoView({ block: "nearest" });
-      }
+      } finally { runDeferredLoad(); }
     }
     function requestedVersion() {
       var q = /[?&]v=([0-9]{1,9})(?:&|$)/.exec(location.search) || /[?&]v=([0-9]{1,9})(?:&|$)/.exec(location.hash);
