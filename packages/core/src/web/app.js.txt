@@ -4151,6 +4151,8 @@ async function viewArtifact(pid, aid, initialTab) {
     async function restoreRev(n, btn) {
       if (A.isBusy && A.isBusy()) { showMsg(msg, "Save or discard your local edits before restoring an older version."); return; }
       if (!await inlineConfirm(btn, btn.closest(".row") || btn, "Restore version " + n + "?", "This adds a new version with its content. Nothing is deleted.", "Restore version " + n)) return;
+      // The confirmation doesn't block the page: text typed meanwhile must never be replaced by the restore.
+      if (A.isBusy && A.isBusy()) { showMsg(msg, "Save or discard your local edits before restoring an older version."); return; }
       busy(btn, true);
       try {
         var r = await api("POST", base + "/restore", { expected_revision: A.rev, from_revision: n }, { key: uuid() });
