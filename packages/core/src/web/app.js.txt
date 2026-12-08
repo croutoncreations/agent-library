@@ -429,7 +429,7 @@ function pageHead(title, opts) {
     opts.actions ? h("div", { class: "ph-actions" }, opts.actions) : null);
 }
 // Purposeful empty/error state with a supported next step.
-// In-page confirmation (instead of window.confirm), like the inline danger-zone confirms: a small alertdialog placed
+// In-page confirmation (instead of window.confirm), like the inline danger-zone confirms: a labelled group placed
 // after `after`, focus on the confirm button, Escape or Cancel closes it and returns focus to `opener`. Resolves true
 // only when confirmed. Opening another one closes the previous (resolving it false).
 var inlineConfirmSeq = 0, inlineConfirmOpen = null;
@@ -439,7 +439,7 @@ function inlineConfirm(opener, after, title, text, goLabel) {
     var id = "inline-confirm-" + (++inlineConfirmSeq);
     var go = h("button", { type: "button", class: "confirm-go" }, goLabel);
     var cancel = h("button", { type: "button", class: "secondary" }, "Cancel");
-    var box = h("div", { class: "inline-confirm", role: "alertdialog", "aria-labelledby": id + "-t", "aria-describedby": id + "-d" },
+    var box = h("div", { class: "inline-confirm", role: "group", "aria-labelledby": id + "-t", "aria-describedby": id + "-d" },
       h("p", { id: id + "-t", class: "inline-confirm-title" }, h("strong", { text: title })), h("p", { id: id + "-d", class: "muted small", text: text }),
       h("div", { class: "row" }, go, cancel));
     function done(ok, quiet) {
@@ -4163,7 +4163,7 @@ async function viewArtifact(pid, aid, initialTab) {
         toast("Restored version " + n + " as version " + r.revision);
         showMsg(msg, "Restored version " + n + " as version " + r.revision + ".", true);
       } catch (err) {
-        busy(btn, false);
+        busy(btn, false); if (btn.isConnected) btn.focus({ preventScroll: true }); // the confirmation that had focus is gone
         if (err.status === 409) { showMsg(msg, "The document changed (now version " + conflictRev(err) + "). The list is refreshed; try again."); if (A.reload) await A.reload(); load(); }
         else showErr(msg, err);
         msg.scrollIntoView({ block: "nearest" });
@@ -4183,7 +4183,7 @@ async function viewArtifact(pid, aid, initialTab) {
         var row = list.querySelector('[data-meta="' + r.meta_version + '"]');
         if (row) { row.setAttribute("tabindex", "-1"); row.focus({ preventScroll: false }); }
       } catch (err) {
-        busy(btn, false);
+        busy(btn, false); if (btn.isConnected) btn.focus({ preventScroll: true }); // the confirmation that had focus is gone
         if (err.status === 409) { showMsg(msg, "Details were changed elsewhere. The list is refreshed; try again."); await reloadMeta(); load(); }
         else showErr(msg, err);
         msg.scrollIntoView({ block: "nearest" });
