@@ -30,8 +30,8 @@ function trimUrl(u) {
   return u.slice(0, end);
 }
 // Escape-first inline renderer. Code spans, backslash escapes, images, links and autolinks are rendered from the raw
-// text into finished HTML and parked behind \0N\0 placeholders (source NULs are replaced first, so they cannot forge
-// one); the remaining text is escaped, gets emphasis, and the placeholders are restored. No source markup is emitted.
+// text into finished HTML and parked behind \0N\0 placeholders (renderMarkdown replaces source NULs, so they cannot
+// forge one); the remaining text is escaped, gets emphasis, and the placeholders are restored. No source markup is emitted.
 function inline(raw, image) {
   const holds = [], plains = [];
   const hold = (html, text) => {
@@ -42,8 +42,7 @@ function inline(raw, image) {
   const restore = (s) => s.replace(/\0(\d+)\0/g, (_, i) => holds[Number(i)]);
   const unhold = (s) => s.replace(/\0(\d+)\0/g, (_, i) => plains[Number(i)]);
   const span = (s) => restore(emphasis(esc2(s)));
-  let s = raw.replace(/\0/g, "\uFFFD");
-  s = s.replace(/`([^`]+)`/g, (m, c) => hold(`<code>${esc2(c)}</code>`, m));
+  let s = raw.replace(/`([^`]+)`/g, (m, c) => hold(`<code>${esc2(c)}</code>`, m));
   s = s.replace(/\\([!-\/:-@\[-`{-~])/g, (_, c) => hold(esc2(c), c));
   s = s.replace(/!\[([^\[\]]*)\]\(([^()\s]+)\)/g, (m, altRaw, refRaw) => {
     const alt = esc2(unhold(altRaw)), ref = unhold(refRaw);
