@@ -67,7 +67,8 @@ export async function limitPasswordAddress(env, email) {
 //    another sign-up's wrong code can't lift it mid-way;
 //  - after a failed password change (`pwhold:<sha>`, 24 hours): cleared only by a confirmation that set the password,
 //    or a password reset. Never by a failed attempt.
-const holdBase = async (email) => `pwhold:${await sha256Hex(String(email ?? "").toLowerCase())}`;
+// address: the email, or { sha256 } (its hash, lowercased first) when only that is kept (identity/email-link.js).
+const holdBase = async (address) => `pwhold:${typeof address === "object" && address ? address.sha256 : await sha256Hex(String(address ?? "").toLowerCase())}`;
 const STUCK_MINUTES = 24 * 60, ATTEMPT_MINUTES = 2;
 const minute = () => Math.floor(Date.now() / 6e4);
 /** Holds for one confirmation attempt; returns its key (for releasePasswordAttempt). */

@@ -94,15 +94,17 @@ export async function startSignup(env, url, { email, password, callbackPath }) {
  * codes can neither lock anyone out nor lift an existing hold.
  * The whole sequence runs under waitUntil, so a closed tab or dropped connection can't stop it between confirming and
  * setting the password (which would leave the address confirmed with an earlier password and no hold).
+ * email: the address, or { sha256 } of it (the email link's sign-in transaction keeps only the hash).
  */
-function heldWhile(env, email, confirm) {
+export function heldWhile(env, email, confirm) {
   return keepRunning(env, (async () => {
     const mine = await holdPasswordAttempt(env, email);
     let settled = false;
     try {
       const ident = await confirm();
       // Only a confirmation of this sign-up's own address may lift the address's hold.
-      if (!ident?.emailVerified || ident.email !== email) throw new HttpError(400, "invalid_code", "That code didn't work. Check the digits, or open the link in the email.");
+      const same = typeof email === "object" ? !!ident?.email && await sha256Hex(ident.email) === email.sha256 : ident?.email === email;
+      if (!ident?.emailVerified || !same) throw new HttpError(400, "invalid_code", "That code didn't work. Check the digits, or open the link in the email.");
       await releasePasswordSignIn(env, email);
       settled = true;
       return ident;
