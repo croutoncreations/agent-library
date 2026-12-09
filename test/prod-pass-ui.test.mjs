@@ -1061,7 +1061,7 @@ test("Save and apply review to existing documents asks in the page and applies o
   await confirmAfterChangeSendsNothing(page, () => page.evaluate(() => document.querySelector(".rv-settings input[value=advisory]").click()), /\/review-settings/);
   assert.deepEqual(await state(), { def: "off", doc: "off" });
   await confirmsInPage(() => { document.querySelector(".rv-settings input[value=required]").click(); return [...document.querySelectorAll(".rv-settings button")].find((x) => x.textContent === "Save and apply to existing documents"); }, {
-    title: "Set review to required for 1 document currently without review (all types)?", text: "Their current versions count as reviewed. Edits already waiting stay pending.", go: "Save and apply",
+    focusBack: true, title: "Set review to required for 1 document currently without review (all types)?", text: "Their current versions count as reviewed. Edits already waiting stay pending.", go: "Save and apply",
     unchanged: async () => assert.deepEqual(await state(), { def: "off", doc: "off" }),
     performed: async () => { await page.waitForFunction(() => document.querySelector(".rv-settings .msg")?.textContent === "Updated 1 document."); assert.deepEqual(await state(), { def: "required", doc: "required" }); },
   });
@@ -1161,6 +1161,7 @@ test("Publishing app: letting people and agents edit its files asks in the page"
   await page.goto("about:blank"); await page.goto(`${APP}/#/settings/publishing`);
   await page.waitForSelector(box);
   await confirmsInPage(() => document.querySelector(`input[aria-label="Let people and agents edit Share app's files"]`), {
+    focusBack: true,
     title: "Let people and agents with edit access to Prod pass change, rename and trash Share app's files?",
     text: "Their edits are saved directly, even where the project requires review. Share app will see their changes and may overwrite them.", go: "Allow shared editing",
     unchanged: async () => { assert.equal(await shared(), false); assert.equal(await page.$eval(box, (x) => x.checked), false, "the switch stays off"); },
@@ -1263,7 +1264,7 @@ test("Remove every offline copy from this device asks in the page", { skip }, as
   await page.goto(`${APP}/#/settings/device`);
   await page.waitForFunction(() => [...document.querySelectorAll("main button")].some((b) => b.textContent === "Remove all from this device"));
   await confirmsInPage(() => [...document.querySelectorAll("main button")].find((b) => b.textContent === "Remove all from this device"), {
-    title: "Remove every offline copy from this device?", text: "Projects kept offline stop being kept here too. Nothing is removed from the library.", go: "Remove all from this device",
+    focusBack: true, title: "Remove every offline copy from this device?", text: "Projects kept offline stop being kept here too. Nothing is removed from the library.", go: "Remove all from this device",
     unchanged: async () => assert.ok(await saved() > 0, "nothing removed"),
     performed: async () => { await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => m.textContent === "Removed everything from this device.")); assert.equal(await saved(), 0); },
   });
