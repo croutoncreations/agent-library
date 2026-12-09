@@ -384,10 +384,16 @@ test("race (deterministic): two concurrent commits -> exactly one lands; loser w
 });
 
 test("refresh: rotation, single use, resource pinned; resume is owner-approved, keeps identity, invalidates old tokens", async () => {
+  const lost = await h.token({ grant_type: "refresh_token", refresh_token: P.refresh_token, client_id: app.client_id });
+  assert.equal(lost.status, 200, JSON.stringify(lost.body)); assert.notEqual(lost.body.refresh_token, P.refresh_token);
+  // Refresh grace: the previous token is accepted once while its successor is unused (a lost response), and the
+  // unused successor stops working. After that the previous token is single use again.
   const t1 = await h.token({ grant_type: "refresh_token", refresh_token: P.refresh_token, client_id: app.client_id });
-  assert.equal(t1.status, 200, JSON.stringify(t1.body)); assert.notEqual(t1.body.refresh_token, P.refresh_token);
+  assert.equal(t1.status, 200, JSON.stringify(t1.body)); assert.notEqual(t1.body.refresh_token, lost.body.refresh_token);
+  assert.equal((await h.token({ grant_type: "refresh_token", refresh_token: lost.body.refresh_token, client_id: app.client_id })).body.error, "invalid_grant", "burned successor");
   const again = await h.token({ grant_type: "refresh_token", refresh_token: P.refresh_token, client_id: app.client_id });
   assert.equal(again.status, 400); assert.equal(again.body.error, "invalid_grant");
+  assert.equal((await rows("SELECT COUNT(*) AS n FROM audits WHERE action = 'oauth.refresh_grace'"))[0].n, 1);
   const wrongRes = await h.token({ grant_type: "refresh_token", refresh_token: t1.body.refresh_token, client_id: app.client_id, resource: `${h.issuer}/mcp` });
   assert.ok([400].includes(wrongRes.status) && ["invalid_target", "invalid_grant"].includes(wrongRes.body.error), JSON.stringify(wrongRes.body));
   const at = t1.body.access_token;
@@ -470,6 +476,35 @@ test("review F4: a commit in flight from a pre-resume token cannot land", async 
   const s = await slow;
   assert.equal(s.status, 401, s.text);
   assert.equal((await h.pub(R.access_token, "GET", "/publisher/me")).json.current_snapshot_id, before.current_snapshot_id);
+  P = { ...P, ...R };
+});
+
+test("refresh replay after the successor was used signs the publisher out (epoch bump, not revoked); resume keeps its files", async () => {
+  const before = (await h.pub(P.access_token, "GET", "/publisher/me")).json;
+  const files = (await h.pub(P.access_token, "GET", "/publisher/files")).json.files;
+  assert.ok(files.length > 0 && before.current_snapshot_id, "the publisher has exported files");
+  const r1 = await h.token({ grant_type: "refresh_token", refresh_token: P.refresh_token, client_id: app.client_id });
+  assert.equal(r1.status, 200, JSON.stringify(r1.body));
+  const r2 = await h.token({ grant_type: "refresh_token", refresh_token: r1.body.refresh_token, client_id: app.client_id });
+  assert.equal(r2.status, 200, JSON.stringify(r2.body));
+  const replay = await h.token({ grant_type: "refresh_token", refresh_token: P.refresh_token, client_id: app.client_id });
+  assert.equal(replay.status, 400); assert.equal(replay.body.error, "invalid_grant");
+  for (const t of [r1.body.refresh_token, r2.body.refresh_token]) assert.equal((await h.token({ grant_type: "refresh_token", refresh_token: t, client_id: app.client_id })).body.error, "invalid_grant");
+  assert.equal((await h.pub(r2.body.access_token, "GET", "/publisher/me")).status, 401, "access token dead");
+  const row = (await rows(`SELECT token_epoch, revoked_at FROM publishers WHERE id = '${P.publisher_id}'`))[0];
+  assert.equal(row.token_epoch, before.token_epoch + 1); assert.equal(row.revoked_at, null, "Option A: not revoked, stays resumable");
+  const audit = await rows(`SELECT object_id, result FROM audits WHERE action = 'oauth.refresh_replay_revoked'`);
+  assert.equal(audit.length, 1); assert.equal(audit[0].object_id, P.publisher_id); assert.match(audit[0].result, /^successor_used client=/);
+  // "Keep publishing to …": the same publisher, same files, same export chain.
+  const R = await h.connectPublisher(app, { resume: P.publisher_id });
+  assert.equal(R.publisher_id, P.publisher_id);
+  const me = (await h.pub(R.access_token, "GET", "/publisher/me")).json;
+  assert.equal(me.current_snapshot_id, before.current_snapshot_id); assert.deepEqual(me.destination, before.destination);
+  assert.deepEqual((await h.pub(R.access_token, "GET", "/publisher/files")).json.files.map((f) => f.file_id).sort(), files.map((f) => f.file_id).sort());
+  const c = await commit(R.access_token, snapBody(me.current_source_revision + 1, synthMeasurements(3, { seed: 96 })));
+  assert.equal(c.status, 201, c.text);
+  const j = c.json.snapshot.files.find((f) => f.name === "measurements.json");
+  assert.ok(files.some((f) => f.file_id === j.file_id), "the resumed publisher writes its existing file");
   P = { ...P, ...R };
 });
 
