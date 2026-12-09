@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { startServer, grant, agentHttp, sha256, LOCAL_CONFIG, ROOT } from "./helpers.mjs";
+import { startServer, grant, agentHttp, sha256, waitInFrame, LOCAL_CONFIG, ROOT } from "./helpers.mjs";
 import { SERVER_PORTS } from "./ports.mjs";
 import { makePng, makePdf } from "./make-fixtures.mjs";
 
@@ -164,8 +164,9 @@ test("Chrome: the HTML preview frame shows the page from the content host, with 
     let fr = null;
     for (let i = 0; i < 50 && !fr; i++) { fr = page.frames().find((f) => f.url().startsWith(`http://${CONTENT}/c/vl_`)); if (!fr) await new Promise((r) => setTimeout(r, 200)); }
     assert.ok(fr, "frame navigated to the content host: " + page.frames().map((f) => f.url()).join(", "));
-    await fr.waitForFunction(() => document.body && /synthetic heron/.test(document.body.innerText));
-    await fr.waitForFunction(() => { const i = document.querySelector("img[alt=chart]"); return i && i.complete && i.naturalWidth === 40; });
+    // The frame runs no scripts, so in-frame waits never re-check (see waitInFrame).
+    await waitInFrame(fr, () => document.body && /synthetic heron/.test(document.body.innerText));
+    await waitInFrame(fr, () => { const i = document.querySelector("img[alt=chart]"); return i && i.complete && i.naturalWidth === 40; });
     assert.equal(await fr.evaluate(() => document.cookie), "", "no cookies on the content site");
     // Readable: the page uses the light scheme of the white frame it is shown on, so default text is dark.
     // (The root stays transparent, so a page's own body background still fills the frame.)
