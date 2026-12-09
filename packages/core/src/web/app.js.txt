@@ -472,6 +472,14 @@ function inlineConfirm(opener, after, title, text, goLabel, opts) {
       if (!ok && !quiet && opener && opener.isConnected) opener.focus();
       // Confirmed: removing the box dropped focus to the page. Put it back on the opener (as the browser's confirm box
       // did), queued before the caller resumes, so a caller that redraws and focuses something else still wins.
+      // A key held to confirm keeps repeating after the box (and its repeat guard) is gone: until it is released,
+      // repeats of Enter and Space do nothing anywhere, so they can't press the opener that just got focus back. Ended by
+      // the first keyup, a fresh (non-repeat) keydown, or leaving the window, so nothing is swallowed later.
+      if (ok) {
+        var eat = function (e) { if (!e.repeat) { off(); return; } if (e.key === "Enter" || e.key === " ") e.preventDefault(); };
+        var off = function () { document.removeEventListener("keydown", eat, true); document.removeEventListener("keyup", off, true); window.removeEventListener("blur", off); };
+        document.addEventListener("keydown", eat, true); document.addEventListener("keyup", off, true); window.addEventListener("blur", off);
+      }
       if (ok) queueMicrotask(function () { var a = document.activeElement; if (opener && opener.isConnected && (!a || a === document.body)) opener.focus(); });
       resolve(ok);
     }
@@ -487,7 +495,7 @@ function inlineConfirm(opener, after, title, text, goLabel, opts) {
     });
     go.addEventListener("click", function () { done(true); });
     cancel.addEventListener("click", function () { done(false); });
-    var was = opts && opts.tapRect ? opts.tapRect : opener && opener.isConnected ? opener.getBoundingClientRect() : null;
+    var tap = opts && opts.tapRect, was = tap && (tap.width || tap.height) ? tap : opener && opener.isConnected ? opener.getBoundingClientRect() : null;
     after.after(box);
     go.focus();
     // A second tap where the opener was must not confirm. A box that grows a card stuck to the bottom of the screen
@@ -914,7 +922,7 @@ function truncatedNote(r, name, n, noun, newestFirst) {
 }
 // Show an error next to the control that caused it, and bring it into view.
 // A control disabled while its request ran can lose focus to the page: give it back once it is enabled again.
-function refocusIfLost(el) { var a = document.activeElement; if (el.isConnected && (!a || a === document.body)) el.focus(); }
+function refocusIfLost(el) { var a = document.activeElement; if (el.isConnected && (!a || a === document.body)) el.focus({ preventScroll: true }); }
 // A confirmation closed without acting because what it named changed while it was open.
 var CHANGED_WHILE_ASKING = "That changed while the question was open; nothing was saved.";
 function sectionErr(el, err) { showErr(el, err); try { el.scrollIntoView({ block: "nearest" }); } catch (e) {} }
