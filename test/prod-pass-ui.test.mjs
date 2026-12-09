@@ -146,7 +146,10 @@ test("an unknown in-app address shows 'Page not found' with a link Home; no side
   const routes = [["#/", "Home"], ["", "Home"], ["#/welcome", null], ["#/cli", null], ["#/settings", null], ["#/settings/account", null], ["#/settings/device", null],
     ["#/settings/apps", null], ["#/apps", null], ["#/settings/publishing", null], ["#/settings/tokens", null], ["#/settings/api-keys", null],
     ["#/p/ppq", null], [`#/p/ppq/a/${DOC}`, null], ["#/p/ppq/trash", null], ["#/p/ppq/review", null], ["#/search", null], ["#/projects", null],
-    ["#/workspaces", null], ["#/invite/inv_synthetic", null]];
+    ["#/workspaces", null], ["#/invite/inv_synthetic", null],
+    // Signed in, the sign-up and reset-password links and a non-route fragment (the skip link's "#app") show Home; a
+    // query string is part of the route's address, not a different route.
+    ["#/signup", "Home"], ["#/reset-password", "Home"], ["#app", "Home"], [`#/p/ppq/a/${DOC}?tab=history`, "Notes"]];
   for (const [hash, crumb] of routes) {
     await page.goto("about:blank"); await page.goto(`${APP}/${hash}`); await page.waitForSelector("#nav a");
     await page.waitForFunction(() => document.querySelector("#crumbs [aria-current=page]") && !/Loading|Opening/.test(document.querySelector("#crumbs").textContent));
@@ -154,6 +157,8 @@ test("an unknown in-app address shows 'Page not found' with a link Home; no side
     assert.equal(got.notFound, false, `${hash || "(empty)"} still opens its page`);
     if (crumb) assert.equal(got.crumb, crumb, hash || "(empty)");
   }
+  // The query-string variant opens the document on its History tab.
+  await page.waitForFunction(() => document.querySelector('[role=tablist][aria-label="Document views"] [aria-selected=true]')?.textContent.trim() === "History");
 });
 
 // A shared workspace (invitations exist only there), created once for the tests that need one.
@@ -192,6 +197,8 @@ test("an invitation that couldn't be emailed says so, naming a per-address daily
 test("phone (390x844, touch): text is at least 12px and the star, checkboxes and breadcrumb links have 44x44 hit areas", { skip }, async () => {
   const key = await owner.req("POST", "/api/api-keys", { label: "Phone check", lifetime_days: 7, projects: [{ project_id: "ppq", access: "read" }] });
   assert.equal(key.status, 201);
+  // Revoked however the test ends; checked after the finally (an assert inside it would hide the test's own failure).
+  let revoked = null;
   await page.setViewport(PHONE_390);
   const size = (r) => [Math.round(r.width), Math.round(r.height)];
   const big = ([w, hgt]) => w >= 44 && hgt >= 44;
@@ -232,8 +239,9 @@ test("phone (390x844, touch): text is at least 12px and the star, checkboxes and
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
   } finally {
     await page.setViewport(DESKTOP);
+    revoked = await owner.req("POST", `/api/api-keys/${key.body.id}/revoke`, {}).catch((e) => ({ status: String(e) }));
   }
-  assert.equal((await owner.req("POST", `/api/api-keys/${key.body.id}/revoke`, {})).status, 200);
+  assert.equal(revoked.status, 200, "the phone check's key is revoked");
 });
 
 test("touch, 390/600/760 wide: a document 8 folders deep keeps its breadcrumb clear of the account button, the page doesn't scroll sideways, and the document's name shows", { skip }, async () => {
