@@ -1085,6 +1085,35 @@ test("Delete the empty folder asks in the page", { skip }, async () => {
   });
 });
 
+test("phone (390x844): a second tap where Delete folder was in the Folder actions menu can't confirm (the menu closes first)", { skip }, async () => {
+  const f = await owner.req("POST", "/api/projects/ppq/folders", { name: "Phone empty" });
+  assert.equal(f.status, 201, JSON.stringify(f.body));
+  const exists = async () => (await owner.req("GET", "/api/projects/ppq/folders")).body.folders.some((x) => x.id === f.body.id);
+  await page.setViewport(PHONE_390);
+  try {
+    await page.goto("about:blank"); await page.goto(`${APP}/#/projects`);
+    await page.waitForFunction(() => [...document.querySelectorAll("main .list a")].some((a) => a.textContent === "Prod pass"));
+    await page.evaluate((fid) => { location.hash = `#/p/ppq/f/${fid}`; }, f.body.id);
+    await page.waitForFunction(() => [...document.querySelectorAll(".fd-group button")].some((b) => b.textContent === "Delete folder"));
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.click(".fd-menu-btn");
+    // The tapped item's place in the open menu (where a second tap lands), then the tap that closes the menu and asks.
+    const was = await page.evaluate(() => {
+      const b = [...document.querySelectorAll(".fd-group button")].find((x) => x.textContent === "Delete folder");
+      const r = b.getBoundingClientRect().toJSON(); b.click(); return r;
+    });
+    assert.ok(was.height > 0, "Delete folder was visible in the open menu");
+    await page.waitForSelector(".inline-confirm button.confirm-go");
+    const go = await page.$eval(".inline-confirm button.confirm-go", (b) => b.getBoundingClientRect().toJSON());
+    const overlap = was.left < go.right && go.left < was.right && was.top < go.bottom && go.top < was.bottom;
+    assert.equal(overlap, false, `confirm ${JSON.stringify(go)} lies under the tapped menu item's place ${JSON.stringify(was)}`);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
+    assert.equal(await exists(), true);
+  } finally { await page.setViewport(DESKTOP); }
+  await owner.req("DELETE", `/api/projects/ppq/folders/${f.body.id}`);
+});
+
 test("Reader app: new access, stopping all sharing and Disconnect ask in the page; Save projects saves only the projects the box named", { skip }, async () => {
   await h.connectMcpAgent({ ppq: "read" }, { clientName: "Confirm agent" });
   const conn = async () => (await owner.req("GET", "/api/access")).body.connections.find((c) => c.display_name === "Confirm agent");
