@@ -408,3 +408,25 @@ test("consent page: a used or foreign sign-in link gets the same true page (no '
   }
   assert.equal(t.calls.length, 1);
 });
+
+test("a callback with someone else's or an unknown state leaves this browser's own sign-in in flight (al_signin kept)", async () => {
+  const t = setup();
+  const own = await t.askLink("inflight@example.test");
+  assert.ok(t.jar.has("al_signin"));
+  // A cross-site link, or a double-clicked older email, with a state this browser has no transaction for.
+  const r = await t.go(`/auth/callback?state=${"B".repeat(43)}&token_hash=pkce_whatever`);
+  assert.equal(r.status, 400);
+  assert.equal(r.headers.getSetCookie().some((c) => c.startsWith("al_signin=")), false, "no Set-Cookie touching al_signin");
+  // Another browser's live transaction: same.
+  const other = setup();
+  const theirs = await other.askLink("theirs@example.test");
+  assert.equal((await t.go(`/auth/callback?state=${theirs}&token_hash=pkce_theirsexampletest`)).headers.getSetCookie().some((c) => c.startsWith("al_signin=")), false);
+  // This browser's own link still completes.
+  const done = await t.go(`/auth/callback?state=${own}&token_hash=pkce_inflightexampletest`);
+  assert.equal(done.status, 302, await done.clone().text());
+  assert.equal(done.headers.get("location"), `${APP}/#/projects`);
+  // A real failure of the browser's own transaction still clears the cookie.
+  const bad = await t.go(`/auth/callback?state=${await t.askLink("inflight2@example.test")}&code=not-a-code`);
+  assert.equal(bad.status, 401);
+  assert.ok(bad.headers.getSetCookie().some((c) => c.startsWith("al_signin=;") && /max-age=0/i.test(c)), "own transaction failed: cleared");
+});

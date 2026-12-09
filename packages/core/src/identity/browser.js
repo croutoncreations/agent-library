@@ -44,10 +44,14 @@ export function browserSignInEnabled(env) {
   return !!id.browserSignIn(env) && !!id.upstream(env);
 }
 
-/** A sign-in status page; the primary action returns to the app's sign-in card (keeping where the person was going). */
-function page(status, title, msg, url, { next, icon, actions } = {}) {
+/**
+ * A sign-in status page; the primary action returns to the app's sign-in card (keeping where the person was going).
+ * Clears this browser's sign-in binding cookie unless keepSignin: a request that matched none of this browser's own
+ * transactions (anyone can link to the callback) must not end a sign-in or "Set a new password" form in flight here.
+ */
+function page(status, title, msg, url, { next, icon, actions, keepSignin = false } = {}) {
   const h = new Headers({ "cache-control": "no-store" });
-  h.append("set-cookie", `${TX_COOKIE}=; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=0${secure(url)}`);
+  if (!keepSignin) h.append("set-cookie", `${TX_COOKIE}=; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=0${secure(url)}`);
   return statusPage(title, msg, { status, icon, headers: h, actions: actions ?? [{ href: back(next), label: "Back to sign in", primary: true }] });
 }
 
@@ -356,7 +360,7 @@ export async function signinCallback(req, env, url) {
     if (await signedInPerson(req, env, url))
       return new Response(null, { status: 302, headers: { location: `${url.origin}/#/`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
     return page(400, "This sign-in link can't be used here", "It may have been opened in a different browser, may have expired, or was already used. If you're already signed in, go to your library; if not, ask for a new link from the sign-in page.", url,
-      { actions: [{ href: "/", label: "Go to Agent Library", primary: true }] });
+      { actions: [{ href: "/", label: "Go to Agent Library", primary: true }], keepSignin: true });
   }
   await env.OAUTH_KV.delete(key);
   // An email link with a token hash instead of a code (identity/email-link.js), for the address it was asked for.

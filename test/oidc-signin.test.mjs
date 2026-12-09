@@ -130,7 +130,7 @@ test("the callback only completes in the browser that started it, once", async (
   // Another browser (no binding cookie) can't use the callback URL.
   const other = await browser().go(back);
   assert.equal(other.status, 400);
-  assert.equal(other.headers.get("set-cookie")?.includes("al_session="), false);
+  assert.equal(other.headers.getSetCookie().some((c) => c.includes("al_session=")), false);
   // A browser holding a different sign-in's binding cookie can't use it either.
   const mallory = browser();
   const mr = await mallory.go(`${APP}/auth/signin`);
