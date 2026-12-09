@@ -464,15 +464,15 @@ test("owner settings: a mode change stating the mode the page showed is refused 
 test("owner settings: the same mode save sent again (its answer lost) succeeds as a no-op: no second review or audit row", async () => {
   const id = await ownerDoc("Mode resent");
   const put = { mode: "required", expected_revision: 1, expected_mode: "off" };
-  const count = () => [sql(`SELECT COUNT(*) AS n FROM reviews WHERE artifact_id = '${id}'`)[0].n, sql(`SELECT COUNT(*) AS n FROM audits WHERE object_id = '${id}' AND action = 'artifact.review_mode'`)[0].n];
+  const count = async () => [(await sql(`SELECT COUNT(*) AS n FROM reviews WHERE artifact_id = '${id}'`))[0].n, (await sql(`SELECT COUNT(*) AS n FROM audits WHERE object_id = '${id}' AND action = 'artifact.review_mode'`))[0].n];
   const first = await owner.req("PUT", art(id) + "/review-mode", put);
   assert.equal(first.status, 200, JSON.stringify(first.body));
-  const after = count();
+  const after = await count();
   assert.deepEqual(after, [1, 1], "the first save vouched for v1 and was audited once");
   const again = await owner.req("PUT", art(id) + "/review-mode", put);
   assert.equal(again.status, 200, JSON.stringify(again.body));
   assert.deepEqual(again.body, first.body);
-  assert.deepEqual(count(), after, "nothing more recorded");
+  assert.deepEqual(await count(), after, "nothing more recorded");
 });
 
 test("every agent write path is gated: templates, JSON data files, legacy /mcp; search shows only approved text; publishers exempt", async () => {
