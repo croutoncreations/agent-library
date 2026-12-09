@@ -555,3 +555,18 @@ test("review Save saves only what was confirmed: changing the choice while the b
   assert.deepEqual(puts, [], "nothing saved");
   assert.equal((await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact.review, undefined);
 });
+
+test("a 'Page not found' address is never saved as the place to resume: a bare launch returns to the last real page", { skip }, async () => {
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/projects`);
+  await page.waitForFunction(() => document.querySelector("#nav a[aria-current=page]")?.dataset.nav === "projects");
+  // The resume point is saved when the page is hidden (pagehide/visibilitychange); fire that as the browser would.
+  const saved = () => page.evaluate(() => { window.dispatchEvent(new Event("pagehide")); const k = Object.keys(localStorage).find((x) => x.startsWith("al:resume:")); return k && JSON.parse(localStorage.getItem(k)).hash; });
+  assert.equal(await saved(), "#/projects");
+  await page.goto(`${APP}/#/no-such-page`);
+  await page.waitForFunction(() => document.querySelector("main .state h3")?.textContent === "Page not found");
+  assert.equal(await saved(), "#/projects", "the mistyped address isn't saved");
+  // A bare launch (installed app start URL) reopens the last real page.
+  await page.goto("about:blank"); await page.goto(`${APP}/`);
+  await page.waitForFunction(() => location.hash === "#/projects" && document.querySelector("#nav a[aria-current=page]")?.dataset.nav === "projects");
+});

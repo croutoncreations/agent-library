@@ -5861,8 +5861,8 @@ var resumePending = null; // state to apply once the restored view has rendered
 function resumeKey() { return RESUME_KEY + ":" + (S.me ? S.me.id : "offline"); }
 function resumeSave() {
   try {
-    // Invitation tokens are never written to storage.
-    if (/^#\/invite\//.test(location.hash)) return;
+    // Invitation tokens are never written to storage, and a mistyped address never becomes the place to return to.
+    if (/^#\/invite\//.test(location.hash) || routeNotFound) return;
     var st = { at: Date.now(), hash: location.hash || "#/", y: Math.round(window.scrollY) };
     var ta = activeEditor();
     if (ta) {
