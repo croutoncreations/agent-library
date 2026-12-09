@@ -737,8 +737,10 @@ async function setReviewMode(ctx, projectId, artifactId, input) {
     audit(ctx, projectId, "artifact.review_mode", artifactId, expected, "ok:" + mode, "EXISTS (SELECT 1 FROM artifacts WHERE id = ? AND review_mode = ?)", [artifactId, mode])
   ]);
   if (!res[0].meta.changes) {
-    const cur = await db(ctx).prepare("SELECT head_rev FROM artifacts WHERE id = ?").bind(artifactId).first("head_rev");
-    throw new HttpError(409, "revision_conflict", "The document changed; review the current version before changing review", { current_revision: cur, expected_revision: expected });
+    const cur = await db(ctx).prepare("SELECT head_rev, review_mode FROM artifacts WHERE id = ?").bind(artifactId).first();
+    // Lost a race with another mode save (same revision, different mode): say so, not "the document changed".
+    if (cur && cur.head_rev === expected && cur.review_mode !== a.review_mode) throw new HttpError(409, "review_mode_changed", "Review settings of this document changed; read it again and retry", { current_mode: cur.review_mode, expected_mode: expectedMode ?? a.review_mode, current_revision: cur.head_rev });
+    throw new HttpError(409, "revision_conflict", "The document changed; review the current version before changing review", { current_revision: cur?.head_rev, expected_revision: expected });
   }
   return { artifact_id: artifactId, review_mode: mode, reviewed_revision: await rvReviewedOf(ctx, artifactId, mode, expected) };
 }
