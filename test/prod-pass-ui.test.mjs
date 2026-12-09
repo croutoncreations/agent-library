@@ -351,6 +351,7 @@ async function heldKeyOnlyOpens(opener, key, writes, { unchanged, performed }) {
     await (await page.evaluateHandle(opener)).evaluate((b) => b.focus());
     await page.keyboard.down(key);
     // Enter opens the box on keydown (focus moves to its confirm button); Space opens it on keyup.
+    // (So the Space half passes with or without the repeat guard: kept as a regression check, not a red test.)
     if (key === "Enter") await page.waitForSelector(".inline-confirm button.confirm-go");
     await page.keyboard.down(key); await page.keyboard.down(key); // repeats
     await page.keyboard.up(key);
