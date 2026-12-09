@@ -913,6 +913,8 @@ function truncatedNote(r, name, n, noun, newestFirst) {
   return r && Array.isArray(r.truncated) && r.truncated.indexOf(name) >= 0 ? h("p", { class: "muted small truncated-note", text: "Showing the " + (newestFirst ? count + " most recent " : "first " + count + " ") + noun + "." }) : null;
 }
 // Show an error next to the control that caused it, and bring it into view.
+// A confirmation closed without acting because what it named changed while it was open.
+var CHANGED_WHILE_ASKING = "That changed while the question was open; nothing was saved.";
 function sectionErr(el, err) { showErr(el, err); try { el.scrollIntoView({ block: "nearest" }); } catch (e) {} }
 
 async function viewWorkspaces() {
@@ -1097,7 +1099,7 @@ async function viewWorkspace(id) {
             : ROLE_RANK_UI[next] < ROLE_RANK_UI[m.role] ? ["Change " + m.label + " to " + ROLE_LABEL[next] + "?", "Agents they connected lose the extra access on their next request.", "Change to " + ROLE_LABEL[next]] : null;
           if (q && !await inlineConfirm(save, controls, q[0], q[1], q[2])) return;
           // The role may have been changed while the confirmation was open: save only what was confirmed.
-          if (sel.value !== next) return;
+          if (sel.value !== next) { showMsg(memMsg, CHANGED_WHILE_ASKING); return; }
           save.disabled = true; sel.disabled = true;
           try { await api("PATCH", "/api/workspaces/" + enc(id) + "/members/" + enc(m.principal_id), { role: next }); toast(m.label + " is now " + ROLE_LABEL[next]); focusAfter = "li.member[data-pid='" + m.principal_id + "'] select"; load(); }
           catch (err) { sectionErr(memMsg, err); sel.value = m.role; save.hidden = true; save.disabled = false; sel.disabled = false; }
@@ -1284,7 +1286,7 @@ function handleForm(ws, onDone) {
       var v = input.value.trim().toLowerCase(); if (!v || v === ws.handle) return;
       if (!await inlineConfirm(btn, btn.closest(".row") || btn, "Change the address to /" + v + "?", "Existing links that start with /" + ws.handle + "/ will stop working. Nobody loses access, and connected agents and apps keep working.", "Change address")) return;
       // The address may have been edited while the confirmation was open: change only to the one it named.
-      if (input.value.trim().toLowerCase() !== v) return;
+      if (input.value.trim().toLowerCase() !== v) { showMsg(msg, CHANGED_WHILE_ASKING); return; }
       btn.disabled = true;
       try { var r = await api("PATCH", "/api/workspaces/" + enc(ws.id), { handle: v }); toast("Address changed to /" + r.handle); projectPaths = {}; onDone(); }
       catch (err) { addrError(input, msg, err); btn.disabled = false; }
@@ -1309,7 +1311,7 @@ function toggleProjectSettings(pid, opener) {
     if (s && s !== slug) {
       if (!await inlineConfirm(save, save.closest(".row") || save, "Change the address to /" + handle + "/" + s + "?", "Existing links to /" + path + " will stop working. Nobody loses access, and connected agents and apps keep working.", "Change address")) return;
       // Title or address edited while the confirmation was open: save only what it was asked about.
-      if (sl.value.trim().toLowerCase() !== s || title.value.trim() !== t) return;
+      if (sl.value.trim().toLowerCase() !== s || title.value.trim() !== t) { showMsg(msg, CHANGED_WHILE_ASKING); return; }
       b.slug = s;
     }
     if (!Object.keys(b).length) { close(); return; }
@@ -1789,7 +1791,7 @@ async function viewProjectReview(pid) {
       if (!await inlineConfirm(applyBtn, applyBtn.closest(".row") || applyBtn, what + others.join(" and ") + " (" + kindNames() + ")?",
         ((target === "required" ? "Their current versions count as reviewed. " : "") + (target === "off" && docs.required ? "Agent edits will go live without approval. " : "") + "Edits already waiting stay pending."), "Save and apply")) return;
       // The choice or the types may have changed while the confirmation was open: apply only what it named.
-      if (picked() !== target || JSON.stringify(chosen()) !== seenKinds) return;
+      if (picked() !== target || JSON.stringify(chosen()) !== seenKinds) { showMsg(smsg, CHANGED_WHILE_ASKING); return; }
       applyBtn.disabled = true;
       try {
         if (!await persist()) return;
@@ -3277,7 +3279,7 @@ async function viewApps() {
             if (gained.length && !await inlineConfirm(b, row, "Give \u201C" + c.display_name + "\u201D new access to " + gained.length + " project(s)?", "The app can use it immediately.", "Give access")) return;
             if (!next.length && c.projects.length && !await inlineConfirm(b, row, "Stop sharing every project with \u201C" + c.display_name + "\u201D?", "It stays connected, with no projects, until you share some or disconnect it.", "Stop sharing")) return;
             // The projects may have been changed while the confirmation was open: save only what it named.
-            if (JSON.stringify(sp.value()) !== seen) return;
+            if (JSON.stringify(sp.value()) !== seen) { showMsg(msg, CHANGED_WHILE_ASKING); return; }
             ev.target.disabled = true;
             try { await api("PUT", "/api/connections/" + enc(c.id) + "/projects", { projects: next }); toast("Projects updated"); load(); }
             catch (err) { showErr(msg, err); ev.target.disabled = false; }
@@ -3729,7 +3731,7 @@ async function viewApiKeys() {
                   var added = next.filter(function (n) { var c = k.projects.find(function (x) { return x.project_id === n.project_id; }); return !c || (c.access === "read" && n.access === "read_write"); });
                   if (added.length && !await inlineConfirm(b, b.closest(".row") || b, "Give \u201C" + k.label + "\u201D new access to " + added.length + " project(s)?", "The app can use it immediately.", "Give access")) return;
                   // The projects may have been changed while the confirmation was open: save only what it named.
-                  if (JSON.stringify(sp.value()) !== seen) return;
+                  if (JSON.stringify(sp.value()) !== seen) { showMsg(msg, CHANGED_WHILE_ASKING); return; }
                   ev.target.disabled = true;
                   try { await api("PUT", "/api/api-keys/" + enc(k.id) + "/scope", { projects: next, confirm_new_access: added.length > 0 }); toast("Access updated"); load(); }
                   catch (err) { showErr(msg, err); ev.target.disabled = false; }
@@ -5242,7 +5244,7 @@ function renderMarkdownEditor(A, data, ui) {
           // Loads the revision the box named, even if the latest text is fetched again while it is open.
           var b = e.currentTarget, conflict = D.conflict, latest = conflict.latest, latestRev = conflict.latestRev;
           if (!await inlineConfirm(b, b.closest(".row") || b, "Discard your text and load the latest server revision?", "Your text in this browser is replaced by rev " + latestRev + " from the server.", "Discard mine and load latest")) return;
-          if (D.conflict !== conflict) return;
+          if (D.conflict !== conflict) { showMsg(cmsg, CHANGED_WHILE_ASKING); return; }
           exitConflict(latest, latestRev);
         } }, "Load latest (discard mine)"),
         h("button", { type: "button", onclick: async function (e) {
@@ -5251,7 +5253,7 @@ function renderMarkdownEditor(A, data, ui) {
           // The revision the box names is the one sent: if the server moved on, the save is refused (409) as before.
           var seenRev = D.conflict.latestRev;
           if (!await inlineConfirm(b, b.closest(".row") || b, "Save your text as a new revision on top of rev " + seenRev + "?", "Rev " + seenRev + " stays in History; your text becomes the latest version.", "Save mine over rev " + seenRev)) return;
-          if (D.conflict !== conflict) return;
+          if (D.conflict !== conflict) { showMsg(cmsg, CHANGED_WHILE_ASKING); return; }
           e.target.disabled = true;
           var body = mine.value;
           try {
