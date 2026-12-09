@@ -592,6 +592,7 @@ function route() {
   if (p[0] === "cli") return viewCliLogin(p[1]);
   if (p[0] === "settings" && p[1] === "publishing") return viewPublishingApps();
   if (p[0] === "settings" && p[1] === "device") return viewDevice();
+  if (p[0] === "settings" && p[1] === "upgraded") return viewUpgraded();
   if (p[0] === "settings" && (p[1] === "account" || !p[1])) return viewAccount();
   if (p[0] === "apps" || (p[0] === "settings" && p[1] === "apps")) return viewApps();
   if (p[0] === "settings" && p[1] === "tokens") return viewTokens();
@@ -5747,13 +5748,14 @@ function fmtDay(s) { var d = s ? new Date(s) : null; return d && !isNaN(d) ? d.t
 // One usage figure: "used / limit" and a bar. A note appears only when it matters (nearly full, at or over the limit).
 var meterSeq = 0;
 function usageMeter(label, x, bytes) {
-  var unlimited = x.limit == null, id = "acct-m-" + (++meterSeq);
+  var unlimited = x.limit == null, id = "acct-m-" + (++meterSeq), short = null;
+  if (Array.isArray(label)) { short = label[1]; label = label[0]; }
   var pct = unlimited ? 0 : x.limit ? Math.min(100, Math.round(100 * x.used / x.limit)) : 100;
   var over = !unlimited && x.used > x.limit, full = !unlimited && x.used >= x.limit;
   var num = function (n) { return bytes ? fmtBytes(n) : Number(n).toLocaleString(); };
   var state = unlimited ? null : over ? "Over the limit; nothing is removed" : full ? "Limit reached" : pct >= 80 ? "Nearly full" : null;
   return h("div", { class: "acct-meter" },
-    h("div", { class: "acct-meter-head" }, h("span", { id: id, text: label }), h("strong", { text: num(x.used) + (unlimited ? " · no limit" : " / " + num(x.limit)) })),
+    h("div", { class: "acct-meter-head" }, h("span", { id: id, title: short ? label : null, "aria-label": short ? label : null, text: short || label }), h("strong", { text: num(x.used) + (unlimited ? " · no limit" : " / " + num(x.limit)) })),
     unlimited ? null : h("span", { class: "meter" + (over ? " full" : full || pct >= 80 ? " near" : ""), role: "meter", "aria-labelledby": id, "aria-valuemin": "0",
       "aria-valuemax": String(x.limit), "aria-valuenow": String(Math.min(x.used, x.limit)), "aria-valuetext": num(x.used) + " of " + num(x.limit) }, h("span", { style: "width:" + pct + "%" })),
     state ? h("small", { class: "acct-state " + (over ? "bad" : "warn") }, icon("alert"), state) : null);
@@ -5840,12 +5842,18 @@ function planCard(acct, ws, list, usage) {
     // A personal workspace has no members or invitations to count.
     if (x && !(ws.personal && (k[0] === "members" || k[0] === "pending_invites"))) meters.append(usageMeter(k[1], x, k[0] === "storage_bytes"));
   });
-  if (ws.personal && acct.owned_workspaces && acct.owned_workspaces.limit != null) meters.append(usageMeter("Shared workspaces you own", acct.owned_workspaces));
+  // Shared workspaces you own is a limit on you (set by your personal workspace's plan), not on this workspace.
+  var yours = ws.personal && acct.owned_workspaces && acct.owned_workspaces.limit != null
+    ? h("div", { class: "acct-yours" }, h("h3", { text: "Your account" }),
+        h("div", { class: "acct-meters" }, usageMeter(["Shared workspaces you own", "Shared workspaces"], acct.owned_workspaces)),
+        h("p", { class: "muted small", text: "Members and invitations belong to shared workspaces, so they show when you pick one above. Each shared workspace has its own plan." }))
+    : null;
   var per = [];
   if (usage.file_bytes && usage.file_bytes.limit != null) per.push(usage.file_bytes.limit ? "files up to " + fmtBytes(usage.file_bytes.limit) : "no file uploads");
   if (usage.items_per_project && usage.items_per_project.limit != null) per.push(Number(usage.items_per_project.limit).toLocaleString() + " documents and files per project");
-  card.append(h("hr"), h("h3", { text: "Usage" }), meters,
+  card.append(h("hr"), h("h3", { text: ws.personal ? "Usage in your personal workspace" : "Usage in " + ws.name }), meters,
     h("p", { class: "muted small", text: "Totals right now, not monthly counts." + (per.length ? " The plan also allows " + per.join(" and ") + "." : "") + " At a limit nothing is removed; you just can't add more." }));
+  if (yours) card.append(yours);
 
   if (buttons.length && !trouble) card.append(h("hr"), actionRow, msg);
   var portal = acts.some(function (a) { return a.id === "portal"; });
@@ -5869,9 +5877,90 @@ function comparePlans(plans, usage, ws) {
     h("tbody", null, rows.map(function (r) {
       return h("tr", null, h("th", { scope: "row", text: r[1] }), plans.map(function (p) { return h("td", { class: p.id === current ? "current" : null, text: planValue(p.limits[r[0]], r[2]) }); }));
     })));
-  var card = acctCard("table", "Compare plans", "Limits for each plan" + (ws.personal ? "" : " of " + ws.name) + ". Moving to a smaller plan never deletes anything: a workspace over a limit stays readable but can't grow.", "acct-compare-h");
-  card.append(h("div", { class: "table-scroll" }, table));
-  return card;
+  var names = plans.map(function (p) { return p.name + (p.price && p.price !== p.name ? " (" + p.price + ")" : ""); }).join(", ");
+  return h("section", { class: "card acct-card acct-compare", "aria-labelledby": "acct-compare-h" },
+    h("details", { id: "acct-compare" },
+      h("summary", null, h("span", { class: "ficon-sm", "aria-hidden": "true" }, icon("table")),
+        h("span", { class: "acct-sum-text" }, h("h2", { id: "acct-compare-h", text: "Compare plans" }), h("span", { class: "muted small", text: names }))),
+      h("p", { class: "muted small", text: "Limits for each plan" + (ws.personal ? "" : " of " + ws.name) + ". Moving to a smaller plan never deletes anything: a workspace over a limit stays readable but can't grow." }),
+      h("div", { class: "table-scroll" }, table)));
+}
+
+// ---------- settings: upgrade confirmation (#/settings/upgraded?ws=<id>) ----------
+// Where the payment provider sends people back after paying. Shown once per workspace and checkout: the page then
+// replaces its own history entry with the Account page, so Back or a reload doesn't show it again. The payment may
+// still be confirming (the provider's webhook can arrive a few seconds after the redirect), so it waits briefly for
+// the plan to change before celebrating, and says so plainly if it hasn't yet. It shows only what the server reports.
+var UPGRADE_SEEN_KEY = "al:upgraded-seen";
+async function viewUpgraded() {
+  var want = (/[?&]ws=([^&]+)/.exec(location.hash) || [])[1], wsId = null;
+  try { wsId = want ? decodeURIComponent(want) : null; } catch (e) {}
+  var session = (/[?&]session=([A-Za-z0-9_]{1,200})/.exec(location.hash) || [])[1] || "";
+  var account = "#/settings/account" + (wsId ? "?ws=" + enc(wsId) : "");
+  var seenKey = (wsId || "") + ":" + session, seen = {};
+  try { seen = JSON.parse(localStorage.getItem(UPGRADE_SEEN_KEY) || "{}") || {}; } catch (e) {}
+  if (!wsId || seen[seenKey]) { location.replace(account); return; }
+  var body = h("div", { class: "acct-page" });
+  body.append(h("div", { class: "card acct-card upg", role: "status" }, h("span", { class: "sr", text: "Confirming your upgrade…" }),
+    h("span", { class: "skel-line wide", "aria-hidden": "true" }), h("span", { class: "skel-line", "aria-hidden": "true" })));
+  shell([{ t: "Settings", href: "#/settings/account" }, { t: "Upgrade" }], body);
+  var acct = null, ws = null, usage = null;
+  try { var r = await Promise.all([api("GET", "/api/account"), api("GET", "/api/workspaces")]); acct = r[0]; ws = (r[1].workspaces || []).filter(function (w) { return w.id === wsId; })[0]; }
+  catch (err) { if (err.status === 401) return; }
+  if (!ws) { location.replace(account); return; }
+  // Wait up to about 20 seconds for the provider's confirmation to reach us.
+  for (var i = 0; i < 8; i++) {
+    try { usage = await api("GET", "/api/workspaces/" + enc(wsId) + "/usage"); } catch (err) { if (err.status === 401) return; usage = null; }
+    var b = usage && usage.billing;
+    if (b && b.plan && b.plan !== "free" && !b.status) break;
+    if (b && b.status) break;
+    await new Promise(function (res) { setTimeout(res, i < 3 ? 1500 : 3000); });
+  }
+  seen[seenKey] = Date.now();
+  try { var keys = Object.keys(seen); if (keys.length > 20) keys.sort(function (a, c) { return seen[a] - seen[c]; }).slice(0, keys.length - 20).forEach(function (k) { delete seen[k]; }); localStorage.setItem(UPGRADE_SEEN_KEY, JSON.stringify(seen)); } catch (e) {}
+  history.replaceState(null, "", location.pathname + location.search + account);
+  body.replaceChildren(upgradedCard(acct, ws, usage, account));
+  var hd = body.querySelector("h1"); if (hd) { hd.tabIndex = -1; hd.focus(); }
+}
+function upgradedCard(acct, ws, usage, account) {
+  var b = usage && usage.billing, plans = (acct && acct.plans) || [];
+  var paid = !!(b && b.plan && b.plan !== "free");
+  var plan = paid ? plans.filter(function (p) { return p.id === b.plan; })[0] : null;
+  var name = paid ? planName(b.plan, plans) : null, where = ws.personal ? "your personal workspace" : ws.name;
+  var done = h("a", { class: "btn", href: account }, "Go to Account"), proj = h("a", { class: "btn secondary", href: "#/workspaces/" + enc(ws.id) }, ws.personal ? "Open your workspace" : "Open " + ws.name);
+  if (!paid || (b.status && b.status !== "trial")) {
+    return h("section", { class: "card acct-card upg pending", "aria-labelledby": "upg-h" },
+      h("span", { class: "upg-mark wait", "aria-hidden": "true" }, icon("refresh")),
+      h("h1", { id: "upg-h", text: "Thanks! We're confirming your payment" }),
+      h("p", { class: "muted", text: "The payment provider hasn't confirmed it to us yet. This usually takes under a minute. Your plan changes on its own once it does, and you'll get a receipt by email. If it still says Free in a few minutes, check Manage billing on the Account page." }),
+      h("div", { class: "row upg-actions" }, done, proj));
+  }
+  // The new plan's limits, each with the smallest plan's number it replaces ("up from"), so they read as limits.
+  var lim = (plan && plan.limits) || {}, base = (plans[0] && plans[0].id !== b.plan && plans[0].limits) || {}, perks = [];
+  var num = function (n) { return Number(n).toLocaleString(); };
+  var perk = function (k, label, fmt) {
+    if (lim[k] == null) return;
+    var was = base[k] != null && base[k] !== lim[k] ? fmt(base[k]) : null;
+    perks.push([fmt(lim[k]), label, was]);
+  };
+  perk("storage_bytes", "of storage", fmtBytes);
+  perk("projects", "projects", num);
+  perk("agents", "connected agents", num);
+  perk("file_bytes", "largest file", fmtBytes);
+  if (!ws.personal) perk("members", "members", num);
+  if (lim.rate_multiplier > 1) perks.push([lim.rate_multiplier + "×", "agent request rate", base.rate_multiplier ? base.rate_multiplier + "×" : null]);
+  return h("section", { class: "card acct-card upg", "aria-labelledby": "upg-h" },
+    h("span", { class: "upg-mark", "aria-hidden": "true" }, icon("check")),
+    h("h1", { id: "upg-h", text: "You're on " + name + "!" }),
+    h("p", { class: "upg-lead" }, h("span", { text: where.charAt(0).toUpperCase() + where.slice(1) + " now has " + name + "'s higher limits." }),
+      b.period_end ? h("span", { class: "upg-when", text: "Renews on " + fmtDay(b.period_end) + "." }) : null),
+    perks.length ? h("h2", { id: "upg-limits-h", class: "upg-sub", text: "Your new limits" }) : null,
+    perks.length ? h("ul", { class: "upg-perks", "aria-labelledby": "upg-limits-h" }, perks.map(function (x) {
+      return h("li", null, h("strong", { text: x[0] }), h("span", { class: "muted", text: x[1] }),
+        x[2] ? h("span", { class: "upg-was", text: "up from " + x[2] }) : null);
+    })) : null,
+    h("p", { class: "muted small", text: "A receipt is on its way to your email. Card details, invoices and cancelling are under Manage billing on the Account page." }),
+    h("div", { class: "row upg-actions" }, done, proj));
 }
 
 // ---------- caret/scroll anchoring across document changes ----------

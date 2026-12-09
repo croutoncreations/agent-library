@@ -674,13 +674,42 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 .acct-notice.info{border-color:var(--line);background:var(--sunk)}
 .acct-meters{display:grid;grid-template-columns:repeat(auto-fill,minmax(13rem,1fr));gap:16px 20px}
 .acct-meter{display:flex;flex-direction:column;gap:6px;font-size:14px;min-width:0}
-.acct-meter-head{display:flex;justify-content:space-between;gap:8px}
+.acct-meter-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;min-width:0}
+.acct-meter-head > span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .acct-meter-head strong{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .acct-meter .meter{max-width:none;margin:0;background:var(--line2)}
 .acct-state{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--muted)}
 .acct-state svg{width:13px;height:13px}
 .acct-state.warn{color:var(--warn)}.acct-state.bad{color:var(--bad)}
 .acct-card > .muted.small{margin:14px 0 0}
+.acct-yours{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.acct-yours .muted.small{margin:10px 0 0}
+.acct-compare{padding:0}
+.acct-compare details{border-top:0;margin:0;padding:0}
+.acct-compare summary{padding:16px 20px;min-height:0;gap:12px;color:var(--fg);align-items:center}
+.acct-compare summary::before{order:3;margin-left:auto;font-size:22px;color:var(--muted)}
+.acct-compare details[open] summary::before{transform:rotate(90deg)}
+.acct-compare summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.acct-sum-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.acct-sum-text h2{margin:0;font-size:17px;font-weight:650;text-transform:none;letter-spacing:0;color:var(--fg)}
+.acct-compare details > p,.acct-compare details > .table-scroll{margin:0 20px 20px}
+.acct-compare details > p{margin-top:0}
+.upg{display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;padding:36px 28px;max-width:40rem;margin:24px auto}
+.upg h1{margin:4px 0 0;font-size:26px}
+.upg h1:focus{outline:none}
+.upg-lead{margin:0;font-size:15.5px;max-width:32rem;display:flex;flex-direction:column;gap:2px}
+.upg-when{color:var(--muted);font-size:14px}
+.upg h2.upg-sub{margin:10px 0 0;font-size:12.5px}
+.upg-was{font-size:12px;color:var(--faint)}
+.upg-mark{width:56px;height:56px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)}
+.upg-mark svg{width:28px;height:28px;stroke:currentColor;fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.upg-mark.wait{background:var(--accent-soft);color:var(--accent)}
+.upg-perks{list-style:none;margin:8px 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:10px;width:100%}
+.upg-perks li{display:flex;flex-direction:column;gap:2px;padding:12px;border:1px solid var(--line);border-radius:var(--r2);background:var(--sunk)}
+.upg-perks strong{font-size:18px;font-variant-numeric:tabular-nums}
+.upg-perks .muted{font-size:13px}
+.upg .muted.small{margin:4px 0 0;max-width:32rem}
+.upg-actions{justify-content:center;margin-top:8px}
 .acct-actions{margin:0}
 .acct-plans{width:100%;font-size:14px}
 .acct-plans th,.acct-plans td{white-space:normal;max-width:none}
@@ -689,7 +718,7 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 .acct-plans .current{background:var(--accent-soft)}
 .acct-plans thead th.current{background:color-mix(in srgb,var(--accent) 14%,var(--sunk))}
 .plan-col{display:flex;flex-direction:column;align-items:flex-start;gap:3px}
-@media (max-width:600px){.acct-card{padding:16px}.acct-plan{flex-wrap:wrap}.acct-actions > button{flex:1 1 100%}}
+@media (max-width:600px){.acct-card{padding:16px}.acct-plan{flex-wrap:wrap}.acct-actions > button{flex:1 1 100%}.acct-compare{padding:0}.acct-compare summary{padding:14px 16px}.acct-compare details > p,.acct-compare details > .table-scroll{margin:0 16px 16px}.upg{padding:28px 18px}.upg-actions > .btn{flex:1 1 100%}}
 /* review gating (src/review/browser.js) */
 .rv-home{margin:0 0 18px}
 .rv-home-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:0 0 6px}
