@@ -8,8 +8,9 @@ import { callbackHost, recordSignup } from "../identity/signup-source.js";
 import { randomToken } from "../identity/jwt.js";
 import { EMAIL_RE, checkEmailPage, consentHopKey, limitSigninStart, startFailure } from "../identity/browser.js";
 import { TURNSTILE_ORIGIN, requireHuman, turnstileSiteKey } from "../identity/turnstile.js";
-import { PASSWORD_MIN, checkPasswordHold, limitPassword, passwordFailure, readCredentials } from "../identity/password.js";
+import { PASSWORD_MIN, checkPasswordHold, limitPassword, passwordFailure, readCredentials, retryPasswordRotation } from "../identity/password.js";
 import { clearSignupCookie, signupLinkLanded, signupRoute, startSignup } from "../identity/signup-wait.js";
+import { ALMOST_DONE, finishTokenHashLink, tokenHashLink } from "../identity/email-link.js";
 import { limitGuard } from "../limits.js";
 import { HttpError } from "../util.js";
 import { __name } from "../runtime.js";
@@ -96,6 +97,9 @@ function servers(origin, appConnect = false) {
   });
   const rs = new OAuthResourceServer({
     resourceMetadata: { resource, authorization_servers: [origin], bearer_methods_supported: ["header"], resource_name: "Agent Library" },
+    // Advertised as the resource's scopes_supported and in the 401 challenge, so RFC 9728 clients (the MCP SDK) ask
+    // for only agentlib:read. That is enough: consent approves read, write and offline_access whatever was asked, and
+    // the owner's per-project Read/Edit choice is the gate (docs/agent-setup.md#scopes).
     requiredScopes: [SCOPES.read],
     validateToken: (env) => (res, token) => as.validateToken(res, token, env),
     handler: { fetch: (req, env, ctx) => handleOAuthMcp(req, env, ctx) }
@@ -365,8 +369,9 @@ function cxPair(name) {
   return `<div class="pair" aria-hidden="true"><span class="av" style="--h:${hue}">${esc(ch)}</span><span class="link"><i></i><i></i><i></i></span><span class="mark lg"></span></div>`;
 }
 // wrap: the chip shows a host, which is never cut off (an ellipsis could hide the real domain at the end).
-function cxChip(kind, icon, text, wrap = false) {
-  return `<span class="chip${kind ? " " + kind : ""}${wrap ? " host" : ""}">${cxIcon(icon)}<span>${text}</span></span>`;
+// title: plain text for the tooltip (escaped here).
+function cxChip(kind, icon, text, wrap = false, title = "") {
+  return `<span class="chip${kind ? " " + kind : ""}${wrap ? " host" : ""}"${title ? ` title="${esc(title)}"` : ""}>${cxIcon(icon)}<span>${text}</span></span>`;
 }
 function cxDate(iso) {
   const d = new Date(iso);
@@ -463,13 +468,16 @@ function clientFacts(d) {
       : t.kind === "verified" ? cxChip("ok", "check", `Verified \u00B7 ${host}`, true)
       : t.kind === "known" ? cxChip("ok", "check", `Known app \u00B7 ${host}`, true)
       : cxChip("warn", "alert", "Name not verified"),
-    cxChip("", "back", `Returns to ${esc(d.redirectHost)}`, true)
+    cxChip("", "back", `Returns to ${esc(d.redirectHost)}`, true, d.redirectUri ?? "")
   ];
+  // The return address is said once, in the chip; its tooltip has the full callback URL. For an app Agent Library can't
+  // vouch for (local, unverified, impersonating) the full URL also stays on the page, since it is what to check.
+  const fullUrl = d.redirectUri && t.kind !== "verified" && t.kind !== "known" ? `<p class="note">Full address <code class="url">${esc(d.redirectUri)}</code></p>` : "";
   const callout = t.kind === "local" ? `<div class="callout warn">${cxIcon("alert")}<div><strong>This sends access to an app on this computer.</strong> Continue only if you just started connecting from it.</div></div>`
     : t.kind === "impersonation" ? `<div class="callout bad risk" role="alert">${cxIcon("alert")}<div><strong>This may not be ${esc(t.brand)}.</strong> It calls itself \u201C${esc(d.clientName)}\u201D, but it would send access to <strong>${host}</strong>, which isn't ${esc(t.brand)}'s.${t.official ? ` The real ${esc(t.brand)} connects from ${esc(t.official)}.` : ""} Don't continue unless you set up this app yourself.</div></div>`
     : t.kind === "unverified" ? `<div class="callout warn">${cxIcon("alert")}<div><strong>Agent Library can't verify this app.</strong> It would send access to <strong>${host}</strong>. Continue only if you just started connecting from ${host} and trust it.</div></div>`
     : "";
-  return `<div class="chips">${chips.join("")}</div>${d.redirectUri ? `<p class="note">Returns to <code class="url">${esc(d.redirectUri)}</code></p>` : ""}${callout}`;
+  return `<div class="chips">${chips.join("")}</div>${fullUrl}${callout}`;
 }
 // The owner's most recent live connection for this exact client_id. Never matched by name: client names are
 // self-asserted, so a look-alike registration must not inherit another app's access or be offered its replacement.
@@ -537,7 +545,7 @@ ${nameField}
 <h3 class="sub">${cxIcon("plus")}${rows ? "Or create a project" : "Create a project to share"}</h3>${wsPick}${fresh}</section>
 ${replace}
 <p class="fine"><strong>Read</strong>: view documents and files (images, PDFs, videos) and their history, and download files. <strong>Edit</strong>: also create and change documents, and upload new files and new versions of files. Comments, trash and settings are never shared.</p>
-${cxBar('<span class="count"><span class="some"><b class="n"></b> selected</span><span class="none">No projects yet \u2014 you can share projects later in Connections</span></span>')}</form>`), consent.headers, status);
+${cxBar(`<span class="count"><span class="some"><b class="n"></b> selected</span><span class="none">${projects.length ? "No projects selected" : "No projects yet"} \u2014 you can share projects later in Connections</span></span>`)}</form>`), consent.headers, status);
 }
 async function appClientFor(env, clientId) {
   if (!acOn(env)) return null;
@@ -717,7 +725,8 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
     }
     catch (e) { const f = startFailure(e); return errorPage(`${f.title}. ${f.msg}`, f.status); }
     const approved = await oauth.approveConsent(req, handle, { scope: [SCOPES.read] });
-    const secrets = { verifier: randomToken(64), nonce: randomToken(32), risk_accepted: risk.state === "accepted", method: picked?.id ?? null };
+    // emailSha256: an email link that comes back with a token hash must be for this address (identity/email-link.js).
+    const secrets = { verifier: randomToken(64), nonce: randomToken(32), risk_accepted: risk.state === "accepted", method: picked?.id ?? null, ...email ? { emailSha256: await sha(email) } : {} };
     const { state, headers } = await oauth.beginUpstream(approved.request, { data: secrets, headers: approved.headers });
     let target;
     try { target = await upstreamFor(env).start({ redirectUri: `${origin}/callback`, state, nonce: secrets.nonce, verifier: secrets.verifier, choice: picked?.id ?? null, email, mayCreateAccount: (e) => mayCreateAccount(env, e) }); }
@@ -738,6 +747,8 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
       await limitPassword(env, req, new URL(req.url).hostname, email, String(form.get("cf-turnstile-response") ?? ""));
       await checkPasswordHold(env, email);
       ident = await up.passwordSignIn({ email, password });
+      // Again after the grant: a hold placed while it ran (a confirmation replacing the password) wins.
+      await checkPasswordHold(env, email);
     } catch (e) {
       if (e instanceof HttpError && e.code === "email_unverified") return errorPage("Confirm your email first: open the confirmation link we sent when you created your account, then try again.", 403);
       const f = passwordFailure(e); return errorPage(`${f.title}. ${f.msg} Go back to try again.`, f.status);
@@ -1005,21 +1016,53 @@ async function sha(v) {
 }
 async function callback(req, env, as, origin) {
   const oauth = as.getOAuthApi(env);
-  const resumed = await oauth.finishUpstream(req);
+  let resumed;
+  // No transaction for this browser (the library says "not started in this browser", which is untrue for a link opened
+  // again after it worked here): the same plain answer as the app host. A used-up consent can't be resumed, so there is
+  // no signed-in shortcut here.
+  try { resumed = await oauth.finishUpstream(req); }
+  catch (e) {
+    if (e instanceof AuthorizationError) return errorPage("This sign-in link may have been opened in a different browser, may have expired, or was already used.");
+    throw e;
+  }
   const url = new URL(req.url);
-  if (url.searchParams.get("error") || !url.searchParams.get("code")) {
+  // An email link with a token hash instead of a code (identity/email-link.js); finishUpstream above already checked
+  // the state, this browser's binding cookie, and used the transaction up.
+  const viaTokenHash = tokenHashLink(env, url);
+  if (!viaTokenHash && (url.searchParams.get("error") || !url.searchParams.get("code"))) {
     resumed.headers.set("location", authorizationErrorRedirect(resumed.request, "access_denied"));
     return new Response(null, { status: 302, headers: resumed.headers });
   }
   let ident;
   try {
-    ident = await upstreamFor(env).finish({ url, redirectUri: `${origin}/callback`, verifier: resumed.data.verifier, nonce: resumed.data.nonce });
+    ident = viaTokenHash ? await finishTokenHashLink(env, url, resumed.data?.emailSha256)
+      : await upstreamFor(env).finish({ url, redirectUri: `${origin}/callback`, verifier: resumed.data.verifier, nonce: resumed.data.nonce });
+    await retryPasswordRotation(env, ident);
   } catch (e) {
+    if (e instanceof HttpError && e.code === "password_not_set") {
+      // The authorization ends here (finishUpstream used it up): say so, and offer the way on (reset in the app).
+      const app = cxAppOrigin(env);
+      return page(ALMOST_DONE.title, cxShell(`<div class="state off"><span class="big" aria-hidden="true">${cxIcon("alert")}</span><h1>${esc(ALMOST_DONE.title)}</h1>
+<p class="lede">Your email is confirmed, but we couldn't finish setting your password, and the connection wasn't completed. Nothing was shared.</p>
+<p class="fine">Start connecting again from ${esc(await almostDoneFrom(oauth, resumed.request))}, and sign in with an email link there. To use a password, set one with Forgot password? first.</p></div>
+${app ? `<div class="bar center"><a class="btnlink primary" href="${esc(app)}/#/reset-password">Set a password</a></div>` : ""}`, false), resumed.headers, 502);
+    }
     console.log("upstream_signin_failed", e?.code ?? "error");
     resumed.headers.set("location", authorizationErrorRedirect(resumed.request, "access_denied", "Sign-in failed"));
     return new Response(null, { status: 302, headers: resumed.headers });
   }
   return signedInConsent(env, oauth, resumed, ident, origin);
+}
+/**
+ * Where "Almost done" sends the person to start connecting again: the app's own host only when the consent page could
+ * vouch for it (verified, known, or a local app); "your app" for an unverified or impersonating one, so the page never
+ * points at a host the person was warned about (or that was never checked).
+ */
+async function almostDoneFrom(oauth, request) {
+  try {
+    const d = await cxDescribe(oauth, request), t = cxTrust(d);
+    return t.kind === "verified" || t.kind === "known" || t.kind === "local" ? d.redirectHost : "your app";
+  } catch { return "your app"; }
 }
 /**
  * After the person signed in on the consent flow (upstream callback, or a password checked in place): map the identity
@@ -1250,6 +1293,15 @@ async function publishConsentPost(req, env, oauth, form, handle, origin) {
   });
   return toClient(redirectTo, approved.headers, new URL(redirectTo).host);
 }
+// The Agent Library mark as logo_uri in the MCP resource's and the authorization server's metadata (both IANA-registered,
+// OpenID Federation 1.0 section 5.2.2), so a client can show it before anyone signs in. The provider emits a fixed set of
+// fields, so it is added to its answer here.
+async function withLogoUri(res, origin) {
+  if (res.status !== 200 || !/^application\/json/i.test(res.headers.get("content-type") ?? "")) return res;
+  const body = await res.json(), headers = new Headers(res.headers);
+  headers.delete("content-length");
+  return new Response(JSON.stringify({ ...body, logo_uri: `${origin}/icons/app-icon-192.png` }), { status: 200, headers });
+}
 async function handleOAuthHost(req, env, ctx, host) {
   configureExtraCallbacks(env);
   const origin = originFor(host);
@@ -1260,6 +1312,8 @@ async function handleOAuthHost(req, env, ctx, host) {
   if (!env.OAUTH_KV) return new Response(JSON.stringify({ error: "temporarily_unavailable" }), { status: 503, headers: { "content-type": "application/json" } });
   try {
     const ip = req.headers.get("cf-connecting-ip") ?? "local";
+    if (req.method === "GET" && (url.pathname === RS_META || url.pathname === "/.well-known/oauth-authorization-server"))
+      return withLogoUri(await (url.pathname === RS_META ? rs : as).fetch(req, env, ctx), origin);
     if (url.pathname === "/authorize") {
       await rateLimit(env, "oauthauthz:" + ip, lim(env, "authorize"));
       if (req.method === "GET") return await authorizeGet(req, env, as, origin);
@@ -1414,6 +1468,8 @@ svg{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:
 .mark.lg{width:44px;height:44px;border-radius:var(--r3);font-size:21px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r3);padding:28px;box-shadow:var(--shadow);animation:rise .28s cubic-bezier(.2,.8,.2,1) both}
 .card:has(.bar){padding-bottom:0;overflow:clip}
+/* A centered action bar (status pages) is not a sticky footer: the card keeps its normal bottom padding under it. */
+.card:has(.bar.center){padding-bottom:28px}
 @keyframes rise{from{opacity:0;transform:translateY(6px)}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .foot{margin:16px 0 0;font-size:12.5px;color:var(--faint);text-align:center;text-wrap:balance}
@@ -1564,7 +1620,7 @@ button.linkbtn:hover{background:none;text-decoration:underline}
 .cx-wait{margin:18px 0 0;text-align:center}
 @media (max-width:400px){.cx-digits{gap:6px}.cx-digits input.cx-digit{width:40px;height:50px;font-size:22px}}
 @keyframes pop{from{transform:scale(.6);opacity:0}}
-@media (max-width:480px){body{justify-content:flex-start;padding-top:max(16px,env(safe-area-inset-top))}.card{padding:22px 18px}.bar{margin:20px -18px 0;padding:12px 18px;flex-wrap:wrap}.count{flex-basis:100%}.bar button{flex:1}h1{font-size:20px}.proj{flex-wrap:wrap}}
+@media (max-width:480px){body{justify-content:flex-start;padding-top:max(16px,env(safe-area-inset-top))}.card{padding:22px 18px}.card:has(.bar.center){padding-bottom:22px}.bar{margin:20px -18px 0;padding:12px 18px;flex-wrap:wrap}.count{flex-basis:100%}.bar button{flex:1}h1{font-size:20px}.proj{flex-wrap:wrap}}
 @media (pointer:coarse){.seg span{min-height:40px;display:flex;align-items:center;justify-content:center;padding:0 12px}.more summary,button,input[type=text],select{min-height:44px}}
 @supports not selector(:has(*)){.fresh optgroup[data-i]{display:block}.newp .seg{opacity:1}.has-prev .fresh h2::after{content:" (used only for Somewhere new)";text-transform:none;letter-spacing:0}.aud{display:block}.count{visibility:hidden}}</style>${body2}`, { status, headers: h });
 };
@@ -1603,4 +1659,4 @@ function setPasswordPage({ handle, email, min, error = null, status = 200, heade
 <form method="post" action="/auth/password"><input type="hidden" name="mode" value="set"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="email" value="${esc(email ?? "")}" autocomplete="username"><label class="fine" for="cx-newpw">New password</label><input id="cx-newpw" name="password" type="password" required minlength="${Number(min)}" maxlength="128" autocomplete="new-password" style="width:100%;min-height:44px;margin:4px 0 12px"><button class="primary" style="width:100%">Save password and sign in</button></form>`, false), headers, status);
 }
 const cxPage = (...a) => page(...a);
-export { MAX_CONN_PROJECTS, SCOPES, _servers, cxErr, cxPage, cxShell, cxStart, esc, watchedBrands, setPasswordPage, cleanConnectionName, handleOAuthHost, liveConnection, livePublisher, originFor, servers, statusPage };
+export { MAX_CONN_PROJECTS, SCOPES, _servers, clientFacts, cxErr, cxGrantPage, cxPage, cxShell, cxStart, esc, watchedBrands, setPasswordPage, cleanConnectionName, handleOAuthHost, liveConnection, livePublisher, originFor, servers, statusPage };

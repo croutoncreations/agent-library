@@ -66,6 +66,11 @@ body.signed-out .side{display:none}
 .crumbs a{color:var(--muted)}.crumbs a:hover{color:var(--fg);text-decoration:none}
 .crumbs [aria-current=page]{color:var(--fg);font-weight:500}
 .crumbs .sep{color:var(--faint);flex:none}
+/* A long path's middle crumbs fold into "…" on a narrow screen (web/app.js.txt: setCrumbs). */
+.crumbs .crumb-gap{display:none;flex:none}
+/* One "…" per width: .gap-wide (481-760px) hides up to the folder before the last two; .gap-narrow (<=480px) one more. */
+@media (max-width:760px){.crumbs .crumb-mid{display:none}.crumbs .sep.crumb-gap,.crumbs .crumb-gap.gap-wide{display:inline-block}}
+@media (max-width:480px){.crumbs .crumb-near,.crumbs .crumb-gap.gap-wide{display:none}.crumbs .crumb-gap.gap-narrow{display:inline-block}}
 .who{position:relative;display:flex;gap:4px;align-items:center;flex:none}
 .acct{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:4px 10px 4px 4px;border-radius:999px;border:1px solid var(--line2);background:var(--card);color:var(--fg);font-weight:500;font-size:14px}
 .acct:hover{background:var(--hover);filter:none}
@@ -198,6 +203,8 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
 small.warn,.warn{color:var(--warn)}
 .tabs{display:flex;gap:4px;overflow-x:auto;margin:0;padding:3px;background:var(--sunk);border-radius:var(--r2);width:fit-content;max-width:100%;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}
+/* Route tab rows (Connections, Settings, project views) wrap rather than hide tabs behind a scrollbar-less scroll. */
+nav.tabs{flex-wrap:wrap}
 .tabs button,.tabs a{white-space:nowrap;display:inline-flex;align-items:center;text-decoration:none;background:transparent;color:var(--muted);border:0;border-radius:6px;min-height:34px;padding:4px 14px;font-weight:500;font-size:14px}
 .tabs button:hover,.tabs a:hover{color:var(--fg);filter:none}
 .tabs button[aria-selected=true],.tabs button[aria-pressed=true],.tabs a[aria-current=page]{background:var(--card);color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.08);font-weight:600}
@@ -365,14 +372,20 @@ section.fs-on .media img,section.fs-on .media video{max-height:calc(100dvh - 160
 .meter{height:6px;border-radius:99px;background:var(--sunk);overflow:hidden;margin:6px 0 12px}.meter span{display:block;height:100%;width:0;background:var(--accent)}.meter.warn span{background:var(--warn)}
 .setting{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:10px 0}.setting .grow{flex:1 1 12rem;min-width:0}.setting small{display:block}
 code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anywhere}
-@media (pointer:coarse){.icon{width:44px;height:44px;min-height:44px}button,.btn{min-height:44px}.tabs button,.tabs a{min-height:44px}.acct{min-height:44px;min-width:44px}}
+@media (pointer:coarse){.icon{width:44px;height:44px;min-height:44px}button,.btn{min-height:44px}.tabs button,.tabs a{min-height:44px}.acct{min-height:44px;min-width:44px}
+ /* Touch: a checkbox is hit through its label (every one has one); breadcrumb links get a 44px row; icon buttons in a
+    row (the Home star) never shrink below their 44px box. */
+ label:has(> input[type=checkbox]){min-height:44px;min-width:44px}
+ .crumbs a{display:inline-block;min-width:44px;line-height:44px;text-align:center}
+ .list li .icon{flex:none}}
+.life-hint{font-size:12.5px}
 /* ---------- mobile: bottom tab bar, compact header ---------- */
 @media (max-width:760px){
  .frame{display:block}
  .side{position:fixed;z-index:30;left:0;right:0;bottom:0;top:auto;height:auto;flex-direction:row;padding:6px max(8px,env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) max(8px,env(safe-area-inset-left,0px));border-right:0;border-top:1px solid var(--line);background:color-mix(in srgb,var(--side) 94%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);overflow:visible}
  .side .brand,.side .grow-space,.side .side-note{display:none}
  .nav{flex-direction:row;flex:1;gap:4px}
- .nav a{flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;gap:2px;min-height:52px;padding:4px 2px;font-size:11.5px;text-align:center}
+ .nav a{flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;gap:2px;min-height:52px;padding:4px 2px;font-size:12px;text-align:center}
  .nav a:has(.short) .full{display:none}.nav .short{display:inline}
  .nav a span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .nav a[aria-current=page]{background:transparent}
@@ -395,7 +408,7 @@ code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anyw
  .list li.link .badge{display:none}
  .list li .ficon-sm,.list li .skel-icon{width:32px;height:32px}
 }
-@media (max-width:360px){.crumbs .sep,.crumbs a{display:none}.page-head .ph-actions > *{flex:1 1 100%}}
+@media (max-width:360px){.crumbs .sep,.crumbs a,.crumbs .crumb-gap.crumb-gap{display:none}.page-head .ph-actions > *{flex:1 1 100%}}
 /* ---------- document reader / editor ---------- */
 .doc-meta{margin:6px 0 0;color:var(--muted);font-size:13.5px;overflow-wrap:anywhere}
 .titlebar + .doc-meta{margin-top:-2px}
@@ -407,6 +420,11 @@ main > .tabs,main > nav.tabs{margin:16px 0 12px}
 .preview h1{font-size:26px;margin-top:.4em}.preview h2{font-size:20px}.preview h3{font-size:17px}
 .preview p,.preview ul,.preview ol,.preview blockquote{margin:0 0 1em}
 .preview blockquote{margin-left:0;padding:2px 0 2px 16px;border-left:3px solid var(--accent-line);color:var(--muted)}
+.preview blockquote > :last-child,.template-preview blockquote > :last-child{margin-bottom:0}
+.preview li > ul,.preview li > ol{margin:0}
+.preview li.task,.template-preview li.task{list-style:none}
+.preview li.task > input,.template-preview li.task > input{margin:0 .45em 0 -1.4em;vertical-align:-.1em}
+.preview hr,.template-preview hr{border:0;border-top:1px solid var(--line2);margin:1.5em 0}
 .preview code{background:var(--sunk);padding:1px 5px;border-radius:var(--r1)}
 .preview a{text-decoration:underline;text-underline-offset:2px}
 /* ---------- Markdown tables: contained horizontal scroll, readable columns, optional cards ---------- */
@@ -591,6 +609,8 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 .proj-addr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-4px 0 14px;color:var(--muted);font-size:13.5px}
 .proj-addr code{font-size:13px;padding:2px 6px;border-radius:6px;background:var(--sunk);overflow-wrap:anywhere}
 .proj-addr .addr-settings{font-size:13.5px;padding:4px 8px}
+.proj-addr-label{font-size:12px;font-weight:600;color:var(--muted)}
+.proj-addr-hint{flex-basis:100%;font-size:12.5px;color:var(--muted)}
 .addr-input{display:flex;align-items:center;gap:2px;min-width:0}
 .addr-input input{flex:1;min-width:0}
 .addr-input .muted{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:50%}
@@ -761,7 +781,8 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 /* nested folders (web/app.js.txt: fdPanel) */
 .fd-panel{margin:0 0 12px}
 .fd-actions{position:relative;margin:0 0 8px}
-.fd-group{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 6px 6px 12px;border:1px solid var(--line2);border-radius:var(--r3);background:var(--card)}
+/* A toolbar: plain label then buttons, no box (a bordered box made the label look like a button). */
+.fd-group{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0;border:0;background:transparent}
 .fd-label{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-right:6px}
 .fd-group button{min-height:34px;padding:6px 12px}
 .fd-menu-btn{display:none}
@@ -772,7 +793,7 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 .fd-sub .badge{opacity:.8}
 @media (max-width:760px){
   .fd-menu-btn{display:inline-flex;gap:8px;align-items:center}
-  .fd-group{display:none;position:absolute;left:0;top:calc(100% + 6px);z-index:20;min-width:14rem;flex-direction:column;align-items:stretch;gap:2px;padding:6px;box-shadow:var(--pop)}
+  .fd-group{display:none;position:absolute;left:0;top:calc(100% + 6px);z-index:20;min-width:14rem;flex-direction:column;align-items:stretch;gap:2px;padding:6px;border:1px solid var(--line2);border-radius:var(--r3);background:var(--card);box-shadow:var(--pop)}
   .fd-actions.open .fd-group{display:flex}
   .fd-label{display:none}
   .fd-group button{justify-content:flex-start;width:100%;border:0;background:transparent;min-height:44px;font-weight:500}
@@ -829,6 +850,9 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 @media (prefers-reduced-motion:no-preference){.onb-wait .spinner{animation:onb-spin .9s linear infinite}}
 @keyframes onb-spin{to{transform:rotate(360deg)}}
 .onb-alt{margin-top:14px;font-size:14px}
+.connect-steps{margin:12px 0;padding-left:20px;display:flex;flex-direction:column;gap:6px}
+.connect-trouble{margin-top:8px}
+.connect-trouble ul{margin:4px 0 10px;padding-left:20px;display:flex;flex-direction:column;gap:6px}
 .onb-alt summary{cursor:pointer;color:var(--muted)}
 .onb-foot{margin-top:8px}
 .onb-home{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px}
@@ -849,3 +873,9 @@ button.cx-go{font-size:16px;padding:12px 22px;min-height:48px}
 .cx-done{text-align:center;padding:20px 8px}
 .cx-done-icon{display:inline-flex;width:56px;height:56px;border-radius:50%;align-items:center;justify-content:center;background:var(--ok-bg);color:var(--ok);margin-bottom:6px}
 .cx-done-icon svg{width:30px;height:30px;stroke:currentColor;fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+/* In-page confirmation (web/app.js.txt: inlineConfirm) */
+.inline-confirm{flex-basis:100%;width:100%;margin:8px 0;padding:12px 14px;border:1px solid var(--line2);border-radius:var(--r3);background:var(--card)}
+.inline-confirm p{margin:0 0 8px}
+.inline-confirm .row{margin:0}
+.inline-confirm.go-right .row{justify-content:flex-end}
+.inline-confirm.go-stack .row{flex-direction:column;align-items:flex-start}

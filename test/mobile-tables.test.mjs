@@ -38,10 +38,10 @@ test("renderer: pipes inside inline code don't split cells; extra cells are drop
   assert.equal(renderMarkdown("| h |\n|---|\n| v |\nafter"), '<table><thead><tr><th scope="col">h</th></tr></thead><tbody><tr><td>v</td></tr></tbody></table>\n<p>after</p>');
 });
 
-test("renderer: things that are not GFM tables stay paragraphs (column-count mismatch, no delimiter row, setext-like ---)", () => {
+test("renderer: things that are not GFM tables stay paragraphs (column-count mismatch, no delimiter row); text above --- is a setext h2", () => {
   assert.equal(renderMarkdown("| a | b |\n|---|---|---|\n| 1 | 2 |"), "<p>| a | b | |---|---|---| | 1 | 2 |</p>");
   assert.equal(renderMarkdown("a | b\nc | d"), "<p>a | b c | d</p>");
-  assert.equal(renderMarkdown("text\n---\nmore"), "<p>text --- more</p>");
+  assert.equal(renderMarkdown("text\n---\nmore"), "<h2>text</h2>\n<p>more</p>");
 });
 
 test("renderer: no raw HTML or unsafe links can come out of a table cell", () => {
@@ -86,7 +86,7 @@ test("renderer: multiline cells — <br>, <br/>, <br /> (any case) become line b
     '<a href="https://e.com" rel="noopener noreferrer nofollow" target="_blank">link</a> <br><code>code | pipe</code> <br>pipe | esc');
   // Literal code keeps the text; a backslash-escaped <br> stays text.
   assert.equal(cell("`a<br>b`"), "<code>a&lt;br&gt;b</code>");
-  assert.equal(cell("one\\<br>two"), "one\\&lt;br&gt;two");
+  assert.equal(cell("one\\<br>two"), "one&lt;br&gt;two", "the backslash escape is consumed (GFM); the break stays text");
   // An unclosed backtick is plain text (as in paragraphs), so breaks after it still count; a closed span is code.
   assert.equal(cell("`a<br>b"), "`a <br>b");
   assert.equal(cell("`a<br>b` c<br>d"), "<code>a&lt;br&gt;b</code> c <br>d");
@@ -112,7 +112,7 @@ test("renderer: only the exact break token is honored — other tags and attribu
     ["<bra>", "&lt;bra&gt;"], ["<b>bold</b>", "&lt;b&gt;bold&lt;/b&gt;"], ["a<br", "a&lt;br"], ["</br>", "&lt;/br&gt;"],
     ["<script>x</script><br>y", "&lt;script&gt;x&lt;/script&gt; <br>y"],
     ['<img src=x onerror=alert(1)><br><a href="javascript:x">j</a>', '&lt;img src=x onerror=alert(1)&gt; <br>&lt;a href=&quot;javascript:x&quot;&gt;j&lt;/a&gt;'],
-    ["[x](javascript:alert(1))<br>ok", "x) <br>ok"],
+    ["[x](javascript:alert(1))<br>ok", "x <br>ok"],
   ]) assert.equal(cell(md), want, md);
   const all = renderMarkdown("| <br onclick=x> | <svg onload=x><br>ok |\n|---|---|\n| <iframe src=x><br/> | <BR > |");
   assert.doesNotMatch(all.replace(/<br>/g, ""), /<(?!\/?(table|thead|tbody|tr|th|td|code|a|strong|em)\b)[a-z]/i, "no tag other than table parts and <br>");
@@ -217,8 +217,10 @@ test("keyboard + screen reader: scroll region is focusable and labelled; arrow k
   assert.equal(desc.label, "Table: Repo, CI, Auto-merge, …");
   assert.match(desc.described, /7 columns/);
   for (let n = 0; n < 6; n++) await page.keyboard.press("ArrowRight");
-  await new Promise((r) => setTimeout(r, 300));
-  assert.ok(await page.evaluate(() => document.activeElement.scrollLeft) > 0, "arrow keys scroll the focused table");
+  // Arrow-key scrolling may be smooth (animated), so wait for the scroll position to move rather than a fixed time.
+  // If the keys don't scroll the region, scrollLeft stays 0 and this fails at the timeout.
+  await page.waitForFunction(() => document.activeElement.classList.contains("table-scroll") && document.activeElement.scrollLeft > 0, { timeout: 5000 })
+    .catch(async (e) => assert.fail(`arrow keys scroll the focused table (scrollLeft ${await page.evaluate(() => document.activeElement.scrollLeft)}): ${e.message}`));
   const cdp = await page.createCDPSession();
   const { nodes } = await cdp.send("Accessibility.getFullAXTree");
   const roles = new Set(nodes.map((n) => n.role && n.role.value));
@@ -324,4 +326,33 @@ test("code blocks: each fenced block gets a labelled copy button that copies exa
     assert.deepEqual(errors, []);
     await ctx.close();
   }
+});
+
+test("GFM blocks in the real preview: disabled task boxes, visible hr, nested lists inside items, quote paragraphs, no CSP errors", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  const md = "- [ ] open _task_\n- [x] done\n\n---\n\n5. five\n   - nested\n6. six\n\n> one\n>\n> two\n\nsee https://example.com/a_b.";
+  const id = (await owner.req("POST", "/api/projects/tables/artifacts", { title: "Synthetic GFM blocks", body: md })).body.artifact_id;
+  const ctx = await browser.createBrowserContext(); const page = await ctx.newPage();
+  const errors = []; page.on("pageerror", (e) => errors.push(e.message)); page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  await page.setViewport(PIXEL9);
+  const [cn, cv] = owner.cookie.split("="); await page.setCookie({ name: cn, value: cv, url: h.appUi });
+  await page.goto(`${h.appUi}/#/p/tables/a/${id}`); await page.waitForSelector(".preview li.task");
+  const r = await page.evaluate(() => {
+    const pv = document.querySelector(".preview"), boxes = [...pv.querySelectorAll("li.task > input[type=checkbox]")];
+    const hr = pv.querySelector("hr"), ol = pv.querySelector("ol"), bq = pv.querySelector("blockquote");
+    boxes[0].click();
+    return { boxes: boxes.map((b) => [b.disabled, b.checked]), marker: getComputedStyle(pv.querySelector("li.task")).listStyleType,
+      boxInside: boxes.every((b) => b.getBoundingClientRect().left >= pv.getBoundingClientRect().left),
+      hr: parseFloat(getComputedStyle(hr).borderTopWidth), olStart: ol.start, nested: ol.querySelector(":scope > li > ul > li")?.textContent,
+      items: [...ol.children].map((li) => li.firstChild.textContent.trim()), quote: [...bq.children].map((p) => p.tagName + ":" + p.textContent),
+      link: pv.querySelector("a[href='https://example.com/a_b']")?.textContent, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+  });
+  assert.deepEqual(r.boxes, [[true, false], [true, true]], "disabled; clicking does not toggle");
+  assert.equal(r.marker, "none"); assert.ok(r.boxInside, "checkbox stays inside the preview");
+  assert.ok(r.hr >= 1, "hr is visible");
+  assert.equal(r.olStart, 5); assert.deepEqual(r.items, ["five", "six"]); assert.equal(r.nested, "nested");
+  assert.deepEqual(r.quote, ["P:one", "P:two"]);
+  assert.equal(r.link, "https://example.com/a_b");
+  assert.equal(r.overflow, 0);
+  assert.deepEqual(errors, []);
+  await ctx.close();
 });

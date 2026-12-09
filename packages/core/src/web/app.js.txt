@@ -227,6 +227,9 @@ ApiError.prototype = Object.create(Error.prototype);
 
 async function api(method, path, body, opt) {
   opt = opt || {};
+  // A renewal sets the new session cookie before it has the new CSRF token: wait for it, so this request is not sent
+  // with the new cookie and the old token (403 csrf). The renewal's own requests pass noAuthRedirect.
+  if (renewing && !opt.noAuthRedirect) await renewing;
   var headers = Object.assign({}, opt.headers || {});
   if (body !== undefined && !opt.raw) headers["content-type"] = "application/json";
   if (method !== "GET" && method !== "HEAD" && S.csrf) headers["x-csrf-token"] = S.csrf;
@@ -352,21 +355,37 @@ function setCrumbs(items) {
   // No empty "Breadcrumb" landmark (sign-in); the element keeps its layout space.
   if (items.length) { crumbsEl.removeAttribute("role"); crumbsEl.setAttribute("aria-label", "Breadcrumb"); }
   else { crumbsEl.setAttribute("role", "presentation"); crumbsEl.removeAttribute("aria-label"); }
+  // A long path (a document deep in folders) keeps its first crumb, the last folder and the current page on a narrow
+  // screen (the folder before that too, from 481px); the ones between fold into "…" there (CSS: .crumb-mid,
+  // .crumb-near, .crumb-gap), so 44px touch links fit beside the account button. Each crumb owns the separator before
+  // it, so hidden ones take theirs along. The "…" is a link up to the nearest folder it hides (one per width).
+  var n = items.length, long = n > 4;
+  function gapLink(it, cls) {
+    return it && it.href ? h("a", { href: it.href, class: "crumb-gap " + cls, title: it.t, "aria-label": "Up to " + it.t, text: "…" }) : h("span", { class: "crumb-gap " + cls, "aria-hidden": "true", text: "…" });
+  }
   items.forEach(function (it, i) {
-    if (i) crumbsEl.append(h("span", { class: "sep", "aria-hidden": "true", text: "/" }));
-    var last = i === items.length - 1;
+    var mid = long && i > 0 && i < n - 3, near = long && i > 0 && i === n - 3;
+    if (long && i === 1) crumbsEl.append(h("span", { class: "sep crumb-gap", "aria-hidden": "true", text: "/" }), gapLink(items[n - 4], "gap-wide"), gapLink(items[n - 3], "gap-narrow"));
+    var hide = mid ? " crumb-mid" : near ? " crumb-near" : "";
+    if (i) crumbsEl.append(h("span", { class: "sep" + hide, "aria-hidden": "true", text: "/" }));
+    var last = i === n - 1;
     // The current page is plain text (not a link); earlier crumbs stay navigable.
-    crumbsEl.append(it.href && !last ? h("a", { href: it.href, text: it.t, title: it.t }) : h("span", { text: it.t, title: it.t, "aria-current": last ? "page" : null }));
+    var el = it.href && !last ? h("a", { href: it.href, text: it.t, title: it.t }) : h("span", { text: it.t, title: it.t, "aria-current": last ? "page" : null });
+    if (hide) el.className = hide.trim();
+    crumbsEl.append(el);
   });
 }
 // ---------- primary navigation (sidebar on desktop, bottom tab bar on mobile) ----------
 var NAV = [["home", "Home", "#/", "home"], ["projects", "Projects", "#/projects", "folder"], ["workspaces", "Workspaces", "#/workspaces", "users", "Spaces"], ["connections", "Connections", "#/settings/apps", "plug", "Apps"], ["settings", "Settings", "#/settings/account", "settings"]];
 function navSection() {
+  if (routeNotFound) return null;
   var p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (p[0] === "projects" || p[0] === "p") return "projects";
   if (p[0] === "workspaces" || p[0] === "invite") return "workspaces";
   if (p[0] === "apps" || (p[0] === "settings" && ["apps", "publishing", "api-keys", "tokens"].indexOf(p[1]) >= 0)) return "connections";
   if (p[0] === "settings") return "settings";
+  // Search has no sidebar entry; its breadcrumb (Home / Search) marks the page, so no sidebar item claims to be current.
+  if (p[0] === "search") return null;
   return "home";
 }
 function setNav() {
@@ -427,6 +446,64 @@ function pageHead(title, opts) {
     opts.actions ? h("div", { class: "ph-actions" }, opts.actions) : null);
 }
 // Purposeful empty/error state with a supported next step.
+// In-page confirmation (instead of window.confirm), like the inline danger-zone confirms: a labelled group placed
+// after `after`, focus on the confirm button, Escape or Cancel closes it and returns focus to `opener`. Resolves true
+// only when confirmed. Opening another one closes the previous (resolving it false).
+var inlineConfirmSeq = 0, inlineConfirmOpen = null;
+function inlineConfirm(opener, after, title, text, goLabel) {
+  if (inlineConfirmOpen) inlineConfirmOpen(false, true);
+  return new Promise(function (resolve) {
+    var id = "inline-confirm-" + (++inlineConfirmSeq);
+    var go = h("button", { type: "button", class: "confirm-go" }, goLabel);
+    var cancel = h("button", { type: "button", class: "secondary" }, "Cancel");
+    var box = h("div", { class: "inline-confirm", role: "group", "aria-labelledby": id + "-t", "aria-describedby": id + "-d" },
+      h("p", { id: id + "-t", class: "inline-confirm-title" }, h("strong", { text: title })), h("p", { id: id + "-d", class: "muted small", text: text }),
+      h("div", { class: "row" }, go, cancel));
+    function done(ok, quiet) {
+      if (!box.isConnected && inlineConfirmOpen !== done) return;
+      box.remove(); if (inlineConfirmOpen === done) inlineConfirmOpen = null;
+      // Cancelled: a view that deferred a redraw while the confirmation was open runs it now. (Confirmed: the
+      // caller acts on it and reloads the view itself.)
+      if (!ok) after.dispatchEvent(new CustomEvent("inlineconfirmclosed", { bubbles: true }));
+      var k = S.cleanups.indexOf(onLeave); if (k >= 0) S.cleanups.splice(k, 1);
+      if (!ok && !quiet && opener && opener.isConnected) opener.focus();
+      resolve(ok);
+    }
+    function onLeave() { done(false, true); }
+    S.cleanups.push(onLeave);
+    inlineConfirmOpen = done;
+    // A held key can't answer the box it opened: the key-repeat of the Enter that opened it lands on the focused
+    // confirm button, so repeated keydowns don't activate the buttons. (Space clicks on keyup only if a keydown on the
+    // button armed it; a repeated Space keydown would arm it, so it is refused the same way.)
+    box.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); return; }
+      if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+    });
+    go.addEventListener("click", function () { done(true); });
+    cancel.addEventListener("click", function () { done(false); });
+    var was = opener && opener.isConnected ? opener.getBoundingClientRect() : null;
+    after.after(box);
+    go.focus();
+    // A second tap where the opener was must not confirm. A box that grows a card stuck to the bottom of the screen
+    // (the review decision on a phone) moves the card's content up, which can put the confirm button there: then the
+    // buttons move: Cancel first (DOM order, so Tab order matches), then both to the right end, until that place holds
+    // Cancel or nothing. Last (a full-width opener, or a confirm label as wide as the row): Cancel above the confirm
+    // button in a column, the confirm button pushed clear of that place by a margin: below it in a page that grows
+    // downward, else (a card held at the bottom of the screen) above it.
+    var under = function () { return was && overlaps(was, go.getBoundingClientRect()); };
+    if (under()) go.before(cancel);
+    if (under()) box.classList.add("go-right");
+    if (under()) go.after(cancel);
+    if (under()) {
+      go.before(cancel); box.classList.remove("go-right"); box.classList.add("go-stack");
+      var g = go.getBoundingClientRect();
+      if (under()) go.style.marginTop = Math.ceil(was.bottom + 8 - g.top) + "px";
+      if (under()) { go.style.marginTop = ""; go.style.marginBottom = Math.ceil(g.bottom - (was.top - 8)) + "px"; }
+    }
+  });
+}
+// a and b overlap, with a padded by 8px on each side (a tap near an edge still counts).
+function overlaps(a, b) { return a.left - 8 < b.right && b.left < a.right + 8 && a.top - 8 < b.bottom && b.top < a.bottom + 8; }
 function stateBox(kind, iconName, title, text, actions) {
   return h("div", { class: "state" + (kind === "error" ? " error" : ""), role: kind === "error" ? "alert" : null },
     h("span", { class: "st-icon", "aria-hidden": "true" }, icon(iconName)), h("h3", { text: title }), text ? h("p", { text: text }) : null,
@@ -470,9 +547,13 @@ var projectAccess = {};
 var projectPaths = {};
 function noteProjects(list) { (list || []).forEach(function (p) { if (p.path) projectPaths[p.id] = p.path; projectTitles[p.id] = p.title; projectAccess[p.id] = { role: p.role || "owner", can_write: p.can_write !== false, workspace_id: p.workspace_id, read_only_reason: p.read_only_reason || null }; }); }
 function canWrite(pid) { var a = projectAccess[pid]; return !a || a.can_write; }
+// One /api/projects request at a time: callers that need access at once (a view and its upload help) share it.
+var projectAccessLoad = null;
 async function ensureProjectAccess(pid) {
   if (projectAccess[pid]) return projectAccess[pid];
-  try { noteProjects((await api("GET", "/api/projects")).projects); } catch (e) {}
+  if (!projectAccessLoad) projectAccessLoad = api("GET", "/api/projects").then(function (r) { noteProjects(r.projects); }, function () {})
+    .then(function () { projectAccessLoad = null; });
+  await projectAccessLoad;
   return projectAccess[pid] || null;
 }
 // Unsaved text from before access became view-only: readable, copyable, discardable; never saved.
@@ -501,6 +582,7 @@ function projCrumbs(pid, extra) {
 
 function route() {
   runCleanups(false);
+  routeNotFound = false;
   var t = document.querySelector(".toast"); if (t) t.hidden = true;
   focusMain();
   var p = location.hash.replace(/^#\/?/, "").replace(/\?.*$/, "").split("/").filter(Boolean).map(decodeURIComponent);
@@ -530,7 +612,16 @@ function route() {
   if (p[0] === "workspaces" && p[1]) return viewWorkspace(p[1]);
   if (p[0] === "workspaces") return viewWorkspaces();
   if (p[0] === "invite") return viewInvite(p[1] || "");
-  return viewHome();
+  // Home: "#/", "", a non-route fragment (the skip link's "#app") and the sign-up/reset links a signed-in person lands on.
+  if (!p.length || location.hash.indexOf("#/") !== 0 || PW_MODES["#/" + p.join("/")]) return viewHome();
+  return viewNotFound();
+}
+// A mistyped or stale in-app address: say so instead of showing Home as if it had worked. No sidebar item is current.
+var routeNotFound = false;
+function viewNotFound() {
+  routeNotFound = true;
+  shell([{ t: "Home", href: "#/" }, { t: "Page not found" }], stateBox("", "search", "Page not found",
+    "There's nothing at this address in your library. The link may be mistyped or out of date.", h("a", { class: "btn secondary", href: "#/" }, icon("home"), "Go to Home")));
 }
 
 // "#/p/<workspace>%2F<project>/…" (from an address link): find the project's id among the projects this person can
@@ -1045,7 +1136,8 @@ async function viewWorkspace(id) {
       d.invites.forEach(function (i) {
         pending.append(h("li", null, h("div", { class: "grow" }, h("strong", { text: i.email }), h("small", { class: "muted", text: ROLE_LABEL[i.role] + " · expires " + fmtDate(i.expires_at) })),
           h("button", { type: "button", class: "danger secondary", onclick: async function (e) {
-            if (!confirm("Cancel the invitation for " + i.email + "? The link you sent stops working.")) return;
+            var b = e.currentTarget;
+            if (!await inlineConfirm(b, b, "Cancel the invitation for " + i.email + "?", "The link you sent stops working.", "Cancel invitation")) return;
             e.target.disabled = true;
             try { await api("POST", "/api/workspaces/" + enc(id) + "/invites/" + enc(i.id) + "/revoke", {}); toast("Invitation cancelled"); focusAfter = "h2#pending-h"; load(); }
             catch (err) { sectionErr(invMsg, err); e.target.disabled = false; }
@@ -1244,13 +1336,15 @@ function projectDeleteZone(pid, msg) {
 }
 // Shown once after creating an invitation. Like secretBox: copy can fail (plain HTTP, denied permission).
 function inviteLinkBox(box, r, onDone) {
-  // Hosted emails the link; the page says whether that worked, and always offers the link too.
+  // Hosted emails the link; the page says whether that worked, and always offers the link too. email_failed carries no
+  // reason: the mail hook failed, or (hosted only) the service stopped emailing one address for the day. The message
+  // must be true on every installation, so the limit is only a possibility.
   var until = new Date(r.expires_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   var rules = "It works once, only for someone signed in as " + r.email + ", until " + until + ". You won't see it again.";
   var first = r.emailed ? "We've emailed this invitation to " + r.email + ". You can also send the link yourself."
     : r.email_failed ? "" : "Send this link to " + r.email + ".";
   var note = h("span", { class: "muted small", id: "invite-link-note" }, first, first ? h("br") : null, rules);
-  var failed = r.email_failed ? h("div", { class: "callout warn", role: "alert", style: "margin:8px 0" }, icon("alert"), h("div", { text: "We couldn't email this invitation. Copy the link below and send it yourself." })) : null;
+  var failed = r.email_failed ? h("div", { class: "callout warn", role: "alert", style: "margin:8px 0" }, icon("alert"), h("div", { text: "This invitation couldn't be emailed (some services limit how many invitations go to one address per day). Copy the link below and send it yourself." })) : null;
   var link = h("input", { class: "token", type: "text", readOnly: true, value: r.accept_url, "aria-label": "Invitation link", "aria-describedby": "invite-link-note" });
   box.replaceChildren(h("p", null, h("strong", { text: "Invitation for " + r.email + " (" + ROLE_LABEL[r.role] + ")" }), h("br"), failed, note), link,
     h("div", { class: "row" }, h("button", { type: "button", onclick: function () {
@@ -1351,7 +1445,7 @@ async function viewSearch() {
           !r.indexed_body ? h("p", { class: "muted small", text: "Title match only · No indexed body" }) : null));
       });
       cursor = result.next_cursor; more.hidden = !result.has_more;
-      status.textContent = list.children.length ? (requested.some ? "Nothing has all of those words. Showing documents with some of them: " : "") + list.children.length + " results shown" + (result.has_more ? " · More available" : "") : "No matches. Try other words or choose another project.";
+      status.textContent = list.children.length ? (requested.some ? "Nothing has all of those words. Showing documents with some of them: " : "") + list.children.length + (list.children.length === 1 ? " result shown" : " results shown") + (result.has_more ? " · More available" : "") : "No matches. Try other words or choose another project.";
     } catch (e) {
       if (!alive || my !== seq) return;
       status.textContent = "Search couldn't load. " + (e.message || "Try again.");
@@ -1762,6 +1856,8 @@ async function viewProposal(pid, prp) {
     var reject = h("button", { type: "button", class: "danger", onclick: function () { send("reject", false); } }, "Reject");
     var editArea = h("div", { class: "rv-edit", hidden: true });
     function openEditor() {
+      // An open "Reject this proposal?" box belongs to the decision being replaced by the editor: close it.
+      if (inlineConfirmOpen && decideCard.querySelector(".inline-confirm")) inlineConfirmOpen(false, true);
       editArea.hidden = false; editBtn.hidden = true; approve.hidden = true;
       var parts = [h("p", { class: "muted small", text: "Your version is published instead of the proposed one; you'll be shown as its author, with " + p.who + " credited." })];
       if (p.kind !== "binary" && bodyText !== null) {
@@ -1809,7 +1905,18 @@ async function viewProposal(pid, prp) {
     function closeEditor() { editArea.hidden = true; editBtn.hidden = false; approve.hidden = false; reject.hidden = false; decideCard.classList.remove("editing"); editBtn.focus(); }
     async function send(decision, edited) {
       if (busy) return;
-      if (decision === "reject" && !confirm("Reject this proposal?" + (note.value.trim() ? " " + p.who + " will see your note." : " You can add a note for " + p.who + " first."))) return;
+      if (decision === "reject") {
+        // The note sent is read when Reject is confirmed, so the sentence about it follows the note while the box is open.
+        var noteText = function () { return note.value.trim() ? p.who + " will see your note." : "You can add a note for " + p.who + " first."; };
+        var asked = inlineConfirm(reject, reject.closest(".row") || reject, "Reject this proposal?", noteText(), "Reject");
+        var desc = decideCard.querySelector(".inline-confirm [id$='-d']");
+        var onNote = function () { if (desc) desc.textContent = noteText(); };
+        note.addEventListener("input", onNote);
+        var confirmed = await asked;
+        note.removeEventListener("input", onNote);
+        if (!confirmed) return;
+      }
+      if (busy) return;
       var req = { decision: decision, note: note.value.trim() || undefined };
       if (edited) {
         if (editor) { req.body = editor.value; req.expected_revision = p.is_new ? 0 : p.current_revision; }
@@ -1919,18 +2026,33 @@ function rvDocumentUi(A, pid, aid, details, reload) {
   var radios = rvModeRadios("rv-mode-" + aid, cur, function () { sync(); });
   var rmsg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
   var save = h("button", { type: "button", hidden: true, onclick: async function () {
-    var want = picked();
-    if (want === "required" && !confirm("Require review? Version " + A.rev + " counts as reviewed; later edits by apps and agents wait for approval.")) return;
-    if (cur === "required" && want !== "required" && !confirm("Stop requiring review? Edits by apps and agents will go live without approval; edits already waiting stay pending.")) return;
+    // The version the confirmation names is the one sent: if the document moves on while the box is open, the server
+    // refuses (409) instead of recording a review of a version nobody was shown.
+    var want = picked(), seenRev = A.rev;
+    var row = save.closest(".row") || save;
+    if (want === "required" && !await inlineConfirm(save, row, "Require review?", "Version " + seenRev + " counts as reviewed; later edits by apps and agents wait for approval.", "Require review")) return;
+    if (cur === "required" && want !== "required" && !await inlineConfirm(save, row, "Stop requiring review?", "Edits by apps and agents will go live without approval; edits already waiting stay pending.", "Stop requiring review")) return;
+    // The choice may have changed while the confirmation was open: save only what was confirmed.
+    if (picked() !== want) return;
     save.disabled = true;
     try {
-      var r = await api("PUT", A.base + "/review-mode", { mode: want, expected_revision: A.rev });
+      // expected_mode: the mode this page showed (and chose the confirmation by); changed elsewhere, the server refuses.
+      var r = await api("PUT", A.base + "/review-mode", { mode: want, expected_revision: seenRev, expected_mode: cur });
       A.meta.review = r.review_mode === "off" && !(rv && rv.pending_proposals) ? undefined : { mode: r.review_mode, reviewed_revision: r.reviewed_revision, pending_proposals: rv ? rv.pending_proposals : 0 };
       rv = A.meta.review || null; cur = r.review_mode; sync(); out.redraw();
       showMsg(rmsg, "Review is now " + RV_MODE_LABELS[r.review_mode].split(" (")[0].toLowerCase() + "." + (r.review_mode === "off" && rv && rv.pending_proposals ? " Edits already waiting stay pending until you review them." : ""), true);
       if (reload) reload();
     } catch (err) {
-      if (err.status === 409) { showMsg(rmsg, "The document changed (now v" + (((err.data || {}).error || {}).current_revision || "?") + "). Reloaded; check it and try again."); if (reload) reload(); }
+      var e409 = (err.data || {}).error || {};
+      if (err.status === 409 && e409.code === "review_mode_changed") {
+        // Show the mode as it is now (radios and the confirmation that goes with it), not only the message.
+        // The mode comes from the 409 itself: the reload may fail (it keeps the old details quietly).
+        if (reload) await reload();
+        rv = A.meta.review || null; cur = RV_MODES_UI.indexOf(e409.current_mode) >= 0 ? e409.current_mode : rv ? rv.mode : "off";
+        radios.forEach(function (l) { l.firstChild.checked = l.firstChild.value === cur; }); sync();
+        showMsg(rmsg, "Review was changed elsewhere (now " + RV_MODE_LABELS[cur].split(" (")[0].toLowerCase() + "). Check it and try again.");
+      }
+      else if (err.status === 409) { showMsg(rmsg, "The document changed (now v" + (e409.current_revision || "?") + "). Reloaded; check it and try again."); if (reload) reload(); }
       else showErr(rmsg, err);
     } finally { save.disabled = false; }
   } }, "Save review setting");
@@ -2012,7 +2134,7 @@ function rvNewDocReview(pid, kindOf) {
       var want = sel.value, a = "/api/projects/" + enc(pid) + "/artifacts/" + enc(aid);
       try {
         var cur = ((await api("GET", a)).artifact.review || {}).mode || "off";
-        if (cur !== want) await api("PUT", a + "/review-mode", { mode: want, expected_revision: rev || 1 });
+        if (cur !== want) await api("PUT", a + "/review-mode", { mode: want, expected_revision: rev || 1, expected_mode: cur });
       } catch (err) { toast(err.status === 409 ? "Created. The document changed right away, so review wasn't set: set it from Details." : "Created. Review couldn't be set: " + err.message); }
     } };
 }
@@ -2277,8 +2399,8 @@ function onbAgentLogo(a, size) {
 function onbCopyBox(text, label) {
   var m = sectionMsg();
   return h("div", { class: "onb-copy" },
-    h("code", { class: "onb-copy-text", text: text, "aria-label": label }),
-    h("button", { type: "button", class: "secondary", onclick: function () { copyText(text, m); } }, icon("copy"), "Copy"), m);
+    h("code", { class: "onb-copy-text", text: text }),
+    h("button", { type: "button", class: "secondary", "aria-label": "Copy " + label, onclick: function () { copyText(text, m); } }, icon("copy"), "Copy"), m);
 }
 var ONB_STEPS = [["project", "Project ready"], ["agent", "Connect an agent"], ["first_save", "First save"], ["second_agent", "Add another agent"]];
 function onbProgress(steps) {
@@ -2371,8 +2493,9 @@ async function viewWelcome(pick) {
     a.steps.forEach(function (t, i) {
       var li = h("li", null, h("span", { text: t }));
       if (i === 0 && a.directory_url) li.append(" ", h("a", { class: "btn", href: a.directory_url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), "Open " + a.name + " listing"));
-      if (i === 0 && a.command) li.append(onbCopyBox(a.command, a.command_label || "Command"));
-      if (i === 0 && a.message) li.append(onbCopyBox(a.message, "Message for " + a.name));
+      // The label follows "Copy " in the button's name: a file name such as mcp.json stays as written, the default reads "Copy command".
+      if (i === 0 && a.command) li.append(onbCopyBox(a.command, a.command_label && a.command_label !== "Command" ? a.command_label : "command"));
+      if (i === 0 && a.message) li.append(onbCopyBox(a.message, "message for " + a.name));
       if (i === 0 && a.how === "api-key") li.append(" ", h("a", { class: "btn", href: "#/settings/api-keys" }, icon("key"), "Create an API key"));
       ol.append(li);
     });
@@ -2394,7 +2517,7 @@ async function viewWelcome(pick) {
     body.replaceChildren(head(a.name + " is connected", "Now ask it to save something. Every save is kept as a version with the agent's name on it."),
       onbProgress(d.steps), msg,
       h("div", { class: "card onb-card" }, h("div", { class: "onb-card-head" }, a.icon && !a.generic ? onbAgentLogo(a) : null, h("h2", { text: "Try it" })),
-        a.prompt ? [h("p", null, "Send " + a.name + " this:"), onbCopyBox(a.prompt, "Prompt")] : h("p", null, "Save a document with your agent or script, then come back here."),
+        a.prompt ? [h("p", null, "Send " + a.name + " this:"), onbCopyBox(a.prompt, "prompt")] : h("p", null, "Save a document with your agent or script, then come back here."),
         status),
       h("div", { class: "row onb-card-foot" }, h("button", { type: "button", class: "ghost", onclick: drawAnother }, "Skip this")));
     applyRouteFocus();
@@ -2760,15 +2883,18 @@ function dataFilesEnabled(pid) {
     .then(function () { dataFilesOn = true; return true; }, function (e) { if (e.status === 404 || e.status === 400) return false; delete dataFilesP[pid]; return null; });
   return dataFilesP[pid];
 }
-// accept: "all" (new items: media, PDF, CSV, JSON), "binary" (replace a media/PDF file), "csv" or "json" (replace a data file).
+// accept: "all" (new items: any file; media, PDF, CSV and JSON are previewed, anything else is kept as a download),
+// "binary" (replace a media/PDF file), "csv" or "json" (replace a data file). A new upload has no type filter: the server
+// accepts any file (other types are stored as application/octet-stream, download-only), and on phones an accept list
+// hides every other file from the picker.
 function uploadForm(pid, target, onDone, accept, folderId) {
   accept = accept || "binary";
   var msg = h("p", { class: "msg", role: "status" });
-  var file = h("input", { type: "file", "aria-label": "File to upload", accept: accept === "all" ? BINARY_ACCEPT + "," + DATA_ACCEPT.csv + "," + DATA_ACCEPT.json : accept === "binary" ? BINARY_ACCEPT : DATA_ACCEPT[accept] });
+  var file = h("input", { type: "file", "aria-label": "File to upload", accept: accept === "all" ? null : accept === "binary" ? BINARY_ACCEPT : DATA_ACCEPT[accept] });
   var title = target ? null : h("input", { type: "text", placeholder: "Title (defaults to file name)", "aria-label": "Title", maxLength: 200 });
   var btn = h("button", { type: "submit" }, target ? "Upload new version" : "Upload");
   var keys = {}, dataOff = false;
-  if (accept === "all") dataFilesEnabled(pid).then(function (on) { if (on === false) { dataOff = true; file.accept = BINARY_ACCEPT; } });
+  if (accept === "all") dataFilesEnabled(pid).then(function (on) { if (on === false) dataOff = true; });
   var form = h("form", { class: "row", onsubmit: async function (e) {
     e.preventDefault();
     var f = file.files && file.files[0];
@@ -2855,7 +2981,8 @@ async function viewList(pid, trash, fid) {
       doneLoading(list);
       if (reset) list.replaceChildren();
       r.artifacts.forEach(function (a) { list.append(row(a)); });
-      if (reset && !r.artifacts.length && fdInfo && fdInfo.kids.length && !term) { list.hidden = true; }
+      // Only subfolders here: say so under the tabs instead of leaving a blank area (the project isn't empty).
+      if (reset && !r.artifacts.length && fdInfo && fdInfo.kids.length && !term) { list.hidden = true; empty.hidden = false; empty.replaceChildren(h("p", { class: "muted only-folders", text: canWrite(pid) ? "No documents here yet. Open a folder above, or create a document." : "No documents here yet. Open a folder above." })); }
       else if (reset && !r.artifacts.length && fid && !term) { list.hidden = true; empty.hidden = false; empty.replaceChildren(stateBox("", "folder", "This folder is empty", canWrite(pid) ? "Write a document or upload a file here, or create a subfolder." : "Nothing has been added to this folder yet.")); }
       else if (reset && !r.artifacts.length) { list.hidden = true; empty.hidden = false; empty.replaceChildren(emptyFor(term)); }
       cursor = r.next_cursor; more.hidden = !cursor;
@@ -2957,23 +3084,26 @@ async function viewList(pid, trash, fid) {
     // The file size limit is the workspace plan's (usage endpoint: file_bytes); without it, no number.
     var upHelp = h("p", { class: "muted small" }), fileMax = null, dataOn = true;
     function drawUpHelp() {
-      upHelp.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM) or PDF" + (fileMax ? ", up to " + fmtBytes(fileMax).replace(".0 ", " ") : "") + "." + (dataOn ? " CSV or JSON data files (UTF-8), up to 10 MB." : "");
+      upHelp.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM), PDF or other files" + (fileMax ? ", up to " + fmtBytes(fileMax).replace(".0 ", " ") : "") + ". Other file types are kept as downloads (not previewed)" + (dataOn ? ". CSV or JSON data files (UTF-8), up to 10 MB." : ", except CSV and JSON files, which aren't enabled on this installation.");
     }
     drawUpHelp();
     dataFilesEnabled(pid).then(function (on) { if (on === false) { dataOn = false; drawUpHelp(); } });
-    var upWs = projectAccess[pid] && projectAccess[pid].workspace_id;
-    if (upWs) api("GET", "/api/workspaces/" + enc(upWs) + "/usage", undefined, { noAuthRedirect: true })
-      .then(function (u) { fileMax = u && u.file_bytes && u.file_bytes.limit; drawUpHelp(); }, function () {});
+    // The project's workspace may not be known yet (a direct link or reload opens this view first): wait for it.
+    ensureProjectAccess(pid).then(function (acc) {
+      var upWs = acc && acc.workspace_id;
+      if (upWs) return api("GET", "/api/workspaces/" + enc(upWs) + "/usage", undefined, { noAuthRedirect: true })
+        .then(function (u) { fileMax = u && u.file_bytes && u.file_bytes.limit; drawUpHelp(); });
+    }).catch(function () {});
     var upload = h("div", { class: "card", hidden: true }, upHelp, uploadForm(pid, null, function () { load(true); }, "all", fid));
     var keepBtn = h("button", { type: "button", class: "ghost", title: "Save every document and file in this project on this device, and keep them up to date" }, icon("offline"), "Keep offline");
     OFF.get("projects", pid).then(function (p) { if (p) { keepBtn.classList.add("on"); keepBtn.lastChild.textContent = "Kept offline"; } }).catch(function () {});
     keepBtn.addEventListener("click", async function () {
+      // Asked before the button is disabled, so Cancel and Escape can return focus to it.
+      if (keepBtn.classList.contains("on") && !await inlineConfirm(keepBtn, keepBtn, "Stop keeping this project offline?", "Saved copies stay on this device until removed or expired (Settings → Offline).", "Stop keeping offline")) return;
       keepBtn.disabled = true;
       try {
         if (keepBtn.classList.contains("on")) {
-          if (confirm("Stop keeping this project offline? Saved copies stay on this device until removed or expired (Settings → Offline).")) {
-            await OFF.del("projects", pid); keepBtn.classList.remove("on"); keepBtn.lastChild.textContent = "Keep offline"; showMsg(msg, "No longer kept offline.", true);
-          }
+          await OFF.del("projects", pid); keepBtn.classList.remove("on"); keepBtn.lastChild.textContent = "Keep offline"; showMsg(msg, "No longer kept offline.", true);
         } else {
           showMsg(msg, "Saving this project for offline use…", true);
           await OFF.put("projects", { pid: pid, title: projectTitles[pid] || pid, added_at: Date.now(), last_used: Date.now() });
@@ -3007,9 +3137,12 @@ async function viewList(pid, trash, fid) {
   function showAddr() {
     if (trash || !projectPaths[pid]) return;
     var acc = projectAccess[pid], admin = acc && (acc.role === "admin" || acc.role === "owner") && acc.can_write;
-    addr.replaceChildren(h("code", { text: "/" + projectPaths[pid], title: projectUrl(pid) }),
+    // The project's address: its link (<handle>/<slug>), which agents (MCP) and the /v1 API also accept as the project ID (paths.js).
+    addr.replaceChildren(h("span", { class: "proj-addr-label", text: "Address" }),
+      h("code", { text: "/" + projectPaths[pid], title: projectUrl(pid), "aria-describedby": "proj-addr-hint" }),
       copyIcon("link", "Copy project link", function () { return projectUrl(pid); }),
-      admin ? h("button", { type: "button", class: "ghost addr-settings", "aria-expanded": "false", "aria-controls": "proj-settings", onclick: function (e) { toggleProjectSettings(pid, e.currentTarget); } }, icon("settings"), "Project settings") : null);
+      admin ? h("button", { type: "button", class: "ghost addr-settings", "aria-expanded": "false", "aria-controls": "proj-settings", onclick: function (e) { toggleProjectSettings(pid, e.currentTarget); } }, icon("settings"), "Project settings") : null,
+      h("span", { id: "proj-addr-hint", class: "proj-addr-hint", text: "This project's link. Agents and the API also accept it in place of the project ID." }));
     addr.hidden = false;
     if (focusAddrAfterRender) { focusAddrAfterRender = false; var c = addr.querySelector("code"); c.tabIndex = -1; c.focus(); }
   }
@@ -3035,28 +3168,44 @@ function connHead(sub) {
   return pageHead("Connections", { sub: sub || "Apps and keys that can use your library. Signing in to an app never grants access by itself: an app can only use the projects you approved, and you can revoke it at any time." });
 }
 // Safe owner-side comparison; this is a saved grant view, never a remote client probe.
-function connectionSummary(type, id, label, projects, expires, activity, status, checkedAt, ownerNamed) {
+// summaryText (optional) replaces "Connection ID: <id>" when several rows need telling apart (publishing connections).
+function connectionSummary(type, id, label, projects, expires, activity, status, checkedAt, ownerNamed, summaryText) {
   var value = JSON.stringify({ connection: { type: type, id: id, display_label: label, label_source: !ownerNamed && (type === "oauth" || type === "publisher") ? "registered app name (self-reported)" : "owner-assigned label" }, status: status,
     saved_access_checked_at: checkedAt || null, expires_at: expires || null, last_activity_at: activity || null,
     projects: projects, successful_operations: "not measured",
     check: "Saved access checked. Ask the intended client to " + (type === "publisher" ? "GET /v1/app/connection-info" : type === "api_key" ? "GET /v1/connection-info" : "run connection_info") + " and compare IDs. This does not prove the client is connected or test reads, rendering, transfers or writes." }, null, 2);
   var field = h("textarea", { readOnly: true, rows: 9, class: "full-w", "aria-label": "Safe connection summary", value: value });
   var feedback = h("p", { class: "msg", role: "status", "aria-live": "polite" });
-  return h("details", { class: "connection-summary" }, h("summary", { text: "Connection ID: " + id }),
+  return h("details", { class: "connection-summary" }, h("summary", { text: summaryText || "Connection ID: " + id }),
     h("p", { class: "small muted", text: "Saved access checked · successful operations: not measured. Last activity is authentication/request telemetry, not proof of a file operation." }), field,
     h("button", { type: "button", class: "secondary", onclick: function () { field.select(); copyText(value, feedback); } }, icon("copy"), "Copy safe summary"), feedback);
 }
-function connectionHelp() {
+// The first thing on every Connections tab: how to connect an agent (open on Reader apps, where people go to connect
+// one; collapsed on the other tabs), then plain-language troubleshooting (closed). Guided setup (#/welcome) has the
+// full per-agent steps; this is the short version with the address to paste. Wording matches onboarding/agents.js.
+function connectionHelp(open) {
   var base = /^https?:\/\//.test(API_BASE_HINT) ? API_BASE_HINT.replace(/\/v1\/?$/, "") : null;
-  return h("details", { class: "card connection-help" }, h("summary", { text: "Connect or troubleshoot an agent" }),
-    h("p", { text: "Registering an app, signing in, granting project access and making a request from your agent are separate steps." }),
-    h("p", null, "MCP URL: ", h("code", { text: base ? base + "/mcp" : "Unavailable until installation settings load; reconnect and refresh." })),
-    h("p", null, "API base: ", h("code", { text: API_BASE_HINT })),
-    h("p", { text: "ChatGPT: add a connector in Settings → Apps. Claude: add a remote MCP connector. Codex or Cursor: add a remote MCP server in your client's MCP settings. Use the MCP URL above, sign in and select the intended projects." }),
-    h("p", { text: "Ask the intended agent to run connection_info with no arguments. API key clients: GET /v1/connection-info. Publishers: GET /v1/app/connection-info (own destination only). Compare the returned ID with the card below." }),
-    h("p", { text: "Wrong project or ID? Check this connection's project selection or reconnect from the intended client. For an expired or revoked connection, inspect its status here and reconnect. Permission changes use the existing owner controls." }),
-    h("p", { text: "401/403: authentication or permission failure. Offline/network failure: check connectivity, then retry. 5xx: server failure; retry later. None proves an external client's state. Never paste credentials or request headers into chat." }),
-    h("a", { href: "https://github.com/croutoncreations/agent-library/blob/main/docs/agent-setup.md", target: "_blank", rel: "noopener" }, "MCP and API setup guide"));
+  // Steps exist only with an address (MCP_HOST set): each one pastes it.
+  var mcp = base ? base + "/mcp" : null;
+  var steps = mcp ? [["Claude", "Settings → Connectors → Add custom connector. Name it Agent Library and paste the address."],
+    ["ChatGPT", "Settings → Plugins (called Apps in some versions), turn on developer mode, then Create. Paste the address and choose OAuth."],
+    // Commands are <code> (it wraps anywhere, so a long address never widens the page at phone width).
+    ["Codex", ["Run ", h("code", { text: "codex mcp add agent-library --url " + mcp }), ", then ", h("code", { text: "codex mcp login agent-library" }), "."]],
+    ["Cursor and other agents", "Add a remote MCP server in the agent's MCP settings and paste the address."]] : null;
+  return h("details", { class: "card connection-help", open: !!open }, h("summary", { text: "Connect an agent" }),
+    // Without an address (MCP_HOST unset) there is nothing to paste, so no steps; the guided setup link and API keys stay.
+    h("p", { text: (base ? "Add Agent Library to your agent with this address. " : "Agents connect to Agent Library with its MCP address. ") + "The agent opens a sign-in page where you choose which projects it can use, and whether it can only read them or also edit." }),
+    mcp ? onbCopyBox(mcp, "MCP address") : h("p", { class: "muted", text: "This installation hasn't set its MCP address (MCP_HOST). Ask whoever runs it." }),
+    steps ? h("ul", { class: "connect-steps" }, steps.map(function (s) { return h("li", null, h("b", { text: s[0] + ": " }), s[1]); })) : null,
+    h("p", null, "Want step-by-step help for your agent? ", h("a", { href: "#/welcome" }, "Open guided setup"), ". Scripts and bots use an ", h("a", { href: "#/settings/api-keys" }, "API key"), "."),
+    h("details", { class: "connect-trouble" }, h("summary", { text: "Troubleshooting" }),
+      h("ul", null,
+        h("li", null, "Not sure which connection your agent is using? Ask it to run connection_info, then compare the ID it gives with the Connection ID on its card below. Scripts using an API key can call ", h("code", { text: "GET " + (base ? base + "/v1" : "/v1") + "/connection-info" }), "."),
+        h("li", { text: "Agent can't see a project, or can't edit? Use Edit projects on its card. Changes apply on its next request; it doesn't need to reconnect." }),
+        h("li", { text: "Connection says expired or revoked, or the agent gets a sign-in error (401 or 403)? Connect it again from the agent." }),
+        h("li", { text: "Network errors or server errors (5xx)? Check your internet connection and try again in a little while." }),
+        h("li", { text: "Never paste keys, tokens or request headers into a chat." })),
+      h("a", { href: "https://github.com/croutoncreations/agent-library/blob/main/docs/agent-setup.md", target: "_blank", rel: "noopener" }, "MCP and API setup guide")));
 }
 function connCard(o) {
   // o: { name, sub, status, access:[{title, access}], foot:[text], actions:[el], inactive }
@@ -3163,7 +3312,7 @@ async function viewApps() {
     catch (err) { conns.removeAttribute("aria-busy"); if (err.status === 401) return; conns.replaceChildren(stateBox("error", "alert", "Connections couldn't load", (err.status === 0 ? "You appear to be offline." : err.message) + " No access was changed.", h("button", { type: "button", class: "secondary", onclick: load }, icon("refresh"), "Try again"))); }
   }
   showAll.addEventListener("change", function () { if (data) draw(); });
-  shell([{ t: "Connections" }], connHead(), connectionHelp(), settingsTabs("apps"),
+  shell([{ t: "Connections" }], connHead(), connectionHelp(true), settingsTabs("apps"),
     h("div", { class: "callout" }, icon("plug"), h("span", null, h("strong", { text: "Reader apps" }), " read (and, if you allowed it, edit) documents and files in the projects listed on each card. You can change the projects, rename an app, or disconnect it here at any time; project changes apply on its next request. Apps connected before files were available see documents only until you reconnect them. Disconnecting takes effect immediately and doesn't delete any documents.")),
     msg, conns, h("p", null, h("label", { class: "muted small" }, showAll, "Show disconnected and expired")));
   load();
@@ -3214,7 +3363,9 @@ function viewPublishingApps() {
       status:statusBadge(c.disabled?"disabled":active.length?"active":"registered"),inactive:!!c.disabled,
       accessLabel:active.length?"Publishes into:":"Not connected to any project yet. Connect from the app and choose a destination; you approve it on a consent page.",
       access:active.length?active.map(function(p){return {title:projectTitles[p.project_id]||p.project_id,access:(p.folder_id?"own folder":"project root")+(p.shared_edit?" · shared editing":"")};}):undefined,
-      diagnostic: h("div", null, active.map(function(p) { return sharingToggle(c, p); }), pubs.map(function(p) { return connectionSummary("publisher", p.publisher_id, c.display_name, [{ project_id: p.project_id, folder_id: p.folder_id, access: p.shared_edit ? "own files, also editable by people and agents" : "own files only" }], null, null, c.disabled ? "disabled" : p.status, c.checked_at); })),
+      diagnostic: h("div", null, active.map(function(p) { return sharingToggle(c, p); }), pubs.length > 1 ? h("p", { class: "small muted connection-count", text: pubs.length + " connections" + (active.length < pubs.length ? " (" + active.length + " active)" : "") }) : null, pubs.map(function(p) { return connectionSummary("publisher", p.publisher_id, c.display_name, [{ project_id: p.project_id, folder_id: p.folder_id, access: p.shared_edit ? "own files, also editable by people and agents" : "own files only" }], null, null, c.disabled ? "disabled" : p.status, c.checked_at, false,
+        // Each connection says where it publishes and when it was made, so several rows can be told apart.
+        (projectTitles[p.project_id] || p.project_id) + " · " + (p.folder_id ? "own folder" : "project root") + " · connected " + fmtDate(p.created_at) + (p.status === "revoked" ? " (revoked)" : "") + " · ID " + p.publisher_id); })),
       foot:["Callbacks: "+(c.redirect_uris||[]).join(", ")].concat(c.suggested_project||c.suggested_folder?["Suggests: "+(c.suggested_project||"first project")+" / "+(c.suggested_folder||"app name")]:[]).concat(["Registered "+fmtDate(c.created_at)])}),
       h("details",null,h("summary",{text:"Public client ID (not a secret)"}),h("div",{class:"row"},id,h("button",{type:"button",class:"secondary",onclick:function(){id.select();copyText(c.client_id,msg);}},icon("copy"),"Copy"))));
   });}
@@ -3266,7 +3417,8 @@ async function viewTokens() {
           h("small", { class: "muted", text: "Created " + fmtDate(g.created_at) + (g.status === "active" ? " · expires " + fmtDate(g.expires_at) : "") })),
         statusBadge(g.status));
       if (g.status === "active") li.append(h("button", { type: "button", class: "danger", onclick: async function (e) {
-        if (!confirm("Revoke \"" + g.label + "\"? Anything using it loses access immediately.")) return;
+        var b = e.currentTarget;
+        if (!await inlineConfirm(b, b, "Revoke \u201C" + g.label + "\u201D?", "Anything using it loses access immediately.", "Revoke")) return;
         e.target.disabled = true;
         try { await api("PATCH", "/api/projects/" + enc(g.project_id) + "/grants/" + enc(g.id), { revoke: true }); toast("Revoked " + g.label); load(); }
         catch (err) { showErr(msg, err); e.target.disabled = false; }
@@ -3547,7 +3699,8 @@ async function viewApiKeys() {
                 h("button", { type: "button", class: "secondary", onclick: function () { editHost.hidden = true; } }, "Cancel")));
           } }, "Projects"),
           h("button", { type: "button", class: "danger", onclick: async function (e) {
-            if (!confirm("Revoke \"" + k.label + "\"? Anything using it loses access immediately.")) return;
+            var b = e.currentTarget;
+            if (!await inlineConfirm(b, b.closest(".row") || b, "Revoke \u201C" + k.label + "\u201D?", "Anything using it loses access immediately.", "Revoke")) return;
             e.target.disabled = true;
             try { await api("POST", "/api/api-keys/" + enc(k.id) + "/revoke", {}); toast("Revoked " + k.label); load(); }
             catch (err) { showErr(msg, err); e.target.disabled = false; }
@@ -3655,13 +3808,14 @@ async function viewArtifact(pid, aid, initialTab) {
     titleEl.textContent = A.meta.title;
     setCrumbs(projCrumbs(pid, [{ t: A.meta.title }])); fdArtifactCrumbs(pid, A.meta);
   }
-  async function reloadMeta() { try { var r = await api("GET", base); A.meta = r.artifact; fillMeta(); if (A.rvRedraw) A.rvRedraw(); } catch (e) {} }
-  async function patchMeta(fields, okText) {
+  async function reloadMeta() { try { var r = await api("GET", base); A.meta = r.artifact; fillMeta(); if (A.rvRedraw) A.rvRedraw(); if (A.refreshUpdated) A.refreshUpdated(); } catch (e) {} }
+  // expectedMeta: the details version the person confirmed against (default: the one shown now).
+  async function patchMeta(fields, okText, expectedMeta) {
     try {
-      var r = await api("PATCH", base, Object.assign({ expected_meta_version: A.meta.meta_version }, fields), { key: uuid() });
+      var r = await api("PATCH", base, Object.assign({ expected_meta_version: expectedMeta != null ? expectedMeta : A.meta.meta_version }, fields), { key: uuid() });
       if (fDescription) A.meta.template_description = r.template_description;
       A.meta.meta_version = r.meta_version; A.meta.title = r.title; A.meta.folder = r.folder; A.meta.tags = r.tags; A.meta.trashed = r.trashed;
-      fillMeta(); showMsg(metaMsg, okText, true); return r;
+      fillMeta(); if (A.refreshUpdated) A.refreshUpdated(); showMsg(metaMsg, okText, true); return r;
     } catch (err) {
       if (err.status === 409) { showMsg(metaMsg, "Details were changed elsewhere (now version " + (err.data.error.current_meta_version || "?") + "). Reloaded; review and try again."); await reloadMeta(); }
       else showErr(metaMsg, err);
@@ -3674,10 +3828,12 @@ async function viewArtifact(pid, aid, initialTab) {
       h("button", { type: "button", onclick: function () {
         patchMeta({ ...(fDescription ? { template_description: fDescription.value } : {}), title: fTitle.value.trim(), folder: fFolder.value.trim(), tags: fTags.value.split(",").map(function (s) { return s.trim(); }).filter(Boolean) }, "Details saved.");
       } }, "Save details"),
-      h("button", { type: "button", class: "danger", onclick: async function () {
-        if (!confirm("Move \"" + A.meta.title + "\" to trash? History is kept and it can be restored.")) return;
+      h("button", { type: "button", class: "danger", onclick: async function (e) {
+        var b = e.currentTarget, seenMeta = A.meta.meta_version;
+        if (!await inlineConfirm(b, b.closest(".row") || b, "Move \u201C" + A.meta.title + "\u201D to trash?", "History is kept and it can be restored.", "Move to trash")) return;
         if (A.flush) await A.flush();
-        var r = await patchMeta({ trashed: true }, "Moved to trash.");
+        // Details renamed or moved while the box was open: the 409 explains, instead of trashing what wasn't named.
+        var r = await patchMeta({ trashed: true }, "Moved to trash.", seenMeta);
         if (r) location.hash = "#/p/" + enc(pid) + "/trash";
       } }, "Move to trash")),
     h("p", { class: "muted small", text: "ID " + aid + " - " + A.meta.kind }), metaMsg);
@@ -3828,6 +3984,8 @@ async function viewArtifact(pid, aid, initialTab) {
     root.append(msg, list, h("div", { class: "row vh-more" }, more), detail);
     var moreMeta = h("button", { type: "button", class: "secondary", hidden: true }, "Show older details");
     var revs = [], metas = [], cursor = null, metaCursor = null, loading = false, openRev = null, burstSeq = 0;
+    // listDrawn: draw() has run; listLoaded: a first page has arrived (a superseded load keeps it without drawing it).
+    var listDrawn = false, listLoaded = false;
     var BURST_MS = 10 * 60 * 1000;
     function ago(s) {
       var t = Date.parse(s); if (isNaN(t)) return "";
@@ -3888,9 +4046,13 @@ async function viewArtifact(pid, aid, initialTab) {
         current ? h("span", { class: "badge accent", text: "current" }) : null,
         h("button", { type: "button", class: "secondary vh-open", onclick: function () { open(v.rev); } }, current ? "View" : "Compare", h("span", { class: "sr", text: " version " + v.rev }))));
     }
+    // An open restore confirmation that a redraw is about to remove is answered "cancel" (so nothing waits on it).
+    function dropConfirm() { if (inlineConfirmOpen && root.querySelector(".inline-confirm")) inlineConfirmOpen(false, true); }
     function draw() {
+      listDrawn = true;
+      dropConfirm();
       list.replaceChildren(); list.removeAttribute("aria-busy");
-      rvPendingRows(A, pid, function () { rvLoadPending(A, pid, aid).then(function () { draw(); var f = list.querySelector(".rv-load-err button, .rv-pending a.vh-open"); if (f) f.focus(); }); }).forEach(function (li) { list.append(li); });
+      rvPendingRows(A, pid, function () { rvLoadPending(A, pid, aid).then(function () { if (root.querySelector(".inline-confirm")) { loadDeferred = true; return; } draw(); var f = list.querySelector(".rv-load-err button, .rv-pending a.vh-open"); if (f) f.focus(); }); }).forEach(function (li) { list.append(li); });
       if ((A.rvPendingFailed || A.rvPending && A.rvPending.length) && revs.length) list.append(h("li", { class: "group", text: "Versions" }));
       if (!revs.length) { list.append(h("li", { class: "empty", text: "No versions yet." })); return; }
       groups().forEach(function (g) {
@@ -3929,7 +4091,7 @@ async function viewArtifact(pid, aid, initialTab) {
     }
     async function fetchPage(again) {
       var r = await api("GET", base + "/history" + (again && cursor ? "?cursor=" + enc(cursor) : ""));
-      if (again) revs = revs.concat(r.revisions); else { revs = r.revisions; metas = r.meta_versions || []; metaCursor = r.meta_next_cursor || null; }
+      if (again) revs = revs.concat(r.revisions); else { revs = r.revisions; metas = r.meta_versions || []; metaCursor = r.meta_next_cursor || null; listLoaded = true; }
       cursor = r.next_cursor; more.hidden = !cursor;
     }
     moreMeta.onclick = async function () {
@@ -3943,19 +4105,52 @@ async function viewArtifact(pid, aid, initialTab) {
         else moreMeta.focus();
       } catch (err) { showErr(msg, err); }
       finally { loading = false; moreMeta.disabled = false; }
+      runDeferredLoad();
     };
+    // A reload while a restore confirmation is open (History shown again, a review list refresh) would redraw the
+    // list and detail under it and remove it: wait until it is answered (restoring reloads anyway).
+    var loadDeferred = false, loadWaiters = [];
+    // The flag is cleared only when a load actually starts (load() does that), so one asked for during another
+    // load (e.g. "Show older versions") isn't lost: it runs when that load finishes.
+    function runDeferredLoad() { if (loadDeferred && !loading) load(); }
+    root.addEventListener("inlineconfirmclosed", runDeferredLoad);
     async function load(again) {
-      if (loading) return; loading = true; more.disabled = true;
+      if (!again && root.querySelector(".inline-confirm")) { loadDeferred = true; return; }
+      // A full reload asked for while another load runs (e.g. a restore finishing while History is still loading) is
+      // queued, not dropped: it runs once that load ends, and the caller waits for it. At most one is queued.
+      if (loading) { if (!again) { loadDeferred = true; return new Promise(function (res) { loadWaiters.push(res); }); } return; }
+      loading = true; more.disabled = true; if (!again) loadDeferred = false;
       try {
         await Promise.all([again ? null : rvLoadPending(A, pid, aid), fetchPage(again)]);
         // A requested version older than the loaded pages: keep paging until it is loaded (or the history ends).
         while (!again && openRev && cursor && !revs.some(function (x) { return x.rev === openRev; }) && openRev < revs[revs.length - 1].rev) await fetchPage(true);
+        // A confirmation opened while this was loading: draw once it's answered (the deferred load fetches again).
+        if (!again && root.querySelector(".inline-confirm")) { loadDeferred = true; return; }
+        // A full reload was asked for meanwhile (e.g. a restore landed): this answer may predate it, so leave drawing
+        // and opening to that reload, which runs next (below, after finally) with fresh data. Not a return: a return
+        // here would skip that tail.
+        if (again || !loadDeferred) {
+        // A focused restore button (e.g. after Cancel) is rebuilt by the redraw: focus its new copy, not <body>.
+        var f = document.activeElement, metaRow = f && root.contains(f) && f.closest("[data-meta]");
+        var refocus = !f || !root.contains(f) ? null : metaRow ? '[data-meta="' + metaRow.dataset.meta + '"] .vh-side button' : detail.contains(f) && f.textContent === "Restore this version" ? "restore" : null;
         draw();
         if (again) fillPicker();
         if (openRev && !again) await open(openRev, true);
-      } catch (err) { list.removeAttribute("aria-busy"); showErr(msg, err); }
+        if (refocus && (!document.activeElement || document.activeElement === document.body)) {
+          var nb = refocus === "restore" ? [].filter.call(detail.querySelectorAll("button"), function (b) { return b.textContent === "Restore this version"; })[0] : list.querySelector(refocus);
+          if (nb) nb.focus({ preventScroll: true });
+        }
+        }
+      } catch (err) {
+        list.removeAttribute("aria-busy"); showErr(msg, err);
+        // An earlier load got the list but left drawing to this one (superseded): show what it got under the error.
+        if (listLoaded && !listDrawn && !root.querySelector(".inline-confirm")) draw();
+      }
       finally { loading = false; more.disabled = false; }
+      if (loadDeferred && !root.querySelector(".inline-confirm")) return load();
+      settleWaiters();
     }
+    function settleWaiters() { loadWaiters.splice(0).forEach(function (res) { res(); }); }
     more.onclick = function () { load(true); };
     function link(n) { return docUrl(pid, aid) + "?v=" + n; }
     function busy(btn, on) { if (btn) btn.disabled = on; }
@@ -4032,7 +4227,11 @@ async function viewArtifact(pid, aid, initialTab) {
       // Any other version is one pick away.
       if (diffable) await showDiff(against || n, n, body);
       else claim(body).replaceChildren(mediaFor(v.mime, base + "/content?rev=" + n, A.meta.title));
-      if (!quiet || VH.focusOnOpen) { title.focus({ preventScroll: true }); title.scrollIntoView({ block: "start", behavior: "smooth" }); VH.focusOnOpen = false; }
+      // Superseded while its comparison loaded (another version opened, e.g. by a restore): leave focus to that one.
+      if (openRev !== n) return;
+      // A restore confirmation opened before the diff arrived keeps focus (and the page stays put).
+      if ((!quiet || VH.focusOnOpen) && !detail.querySelector(".inline-confirm")) { title.focus({ preventScroll: true }); title.scrollIntoView({ block: "start", behavior: "smooth" }); }
+      VH.focusOnOpen = false;
     }
     // An older version opened and compared with current reads as such; anything else as a plain range.
     function caption(from, to) { return to === A.rev && openRev === from ? "Current (v" + to + ") compared with v" + from : "Changes from v" + from + " to v" + to; }
@@ -4110,9 +4309,22 @@ async function viewArtifact(pid, aid, initialTab) {
       catch (err) { into.replaceChildren(h("p", { class: "msg error", role: "alert", text: "Couldn't load the text: " + err.message })); }
     }
     function conflictRev(err) { return ((err.data || {}).error || {}).current_revision || "?"; }
+    // The document as the person saw it when the confirmation opened; a background refresh may have moved it since.
+    function seen() { return { rev: A.rev, meta: A.meta.meta_version }; }
+    function changedSince(was) { return was.rev !== A.rev || was.meta !== A.meta.meta_version; }
+    async function refuseChanged(btn) {
+      if (btn.isConnected) btn.focus({ preventScroll: true });
+      showMsg(msg, "The document changed (now version " + A.rev + "). The list is refreshed; try again.");
+      if (A.reload) await A.reload();
+      loadDeferred = false; load();
+    }
     async function restoreRev(n, btn) {
       if (A.isBusy && A.isBusy()) { showMsg(msg, "Save or discard your local edits before restoring an older version."); return; }
-      if (!confirm("Restore version " + n + "? This adds a new version with its content. Nothing is deleted.")) return;
+      var was = seen();
+      if (!await inlineConfirm(btn, btn.closest(".row") || btn, "Restore version " + n + "?", "This adds a new version with its content. Nothing is deleted.", "Restore version " + n)) return;
+      // The confirmation doesn't block the page: text typed meanwhile must never be replaced by the restore.
+      if (A.isBusy && A.isBusy()) { showMsg(msg, "Save or discard your local edits before restoring an older version."); runDeferredLoad(); return; }
+      if (changedSince(was)) return refuseChanged(btn);
       busy(btn, true);
       try {
         var r = await api("POST", base + "/restore", { expected_revision: A.rev, from_revision: n }, { key: uuid() });
@@ -4121,31 +4333,34 @@ async function viewArtifact(pid, aid, initialTab) {
         toast("Restored version " + n + " as version " + r.revision);
         showMsg(msg, "Restored version " + n + " as version " + r.revision + ".", true);
       } catch (err) {
-        busy(btn, false);
+        busy(btn, false); if (btn.isConnected) btn.focus({ preventScroll: true }); // the confirmation that had focus is gone
         if (err.status === 409) { showMsg(msg, "The document changed (now version " + conflictRev(err) + "). The list is refreshed; try again."); if (A.reload) await A.reload(); load(); }
         else showErr(msg, err);
         msg.scrollIntoView({ block: "nearest" });
-      }
+      } finally { runDeferredLoad(); }
     }
     async function restoreMeta(m, btn) {
       // Say plainly when the restore also moves the document into or out of the trash.
       var trashNote = m.trashed && !A.meta.trashed ? " This also moves the document to the trash." : !m.trashed && A.meta.trashed ? " This also takes the document out of the trash." : "";
-      if (!confirm("Restore the title “" + m.title + "”" + (m.folder ? ", folder and tags" : " and tags") + " from details version " + m.version + "?" + trashNote + " Nothing is deleted.")) return;
+      var was = seen();
+      if (!await inlineConfirm(btn, btn.closest(".vh-side") || btn, "Restore details from version " + m.version + "?", "The title “" + m.title + "”" + (m.folder ? ", folder and tags" : " and tags") + " come back as a new details version." + trashNote + " Nothing is deleted.", "Restore details")) return;
+      if (changedSince(was)) return refuseChanged(btn);
       busy(btn, true);
       try {
         var r = await api("POST", base + "/meta-restore", { expected_meta_version: A.meta.meta_version, from_version: m.version }, { key: uuid() });
         A.meta.meta_version = r.meta_version; A.meta.title = r.title; A.meta.folder = r.folder; A.meta.tags = r.tags; A.meta.trashed = r.trashed;
         if (fillMeta) fillMeta();
+        if (A.refreshUpdated) A.refreshUpdated();
         await load();
         toast("Restored details from version " + m.version);
         var row = list.querySelector('[data-meta="' + r.meta_version + '"]');
         if (row) { row.setAttribute("tabindex", "-1"); row.focus({ preventScroll: false }); }
       } catch (err) {
-        busy(btn, false);
+        busy(btn, false); if (btn.isConnected) btn.focus({ preventScroll: true }); // the confirmation that had focus is gone
         if (err.status === 409) { showMsg(msg, "Details were changed elsewhere. The list is refreshed; try again."); await reloadMeta(); load(); }
         else showErr(msg, err);
         msg.scrollIntoView({ block: "nearest" });
-      }
+      } finally { runDeferredLoad(); }
     }
     function requestedVersion() {
       var q = /[?&]v=([0-9]{1,9})(?:&|$)/.exec(location.search) || /[?&]v=([0-9]{1,9})(?:&|$)/.exec(location.hash);
@@ -4153,45 +4368,6 @@ async function viewArtifact(pid, aid, initialTab) {
     }
     return { root: root, load: function () { return load(false); }, open: function (n) { openRev = linkRev = n; VH.focusOnOpen = true; }, requestedVersion: requestedVersion, focusOnOpen: false };
   })();
-  // history (previous list, kept for its view/restore helpers)
-  var histMsg = h("p", { class: "msg", role: "status" }), histList = h("ul", { class: "list" }), histView = h("div");
-  async function loadHistory() {
-    try {
-      var r = await api("GET", base + "/history");
-      histList.replaceChildren();
-      r.revisions.forEach(function (v) {
-        var li = h("li", null, h("strong", { text: "rev " + v.rev }),
-          h("span", { class: "grow muted small", text: fmtDate(v.created_at) + " - " + fmtBytes(v.size) + " - " + (v.author_id || "") + (v.restored_from ? " - restored from rev " + v.restored_from : "") }),
-          h("button", { type: "button", class: "secondary", onclick: function () { viewRev(v); } }, "View"));
-        if (v.rev !== A.rev && !A.readOnly) li.append(h("button", { type: "button", "data-write": "", onclick: function () { restoreRev(v.rev); } }, "Restore as new revision"));
-        else li.append(h("span", { class: "badge", text: "current" }));
-        histList.append(li);
-      });
-    } catch (err) { showErr(histMsg, err); }
-  }
-  async function viewRev(v) {
-    histView.replaceChildren();
-    if (isTextDoc(A.meta.kind)) {
-      try { var r = await api("GET", base + "?rev=" + v.rev); histView.append(h("h2", { text: "Revision " + v.rev + " (source)" }), h("pre", { class: "raw", text: r.body })); }
-      catch (err) { showErr(histMsg, err); }
-    } else {
-      var url = base + "/content?rev=" + v.rev;
-      histView.append(h("h2", { text: "Revision " + v.rev }), mediaFor(v.mime, url, A.meta.title));
-    }
-  }
-  async function restoreRev(n) {
-    if (A.isBusy && A.isBusy()) { showMsg(histMsg, "Save or discard your local edits before restoring an older revision."); return; }
-    if (!confirm("Restore revision " + n + " as a new revision? Current history is kept.")) return;
-    try {
-      var r = await api("POST", base + "/restore", { expected_revision: A.rev, from_revision: n }, { key: uuid() });
-      showMsg(histMsg, "Restored rev " + n + " as rev " + r.revision + ".", true);
-      if (A.reload) await A.reload();
-      loadHistory();
-    } catch (err) {
-      if (err.status === 409) showMsg(histMsg, "The artifact changed (server is at rev " + ((err.data.error || {}).current_revision || "?") + "). Reload and try again.");
-      else showErr(histMsg, err);
-    }
-  }
   // comments
   var comMsg = h("p", { class: "msg", role: "status" }), comList = h("ul", { class: "list com-list", "aria-label": "Comments, newest first" }), comText = h("textarea", { class: "half com-text", maxLength: 4000, rows: 3, "aria-label": "New comment", placeholder: "Comment on the current revision" });
   var comPending = null, comCursor = null;
@@ -4911,7 +5087,12 @@ function renderMarkdownEditor(A, data, ui) {
     statusEl.dataset.state = state; statusEl.textContent = text;
     saveBtn.classList.toggle("secondary", !(state === "dirty" || state === "error"));
   }
-  function setSaved() { setStatus("saved", "Saved - rev " + A.rev); if (A.rvRedraw) A.rvRedraw(); }
+  function setSaved() { setStatus("saved", "Saved - rev " + A.rev); if (A.rvRedraw) A.rvRedraw(); drawUpdated(); }
+  // The header's "updated" time follows every save, restore and refresh (A.meta.updated_at), not only page loads.
+  var updatedEl = h("time");
+  function drawUpdated() { updatedEl.dateTime = A.meta.updated_at || ""; updatedEl.textContent = fmtDate(A.meta.updated_at); }
+  // Saves and details changes don't answer with the new time: refresh() reads the server's (never the client clock).
+  A.refreshUpdated = function () { refresh(); };
   function showBanner(t) { banner.textContent = t; banner.hidden = !t; }
   function persistDraft(body) { writeDraft(pid, aid, A.rev, body); }
   A.isBusy = function () { return isDirty() || D.saving || !!D.conflict; };
@@ -4976,6 +5157,7 @@ function renderMarkdownEditor(A, data, ui) {
     if (isDirty()) { persistDraft(ta.value); setStatus("dirty", "Unsaved changes"); schedule(D.again ? 300 : 800); }
     else { clearDraft(pid, aid); setSaved(); }
     D.again = false;
+    refresh();
     if (A.tab === "preview") loadPreview();
   }
   A.flush = function () { if (isDirty() && !D.conflict) return saveNow(); };
@@ -5047,16 +5229,20 @@ function renderMarkdownEditor(A, data, ui) {
   function exitConflict(body, rev) {
     D.conflict = null; conflictBox.hidden = true; conflictBox.replaceChildren();
     A.rev = rev; D.savedBody = body; savedSize = utf8Len(body); ta.value = body; ta.readOnly = false;
-    clearDraft(pid, aid); showBanner(""); setSaved(); ui.fillMeta();
+    clearDraft(pid, aid); showBanner(""); setSaved(); ui.fillMeta(); refresh();
   }
 
   // Clean-view refresh on focus/visibility + 10s poll; never replaces a dirty draft.
+  // Responses can arrive out of order: a read is applied only if no later-started read was applied already (so a
+  // slow link still gets each response), and never one older than what is shown.
+  var readSeq = 0, appliedSeq = 0;
   async function refresh() {
     if (!A.alive || document.hidden || D.saving || D.conflict) return;
-    var r;
-    try { r = await api("GET", A.base); } catch (err) { if (err.status === 404) showBanner("This artifact is no longer available (trashed or removed)."); return; }
-    if (!A.alive || D.saving || D.conflict) return;
-    A.meta = r.artifact; ui.fillMeta();
+    var r, my = ++readSeq;
+    try { r = await api("GET", A.base); } catch (err) { if (err.status === 404 && my > appliedSeq) showBanner("This artifact is no longer available (trashed or removed)."); return; }
+    if (!A.alive || D.saving || D.conflict || my < appliedSeq || r.revision.rev < A.rev) return;
+    appliedSeq = my;
+    A.meta = r.artifact; ui.fillMeta(); drawUpdated();
     if (r.revision.rev > A.rev) {
       if (isDirty()) showBanner("A newer revision (rev " + r.revision.rev + ") exists on the server. Your edits are kept; saving will open the conflict view.");
       else {
@@ -5067,8 +5253,19 @@ function renderMarkdownEditor(A, data, ui) {
     }
   }
   A.reload = async function () {
+    var my = ++readSeq;
     var r = await api("GET", A.base);
-    A.meta = r.artifact; A.rev = r.revision.rev; D.savedBody = r.body; savedSize = r.revision.size; ta.value = r.body; clearDraft(pid, aid); setSaved(); ui.fillMeta();
+    // Same rule as refresh(): never older than a read already applied, nor than the shown revision.
+    if (my < appliedSeq || r.revision.rev < A.rev) return;
+    appliedSeq = my;
+    A.meta = r.artifact; ui.fillMeta(); drawUpdated();
+    // Text typed meanwhile (e.g. during a restore) is never replaced: it stays, with its draft, and saving it opens
+    // the conflict view, as for any newer revision found by a refresh.
+    if (isDirty() || D.conflict) {
+      if (r.revision.rev > A.rev) showBanner("A newer revision (rev " + r.revision.rev + ") exists on the server. Your edits are kept; saving will open the conflict view.");
+      return;
+    }
+    A.rev = r.revision.rev; D.savedBody = r.body; savedSize = r.revision.size; ta.value = r.body; clearDraft(pid, aid); setSaved();
   };
   var poll = setInterval(refresh, 10000);
   var onFocus = function () { refresh(); };
@@ -5116,7 +5313,7 @@ function renderMarkdownEditor(A, data, ui) {
     }
   }
 
-  var docMeta = h("p", { class: "doc-meta" }, (isHtml ? "Page" : "Doc") + " · ", h("span", { dataset: { projectTitle: pid }, text: projectTitles[pid] || pid }), " · updated " + fmtDate(A.meta.updated_at));
+  var docMeta = h("p", { class: "doc-meta" }, (isHtml ? "Page" : "Doc") + " · ", h("span", { dataset: { projectTitle: pid }, text: projectTitles[pid] || pid }), " · updated ", updatedEl);
   var templateNote = A.meta.is_template ? h("p", { class: "template-note" }, h("span", { class: "badge", text: "Template" }), " Edits affect future copies only.") : null;
   var sourceNote = h("p", { class: "muted small", hidden: !A.meta.source });
   A.templateSourceNote = sourceNote;
@@ -5744,8 +5941,8 @@ var resumePending = null; // state to apply once the restored view has rendered
 function resumeKey() { return RESUME_KEY + ":" + (S.me ? S.me.id : "offline"); }
 function resumeSave() {
   try {
-    // Invitation tokens are never written to storage.
-    if (/^#\/invite\//.test(location.hash)) return;
+    // Invitation tokens are never written to storage, and a mistyped address never becomes the place to return to.
+    if (/^#\/invite\//.test(location.hash) || routeNotFound) return;
     var st = { at: Date.now(), hash: location.hash || "#/", y: Math.round(window.scrollY) };
     var ta = activeEditor();
     if (ta) {
@@ -5788,10 +5985,12 @@ function resumeApply(kind) {
     }
     if (st.edFocus) { try { ta.focus({ preventScroll: true }); } catch (e) {} }
   }
-  // Scroll after layout settles (lists and previews load asynchronously).
-  var tries = 0;
+  // Scroll after layout settles (lists and previews load asynchronously). Stops as soon as something else scrolled
+  // the page since the last try (the person, or a control scrolled into view): it never pulls the page back.
+  var tries = 0, at = null;
   (function scroll() {
-    window.scrollTo(0, st.y || 0);
+    if (at !== null && Math.abs(window.scrollY - at) > 4) return;
+    window.scrollTo(0, st.y || 0); at = window.scrollY;
     if (Math.abs(window.scrollY - (st.y || 0)) > 4 && ++tries < 20) setTimeout(scroll, 100);
   })();
   resumePending = null;

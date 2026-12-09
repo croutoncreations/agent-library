@@ -56,11 +56,13 @@ test("consent with no projects: connect now, the token works, list_projects is e
   let page = "";
   const agent = await h.connectMcpAgent({}, { clientName: "Zero Claude", onConsent: (html) => { page = html; } });
   const text = page.replace(/<[^>]+>/g, " ");
-  assert.match(text, /No projects yet \u2014 you can share projects later in Connections/);
+  // The owner has projects (Alpha, Beta), just none picked.
+  assert.match(text, /No projects selected \u2014 you can share projects later in Connections/);
   assert.doesNotMatch(text, /Pick at least one project/);
   assert.match(page, /name="label"[^>]*value="Zero Claude"/, "the name is prefilled with the app's own name");
   assert.match(text, /Name in Agent Library/);
-  assert.match(page, /Returns to <code class="url">http:\/\/127\.0\.0\.1:5998\/cb<\/code>/, "the full redirect URL is shown");
+  assert.match(page, /Full address <code class="url">http:\/\/127\.0\.0\.1:5998\/cb<\/code>/, "a local app's full redirect URL is shown");
+  assert.equal(text.match(/Returns to/g).length, 1, "the return address is said once");
   assert.match(text, /reports itself as \u201CZero Claude\u201D/);
   // The token always carries write: the per-project can_write is the gate, so edit access can be granted later.
   assert.deepEqual(agent.scope.split(" ").sort(), ["agentlib:read", "agentlib:write", "offline_access"]);

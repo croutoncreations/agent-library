@@ -176,6 +176,13 @@ test("anonymous discovery; private MCP call gets an OAuth JSON challenge, not HT
   assert.equal(asm.authorization_response_iss_parameter_supported, true);
   assert.ok(asm.registration_endpoint);
   assert.ok(asm.scopes_supported.includes("agentlib:write"));
+  // The Agent Library mark as logo_uri (IANA-registered for both metadata kinds, OpenID Federation 1.0 section 5.2.2), a
+  // public PNG on this host, so a client can show the logo before anyone signs in.
+  assert.equal(prm.resource_name, "Agent Library");
+  assert.equal(prm.logo_uri, `${MCP}/icons/app-icon-192.png`);
+  assert.equal(asm.logo_uri, `${MCP}/icons/app-icon-192.png`);
+  const logo = await fetch(prm.logo_uri);
+  assert.deepEqual([logo.status, logo.headers.get("content-type")], [200, "image/png"]);
   const r = await mcp(null, "tools/list");
   assert.equal(r.status, 401);
   assert.match(r.www, /^Bearer /);
@@ -357,6 +364,57 @@ test("read-only connection cannot write; Project A connection cannot reach Proje
   assert.equal(extra.body.result.isError, true, "project_id outside the connection is refused");
   assert.equal(extra.body.result.structuredContent.error.status, 404);
   assert.equal(JSON.stringify(extra.body).includes("project b only"), false);
+});
+
+test("RFC 9728 discovery: an MCP SDK client that requests only the advertised agentlib:read can edit when the owner picks Edit, and can't when the owner picks Read", async () => {
+  // The resource metadata and the 401 challenge advertise only agentlib:read (the scope a token needs to reach /mcp at
+  // all); consent approves agentlib:read, agentlib:write and offline_access whatever the client asked for, and the owner's
+  // per-project choice is the real gate. This checks that path with the official SDK client's own discovery and auth.
+  const prm = await (await fetch(`${MCP}/.well-known/oauth-protected-resource/mcp`)).json();
+  assert.deepEqual(prm.scopes_supported, ["agentlib:read"]);
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+  const { UnauthorizedError } = await import("@modelcontextprotocol/sdk/client/auth.js");
+  async function sdkConnect(access) {
+    const store = {};
+    const provider = {
+      get redirectUrl() { return CB; },
+      get clientMetadata() { return { client_name: "SDK scope test", redirect_uris: [CB], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }; },
+      clientInformation: () => store.client, saveClientInformation: (c) => { store.client = c; },
+      tokens: () => store.tokens, saveTokens: (t) => { store.tokens = t; },
+      redirectToAuthorization: (u) => { store.authUrl = u; },
+      saveCodeVerifier: (v) => { store.verifier = v; }, codeVerifier: () => store.verifier,
+    };
+    const transport = new StreamableHTTPClientTransport(new URL(RESOURCE), { authProvider: provider });
+    await assert.rejects(new Client({ name: "sdk-scope", version: "1" }).connect(transport), UnauthorizedError);
+    assert.equal(store.authUrl.searchParams.get("scope"), "agentlib:read", "the SDK asks for exactly the advertised scope");
+    // The owner's side of consent, in a browser-like client.
+    const b = browser();
+    let html = await (await b.go(store.authUrl.href)).text();
+    let r = await b.go(`${MCP}/authorize`, form({ handle: hidden(html, "handle"), step: "signin", decision: "approve" }));
+    r = await b.go((await fetch(r.headers.get("location"), { redirect: "manual" })).headers.get("location"));
+    html = await r.text();
+    r = await b.go(`${MCP}/authorize`, form({ handle: hidden(html, "handle"), step: "grant", decision: "approve", [`access:${PA}`]: access }));
+    await transport.finishAuth((await clientTarget(r)).searchParams.get("code"));
+    const c = new Client({ name: "sdk-scope", version: "1" });
+    await c.connect(new StreamableHTTPClientTransport(new URL(RESOURCE), { authProvider: provider }));
+    return { c, scope: store.tokens.scope };
+  }
+  const rw = await sdkConnect("write");
+  assert.deepEqual(rw.scope.split(" ").sort(), ["agentlib:read", "agentlib:write", "offline_access"]);
+  assert.ok((await rw.c.listTools()).tools.some((t) => t.name === "create_markdown"));
+  const made = await rw.c.callTool({ name: "create_markdown", arguments: { project_id: PA, title: "SDK scope edit", body: "# v1", idempotency_key: key("sc") } });
+  assert.equal(made.isError, false, JSON.stringify(made.structuredContent));
+  const saved = await rw.c.callTool({ name: "save_markdown", arguments: { artifact_id: made.structuredContent.artifact_id, expected_revision: 1, body: "# v2", idempotency_key: key("ss") } });
+  assert.equal(saved.structuredContent.revision, 2);
+  await rw.c.close();
+  const ro = await sdkConnect("read");
+  assert.ok(!(await ro.c.listTools()).tools.some((t) => t.name === "create_markdown"), "a read-only grant lists no write tools");
+  const refused = await ro.c.callTool({ name: "create_markdown", arguments: { project_id: PA, title: "SDK scope nope", idempotency_key: key("sn") } });
+  assert.equal(refused.isError, true);
+  assert.equal(refused.structuredContent.error.code, "forbidden");
+  await ro.c.close();
+  assert.equal((await owner.req("GET", `/api/projects/${PA}/artifacts/${made.structuredContent.artifact_id}`)).body.body, "# v2");
 });
 
 test("read_artifact chunks: >256 KiB document reconstructs exactly, each response <= max_bytes on the wire; revoke stops the next chunk", async () => {

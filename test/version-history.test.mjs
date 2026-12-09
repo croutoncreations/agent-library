@@ -376,7 +376,8 @@ test("browser: History shows who/why, groups autosave bursts, compares, restores
     assert.ok((await page.$$eval(".vh-diff .vh-line.add", (ls) => ls.map((l) => l.innerText))).some((t) => t.includes("agent line")));
     await page.screenshot({ path: "tmp/test-evidence/version-history-desktop.png", fullPage: true });
     // Restore the version before the agent's edit.
-    page.once("dialog", (d) => d.accept());
+    // Restores ask in the page (never a native dialog).
+    const nativeDialogs = []; page.on("dialog", (d) => { nativeDialogs.push(d.message()); d.dismiss(); });
     const burstToggle = await page.$(".vh-burst .vh-toggle");
     assert.equal(await burstToggle.evaluate((b) => b.textContent), "Show 6 edits");
     await burstToggle.click();
@@ -393,6 +394,8 @@ test("browser: History shows who/why, groups autosave bursts, compares, restores
     await page.select(".vh-compare", "2");
     await page.waitForFunction(() => /Changes from v2 to v6 · 1 added, 1 removed/.test(document.querySelector(".vh-body").textContent));
     await page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
+    await page.waitForSelector(".inline-confirm button.confirm-go");
+    await page.click(".inline-confirm button.confirm-go");
     await page.waitForFunction(() => /Restored version 6 as version 8/.test(document.querySelector(".vh .msg").textContent));
     assert.equal((await owner.req("GET", docUrl(id))).body.body, "start\nedit 5");
     // Focus moved to the new version's heading after restore; the restored row is open.
@@ -438,14 +441,16 @@ test("browser: History shows who/why, groups autosave bursts, compares, restores
     await page.waitForFunction(() => [...document.querySelectorAll("[role=tab]")].some((t) => t.textContent.trim() === "History"));
     await page.evaluate(() => [...document.querySelectorAll("[role=tab]")].find((t) => t.textContent.trim() === "History").click());
     await page.waitForSelector(`.vh-row[data-meta="${tr.body.meta_version}"] button`);
-    let said = "";
-    page.once("dialog", (d) => { said = d.message(); d.accept(); });
     await page.waitForFunction(() => document.querySelector(".vh-list").getAttribute("aria-busy") !== "true");
     await page.evaluate((n) => document.querySelector(`.vh-row[data-meta="${n}"] button`).click(), tr.body.meta_version);
+    await page.waitForSelector(".inline-confirm button.confirm-go");
+    const said = await page.$eval(".inline-confirm", (b) => b.textContent);
+    await page.click(".inline-confirm button.confirm-go");
     await page.waitForSelector(`.vh-row[data-meta="${tr.body.meta_version + 2}"]`);
     assert.match(said, /This also moves the document to the trash/);
     assert.equal((await owner.req("GET", docUrl(manyDetailsDoc) + "/history")).body.meta_versions[0].trashed, true);
     assert.doesNotMatch(await page.$eval(".vh .msg", (e) => e.textContent), /not found/i);
+    assert.deepEqual(nativeDialogs, [], "no native confirm dialogs");
     // Either side exceeding the detailed-diff budget produces a summary, not null counts in the caption.
     const large = await owner.req("POST", `/api/projects/${P}/artifacts`, { title: "Large summary", body: "small" });
     assert.equal(large.status, 201);

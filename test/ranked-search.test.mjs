@@ -178,11 +178,11 @@ test('browser keyboard search, project filter, safe highlighting, loading/empty/
  await page.type('input[name=query]','annual subscriptions');await page.keyboard.press('Enter');await page.waitForSelector('.search-hit');
  await page.screenshot({path:out+'/desktop.png',fullPage:true});
  assert.ok(await page.$('.search-hit mark'));
- await page.select('select[name=project]','search-notes');await page.waitForFunction(()=>document.querySelector('[role=status]')?.textContent==='1 results shown');
+ await page.select('select[name=project]','search-notes');await page.waitForFunction(()=>document.querySelector('[role=status]')?.textContent==='1 result shown');
  assert.equal(await page.$$eval('.search-hit',xs=>xs.length),1);
  await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
  await page.waitForSelector('input[name=query]');await page.click('input[name=query]',{clickCount:3});await page.type('input[name=query]','annual subscriptions');await page.select('select[name=project]','search-notes');await page.keyboard.press('Enter');
- await page.waitForFunction(()=>document.querySelector('[role=status]')?.textContent==='1 results shown');await page.screenshot({path:out+'/mobile.png',fullPage:true});
+ await page.waitForFunction(()=>document.querySelector('[role=status]')?.textContent==='1 result shown');await page.screenshot({path:out+'/mobile.png',fullPage:true});
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  await page.click('input[name=query]',{clickCount:3});await page.type('input[name=query]','img');await page.keyboard.press('Enter');await page.waitForFunction(()=>document.querySelector('.search-snippet')?.textContent.includes('<img'));
  assert.equal(await page.$('.search-hit img'),null);

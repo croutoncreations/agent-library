@@ -5,7 +5,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
-import { startServer, setupProject, grant, agentHttp, sha256, key, ROOT } from "./helpers.mjs";
+import { startServer, setupProject, grant, agentHttp, sha256, key, waitInFrame, ROOT } from "./helpers.mjs";
 import { SERVER_PORTS } from "./ports.mjs";
 import { makePng, makePdf } from "./make-fixtures.mjs";
 import { execFileSync } from "node:child_process";
@@ -164,7 +164,7 @@ test("browser: rendered HTML pages stay readable in dark mode", { skip: !haveChr
   // Text color and the effective background behind it (the frame is a white canvas unless the page paints its own).
   const colors = async () => {
     const frame = await (await page.waitForSelector("iframe.htmlview")).contentFrame();
-    await frame.waitForFunction(() => document.querySelector("h1"));
+    await waitInFrame(frame, () => !!document.querySelector("h1")); // the frame runs no scripts; see waitInFrame
     const inner = await frame.evaluate(() => ({ text: getComputedStyle(document.querySelector("h1")).color, body: getComputedStyle(document.body).backgroundColor, root: getComputedStyle(document.documentElement).backgroundColor }));
     const canvas = await page.$eval("iframe.htmlview", (f) => getComputedStyle(f).backgroundColor);
     const clear = "rgba(0, 0, 0, 0)";
@@ -264,7 +264,7 @@ test("browser: Escape typed inside a rendered HTML page leaves full screen", { s
   await page.goto(`${ORIGIN}/#/p/${PID}/a/${pageId}`);
   await page.waitForSelector("iframe.htmlview");
   const frame = await (await page.$("iframe.htmlview")).contentFrame();
-  await frame.waitForFunction(() => document.body?.innerText.includes("Plain text"));
+  await waitInFrame(frame, () => document.body?.innerText.includes("Plain text")); // the frame runs no scripts; see waitInFrame
   await page.click('button[aria-label="Full screen"]');
   await page.waitForSelector("section.fs-on iframe.htmlview");
   // Focus moves into the frame's document (as a click in the page would); its keys don't reach the app document.
@@ -316,11 +316,13 @@ test("browser: account menu -> Connected apps and Agent tokens (advanced); revok
   await Promise.all([page.waitForFunction(() => location.hash === "#/settings/tokens"), page.evaluate(() => [...document.querySelectorAll(".menu a")].find((a) => a.textContent.includes("Agent tokens")).click())]);
   await page.waitForFunction(() => document.body.innerText.includes("agent-reader"));
   await page.screenshot({ path: "tmp/test-evidence/ui-tokens.png", fullPage: true });
-  page.once("dialog", (d) => d.accept());
   await page.evaluate(() => {
     const li = [...document.querySelectorAll(".list li")].find((l) => l.innerText.includes("agent-reader"));
     li.querySelector("button.danger").click();
   });
+  // Revoking asks in the page (not a native dialog).
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  await page.click(".inline-confirm button.confirm-go");
   await page.waitForFunction(() => document.querySelector(".toast") && document.querySelector(".toast").textContent.includes("Revoked agent-reader"));
   const r = await h.req("GET", "/api/access");
   assert.equal(r.body.grants.find((g) => g.label === "agent-reader").status, "revoked");

@@ -4,7 +4,8 @@
 // legacy agent tokens and API keys. Synthetic fixtures only; tokens stay in memory and are never printed.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { startAppConnectServer } from "./fixtures/app-connect-harness.mjs";
 import { SERVER_PORTS } from "./ports.mjs";
 import { key, grant, mcpClient, agentHttp, ROOT, LOCAL_CONFIG, sha256, barrier } from "./helpers.mjs";
@@ -15,11 +16,15 @@ const ARTIFACT_LIMIT = 120; // Exercise the operator override during new-proposa
 const base = `/api/projects/${P}`;
 const art = (id) => `${base}/artifacts/${id}`;
 let h, owner, writer, writer2, reviewer, reader, legacy, legacyGrant, apiKey, apiKeyId, reviewerConn;
-const sql = (command) => JSON.parse(execFileSync("wrangler", ["d1", "--config", LOCAL_CONFIG, "execute", "DB", "--local", "--persist-to", h.dir, "--json", "--command", command],
-  { cwd: ROOT, encoding: "utf8", env: { ...process.env, CI: "1", NO_COLOR: "1" } }))[0].results;
+// Async on purpose (see test/app-connect-phase3.test.mjs): a synchronous child process blocks the event loop for
+// seconds, so fetch cannot retire idle keep-alive sockets that wrangler dev (5 s keepAliveTimeout) closed meanwhile, and
+// the next request reuses one and fails "other side closed" (UND_ERR_SOCKET) or ECONNRESET.
+const sqlAt = async (dir, command) => JSON.parse((await promisify(execFile)("wrangler", ["d1", "--config", LOCAL_CONFIG, "execute", "DB", "--local", "--persist-to", dir, "--json", "--command", command],
+  { cwd: ROOT, encoding: "utf8", env: { ...process.env, CI: "1", NO_COLOR: "1" } })).stdout)[0].results;
+const sql = (command) => sqlAt(h.dir, command);
 // A statement the database refuses: wrangler reports the error as JSON on stdout.
-const sqlRefused = (command) => {
-  try { sql(command); } catch (e) { return JSON.parse(e.stdout).error.text; }
+const sqlRefused = async (command) => {
+  try { await sql(command); } catch (e) { return JSON.parse(e.stdout).error.text; }
   assert.fail("statement was accepted: " + command.slice(0, 80));
 };
 async function api(method, path, body, token = apiKey, idem = key("api")) {
@@ -177,15 +182,15 @@ test("concurrent approvals and approve vs. owner save: exactly one wins, nothing
   const p = ok(await writer.call("save_markdown", { project_id: P, artifact_id: id, expected_revision: 1, body: "race", change_note: "r", idempotency_key: key() }));
   const results = await barrier([1, 2, 3].map(() => () => reviewer.call("review_proposal", { project_id: P, proposal_id: p.proposal_id, decision: "approve", idempotency_key: key() })));
   assert.equal(results.filter((r) => !r.isError).length, 1, JSON.stringify(results.map((r) => r.data)));
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM revisions WHERE artifact_id = '${id}'`)[0].n, 2);
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM reviews WHERE proposal_id = '${p.proposal_id}'`)[0].n, 1);
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM revisions WHERE artifact_id = '${id}'`))[0].n, 2);
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM reviews WHERE proposal_id = '${p.proposal_id}'`))[0].n, 1);
   const q = ok(await writer.call("save_markdown", { project_id: P, artifact_id: id, expected_revision: 2, body: "race 2", change_note: "r2", idempotency_key: key() }));
   const [ownerSave, approve] = await barrier([
     () => owner.req("PUT", art(id), { expected_revision: 2, body: "owner wins?" }),
     () => reviewer.call("review_proposal", { project_id: P, proposal_id: q.proposal_id, decision: "approve", idempotency_key: key() })]);
   assert.equal((ownerSave.status === 200) + (!approve.isError), 1, "exactly one of the two lands on revision 3");
-  assert.equal(sql(`SELECT MAX(rev_no) AS n FROM revisions WHERE artifact_id = '${id}'`)[0].n, 3);
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM proposals WHERE status = 'approving'`)[0].n, 0);
+  assert.equal((await sql(`SELECT MAX(rev_no) AS n FROM revisions WHERE artifact_id = '${id}'`))[0].n, 3);
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM proposals WHERE status = 'approving'`))[0].n, 0);
 });
 
 test("details and trash: title/folder/tag changes are proposals; agent trash is refused", async () => {
@@ -214,8 +219,8 @@ test("new documents in a required project are hidden until approved; the author 
     const c = ok(await writer.call("create_markdown", { project_id: P, title: "Secret plan", body: "draft one", change_note: "new", idempotency_key: key() }));
     assert.equal(c.status, "pending_review"); const id = c.artifact_id;
     // Proposals never reach the search index, and the cron's rebuild probe doesn't ask for a hidden document either.
-    assert.equal(sql(`SELECT (SELECT COUNT(*) FROM artifact_search_keys WHERE artifact_id = '${id}') AS k, (SELECT COUNT(*) FROM artifact_search_missing WHERE id = '${id}') AS m`)[0].k, 0);
-    assert.equal(sql(`SELECT COUNT(*) AS m FROM artifact_search_missing WHERE id = '${id}'`)[0].m, 0);
+    assert.equal((await sql(`SELECT (SELECT COUNT(*) FROM artifact_search_keys WHERE artifact_id = '${id}') AS k, (SELECT COUNT(*) FROM artifact_search_missing WHERE id = '${id}') AS m`))[0].k, 0);
+    assert.equal((await sql(`SELECT COUNT(*) AS m FROM artifact_search_missing WHERE id = '${id}'`))[0].m, 0);
     for (const cl of [reader, writer2]) {
       assert.equal(err(await cl.call("read_artifact", { project_id: P, artifact_id: id })).code, "not_found");
       assert.ok(!ok(await cl.call("list_artifacts", { project_id: P })).artifacts.some((a) => a.id === id));
@@ -232,12 +237,12 @@ test("new documents in a required project are hidden until approved; the author 
     // A details-only edit of a pending new document keeps the proposed title and folder (not the hidden shell's placeholder).
     const lc = ok(await legacy.call("create_markdown", { project_id: P, title: "Legacy plan", folder: "Plans", body: "x", idempotency_key: key() }));
     assert.equal(lc.status, "pending_review");
-    const shellMv = sql(`SELECT meta_version FROM artifacts WHERE id = '${lc.artifact_id}'`)[0].meta_version;
+    const shellMv = (await sql(`SELECT meta_version FROM artifacts WHERE id = '${lc.artifact_id}'`))[0].meta_version;
     const tagsOnly = await agentHttp(h.appUi, legacyGrant.token)("PATCH", art(lc.artifact_id), { expected_meta_version: shellMv, tags: ["a"] });
     assert.equal(tagsOnly.status, 200, JSON.stringify(tagsOnly.body)); assert.equal(tagsOnly.body.supersedes, lc.proposal_id);
-    const kept = sql(`SELECT title, folder, tags FROM proposals WHERE id = '${tagsOnly.body.proposal_id}'`)[0];
+    const kept = (await sql(`SELECT title, folder, tags FROM proposals WHERE id = '${tagsOnly.body.proposal_id}'`))[0];
     assert.deepEqual([kept.title, kept.folder, JSON.parse(kept.tags)], ["Legacy plan", "Plans", ["a"]]);
-    sql(`UPDATE proposals SET status = 'withdrawn', decided_at = '2000-01-01T00:00:00Z' WHERE id = '${tagsOnly.body.proposal_id}'`);
+    await sql(`UPDATE proposals SET status = 'withdrawn', decided_at = '2000-01-01T00:00:00Z' WHERE id = '${tagsOnly.body.proposal_id}'`);
     // A new file uploaded by an agent is a hidden pending new document too (proposal created at upload_finish).
     const lg = agentHttp(h.appUi, legacyGrant.token), png = makePng(10, 10);
     const ub = await lg("POST", base + "/uploads", { title: "Map.png", mime: "image/png", size: png.length, sha256: sha256(png) });
@@ -261,18 +266,18 @@ test("new documents in a required project are hidden until approved; the author 
     // Template copies and /v1 creates are gated too; API key creates count against the per-author cap, not the document limit.
     const v1 = await api("POST", `/projects/${P}/files`, { title: "From script", body: "x", change_note: "script" });
     assert.equal(v1.status, 201); assert.equal(v1.body.status, "pending_review");
-    const before = sql(`SELECT COUNT(*) AS n FROM artifacts WHERE project_id = '${P}' AND pending_review = 0`)[0].n;
-    assert.equal(sql(`SELECT COUNT(*) AS n FROM artifacts WHERE project_id = '${P}' AND pending_review = 1`)[0].n >= 1, true);
+    const before = (await sql(`SELECT COUNT(*) AS n FROM artifacts WHERE project_id = '${P}' AND pending_review = 0`))[0].n;
+    assert.equal((await sql(`SELECT COUNT(*) AS n FROM artifacts WHERE project_id = '${P}' AND pending_review = 1`))[0].n >= 1, true);
     for (let i = 0; i < 19; i++) assert.equal((await api("POST", `/projects/${P}/files`, { title: "Spam " + i, body: "x" })).status, 201);
     const ck = key("cap");
     const capped = await api("POST", `/projects/${P}/files`, { title: "Spam 20", body: "x" }, apiKey, ck);
     assert.equal(capped.status, 429); assert.equal(capped.body.error.code, "too_many_pending");
     const again = await api("POST", `/projects/${P}/files`, { title: "Spam 20", body: "x" }, apiKey, ck);
     assert.equal(again.status, 429, "a refused create never replays as created");
-    assert.equal(sql(`SELECT COUNT(*) AS n FROM artifacts WHERE project_id = '${P}' AND pending_review = 0`)[0].n, before);
+    assert.equal((await sql(`SELECT COUNT(*) AS n FROM artifacts WHERE project_id = '${P}' AND pending_review = 0`))[0].n, before);
     // Owner documents are never gated; publisher files keep review off.
     const mine = await owner.req("POST", base + "/artifacts", { title: "Owner new", body: "x" });
-    assert.equal(mine.body.revision, 1); assert.equal(sql(`SELECT review_mode FROM artifacts WHERE id = '${mine.body.artifact_id}'`)[0].review_mode, "required");
+    assert.equal(mine.body.revision, 1); assert.equal((await sql(`SELECT review_mode FROM artifacts WHERE id = '${mine.body.artifact_id}'`))[0].review_mode, "required");
   } finally {
     await sql(`UPDATE proposals SET status = 'withdrawn', decided_at = '2000-01-01T00:00:00Z' WHERE status = 'pending' AND is_new = 1 AND via_kind = 'api_key'`);
     assert.equal((await owner.req("PUT", base + "/review-settings", { default: "off" })).status, 200);
@@ -284,18 +289,18 @@ test("approving a new document re-checks the project document limit; reject stil
   try {
     const c = ok(await writer.call("create_markdown", { project_id: P, title: "Over the limit", body: "x", idempotency_key: key() }));
     assert.equal(c.status, "pending_review");
-    const n = sql(`SELECT COUNT(*) AS n FROM artifacts WHERE project_id = '${P}' AND publisher_id IS NULL AND pending_review = 0`)[0].n;
-    sql(`WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < ${ARTIFACT_LIMIT - n})
+    const n = (await sql(`SELECT COUNT(*) AS n FROM artifacts WHERE project_id = '${P}' AND publisher_id IS NULL AND pending_review = 0`))[0].n;
+    await sql(`WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < ${ARTIFACT_LIMIT - n})
       INSERT INTO artifacts (id, project_id, kind, title, created_at, updated_at) SELECT 'fill_' || i, '${P}', 'markdown', 'Filler', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z' FROM s`);
     try {
       const e = err(await reviewer.call("review_proposal", { project_id: P, proposal_id: c.proposal_id, decision: "approve", idempotency_key: key() }));
       assert.equal(e.code, "limit_reached");
-      assert.equal(sql(`SELECT status FROM proposals WHERE id = '${c.proposal_id}'`)[0].status, "pending");
-      assert.equal(sql(`SELECT pending_review FROM artifacts WHERE id = '${c.artifact_id}'`)[0].pending_review, 1);
+      assert.equal((await sql(`SELECT status FROM proposals WHERE id = '${c.proposal_id}'`))[0].status, "pending");
+      assert.equal((await sql(`SELECT pending_review FROM artifacts WHERE id = '${c.artifact_id}'`))[0].pending_review, 1);
       ok(await reviewer.call("review_proposal", { project_id: P, proposal_id: c.proposal_id, decision: "reject", idempotency_key: key() }));
-      assert.equal(sql(`SELECT status FROM proposals WHERE id = '${c.proposal_id}'`)[0].status, "rejected");
+      assert.equal((await sql(`SELECT status FROM proposals WHERE id = '${c.proposal_id}'`))[0].status, "rejected");
     } finally {
-      sql(`DELETE FROM artifacts WHERE project_id = '${P}' AND title = 'Filler' AND id LIKE 'fill_%'`);
+      await sql(`DELETE FROM artifacts WHERE project_id = '${P}' AND title = 'Filler' AND id LIKE 'fill_%'`);
     }
   } finally {
     assert.equal((await owner.req("PUT", base + "/review-settings", { default: "off" })).status, 200);
@@ -328,7 +333,7 @@ test("files: gated uploads are proposals, approve/reject only, reviewer download
   ok(await reviewer.call("review_proposal", { project_id: P, proposal_id: prp, decision: "approve", idempotency_key: key() }));
   const v2 = await owner.req("GET", art(id) + "/content", undefined, { binary: true });
   assert.equal(sha256(v2.body), sha256(png2));
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM revisions WHERE artifact_id = '${id}' AND blob_key = (SELECT blob_key FROM proposals WHERE id = '${prp}')`)[0].n, 1, "approval copies nothing");
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM revisions WHERE artifact_id = '${id}' AND blob_key = (SELECT blob_key FROM proposals WHERE id = '${prp}')`))[0].n, 1, "approval copies nothing");
   // Rejected upload bytes are purged after 30 days; a restore proposal that reuses history bytes never is.
   const bg2 = await ag("POST", base + "/uploads", { artifact_id: id, expected_revision: 2, mime: "image/png", size: png1.length, sha256: sha256(png1) });
   await ag("PUT", bg2.body.put_url, undefined, { raw: png1, idem: false });
@@ -338,8 +343,8 @@ test("files: gated uploads are proposals, approve/reject only, reviewer download
   ok(await reviewer.call("review_proposal", { project_id: P, proposal_id: rs.proposal_id, decision: "reject", idempotency_key: key() }));
   await sql(`UPDATE proposals SET decided_at = '2000-01-01T00:00:00Z' WHERE id IN ('${rej}', '${rs.proposal_id}')`);
   assert.equal((await owner.req("POST", `${base}/maintenance/reconcile-uploads`)).status, 200);
-  assert.ok(sql(`SELECT blob_purged_at FROM proposals WHERE id = '${rej}'`)[0].blob_purged_at, "rejected upload bytes purged");
-  assert.equal(sql(`SELECT blob_purged_at FROM proposals WHERE id = '${rs.proposal_id}'`)[0].blob_purged_at, null, "restore proposals reuse history bytes and are never purged");
+  assert.ok((await sql(`SELECT blob_purged_at FROM proposals WHERE id = '${rej}'`))[0].blob_purged_at, "rejected upload bytes purged");
+  assert.equal((await sql(`SELECT blob_purged_at FROM proposals WHERE id = '${rs.proposal_id}'`))[0].blob_purged_at, null, "restore proposals reuse history bytes and are never purged");
   assert.equal((await owner.req("GET", art(id) + "/content?rev=1", undefined, { binary: true })).status, 200, "history bytes survive");
   assert.equal((await owner.req("GET", `${base}/proposals/${rej}/content`)).status, 410);
   // An OAuth reviewer sees the proposed bytes before deciding: inline image plus a short-lived link, checked live.
@@ -394,10 +399,10 @@ test("review permission: owner-only grant, live revocation, publisher never, too
   const tid = await connId("Temp reviewer");
   assert.equal((await allowReview("oauth", tid)).status, 200);
   assert.equal((await owner.req("POST", `/api/connections/${tid}/revoke`)).status, 200);
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM review_grants WHERE path_id = '${tid}'`)[0].n, 0, "revoking drops review permission");
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM review_grants WHERE path_id = '${tid}'`))[0].n, 0, "revoking drops review permission");
   assert.equal((await allowReview("oauth", tid)).status, 404, "no review permission for a revoked connection");
   assert.equal((await extra.call("review_proposal", { project_id: P, proposal_id: p.proposal_id, decision: "approve", idempotency_key: key() })).isError, true);
-  assert.equal(sql(`SELECT status FROM proposals WHERE id = '${p.proposal_id}'`)[0].status, "pending");
+  assert.equal((await sql(`SELECT status FROM proposals WHERE id = '${p.proposal_id}'`))[0].status, "pending");
 });
 
 test("advisory: reviews bind to one version; later edits are unreviewed; reviewed=true reads it; owner saves are not auto-reviewed", async () => {
@@ -441,6 +446,33 @@ test("owner settings: mode change is revision-guarded; apply-to-existing refuses
   const ap = await owner.req("POST", base + "/review-settings/apply", { expected_default: "advisory" });
   assert.equal(ap.status, 200); assert.ok(Array.isArray(ap.body.updated));
   assert.equal((await owner.req("PUT", base + "/review-settings", { default: "off" })).status, 200);
+});
+
+test("owner settings: a mode change stating the mode the page showed is refused (409 review_mode_changed) once the mode changed elsewhere", async () => {
+  const id = await ownerDoc("Mode guarded");
+  // Made required elsewhere; the revision is unchanged, so only the stated mode can tell the page was stale.
+  assert.equal((await owner.req("PUT", art(id) + "/review-mode", { mode: "required", expected_revision: 1, expected_mode: "off" })).status, 200);
+  const stale = await owner.req("PUT", art(id) + "/review-mode", { mode: "advisory", expected_revision: 1, expected_mode: "off" });
+  assert.equal(stale.status, 409, JSON.stringify(stale.body));
+  assert.equal(stale.body.error.code, "review_mode_changed");
+  assert.equal(stale.body.error.current_mode, "required");
+  assert.equal((await owner.req("GET", art(id))).body.artifact.review.mode, "required", "still required");
+  assert.equal((await owner.req("PUT", art(id) + "/review-mode", { mode: "off", expected_revision: 1, expected_mode: "bogus" })).status, 400);
+  assert.equal((await owner.req("PUT", art(id) + "/review-mode", { mode: "off", expected_revision: 1, expected_mode: "required" })).status, 200);
+});
+
+test("owner settings: the same mode save sent again (its answer lost) succeeds as a no-op: no second review or audit row", async () => {
+  const id = await ownerDoc("Mode resent");
+  const put = { mode: "required", expected_revision: 1, expected_mode: "off" };
+  const count = async () => [(await sql(`SELECT COUNT(*) AS n FROM reviews WHERE artifact_id = '${id}'`))[0].n, (await sql(`SELECT COUNT(*) AS n FROM audits WHERE object_id = '${id}' AND action = 'artifact.review_mode'`))[0].n];
+  const first = await owner.req("PUT", art(id) + "/review-mode", put);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const after = await count();
+  assert.deepEqual(after, [1, 1], "the first save vouched for v1 and was audited once");
+  const again = await owner.req("PUT", art(id) + "/review-mode", put);
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.deepEqual(again.body, first.body);
+  assert.deepEqual(await count(), after, "nothing more recorded");
 });
 
 test("every agent write path is gated: templates, JSON data files, legacy /mcp; search shows only approved text; publishers exempt", async () => {
@@ -493,33 +525,33 @@ test("every agent write path is gated: templates, JSON data files, legacy /mcp; 
     // App Connect app files (/v1/app/files) are never gated either.
     const put = await fetch(`${h.api}/app/files/export.md`, { method: "PUT", headers: { authorization: `Bearer ${pub.access_token}`, "content-type": "text/markdown", "idempotency-key": key("app"), "if-none-match": "*" }, body: "# App file\n" });
     assert.equal(put.status, 201, await put.text());
-    const rows = sql(`SELECT review_mode, pending_review, head_rev FROM artifacts WHERE publisher_id = '${pub.publisher_id}'`);
+    const rows = (await sql(`SELECT review_mode, pending_review, head_rev FROM artifacts WHERE publisher_id = '${pub.publisher_id}'`));
     assert.ok(rows.length >= 1); for (const x of rows) { assert.equal(x.review_mode, "off"); assert.equal(x.pending_review, 0); assert.ok(x.head_rev >= 1); }
   }
 });
 
 test("database gate: a rolled-back Worker's agent writes to required documents fail closed; owner and publisher writes don't", async () => {
-  // A mode flip between a gate check and the write surfaces as a conflict, never a 500. (Kept before the direct
-  // SQL below: on a busy machine a request sent after those slow wrangler calls twice failed with ECONNRESET; cause not found.)
+  // A mode flip between a gate check and the write surfaces as a conflict, never a 500. (Requests after the slow
+  // wrangler calls below used to fail with ECONNRESET / "other side closed": see sqlAt, which is now async.)
   const off = await ownerDoc("Flip");
-  sql(`UPDATE artifacts SET review_mode = 'required' WHERE id = '${off}'`);
+  await sql(`UPDATE artifacts SET review_mode = 'required' WHERE id = '${off}'`);
   const r = await legacy.call("save_markdown", { project_id: P, artifact_id: off, expected_revision: 1, body: "x", idempotency_key: key() });
   assert.equal(r.isError, false, "the service re-reads the mode and proposes");
   assert.equal(r.data.status, "pending_review");
   const id = await ownerDoc("Rollback"); await setMode(id, "required");
   // Simulate the previous Worker: a direct agent revision insert with no proposal.
-  for (const via of ["oauth", "api_key", "grant"]) assert.match(sqlRefused(`INSERT INTO revisions (id, artifact_id, project_id, rev_no, author_id, body, size, sha256, mime, created_at, via_kind, via_id)
-    SELECT 'rev_rollback_${via}', id, project_id, 2, (SELECT owner_id FROM projects WHERE id = project_id), 'bypass', 6, 'h', 'text/markdown', '2026', '${via}', 'x' FROM artifacts WHERE id = '${id}'`), /review_required/);
-  assert.match(sqlRefused(`INSERT INTO meta_versions (id, artifact_id, project_id, version, title, folder, tags, trashed, author_id, via_kind, created_at)
-    SELECT 'mv_rollback', id, project_id, 9, 't', '', '[]', 0, (SELECT owner_id FROM projects WHERE id = project_id), 'grant', '2026' FROM artifacts WHERE id = '${id}'`), /review_required/);
+  for (const via of ["oauth", "api_key", "grant"]) assert.match((await sqlRefused(`INSERT INTO revisions (id, artifact_id, project_id, rev_no, author_id, body, size, sha256, mime, created_at, via_kind, via_id)
+    SELECT 'rev_rollback_${via}', id, project_id, 2, (SELECT owner_id FROM projects WHERE id = project_id), 'bypass', 6, 'h', 'text/markdown', '2026', '${via}', 'x' FROM artifacts WHERE id = '${id}'`)), /review_required/);
+  assert.match((await sqlRefused(`INSERT INTO meta_versions (id, artifact_id, project_id, version, title, folder, tags, trashed, author_id, via_kind, created_at)
+    SELECT 'mv_rollback', id, project_id, 9, 't', '', '[]', 0, (SELECT owner_id FROM projects WHERE id = project_id), 'grant', '2026' FROM artifacts WHERE id = '${id}'`)), /review_required/);
   // A proposal id alone is not enough: it must be an approval in progress for this document.
-  assert.match(sqlRefused(`INSERT INTO revisions (id, artifact_id, project_id, rev_no, author_id, body, size, sha256, mime, created_at, via_kind, via_id, proposal_id)
-    SELECT 'rev_forged', id, project_id, 2, (SELECT owner_id FROM projects WHERE id = project_id), 'bypass', 6, 'h', 'text/markdown', '2026', 'oauth', 'x', (SELECT id FROM proposals LIMIT 1) FROM artifacts WHERE id = '${id}'`), /review_required/);
+  assert.match((await sqlRefused(`INSERT INTO revisions (id, artifact_id, project_id, rev_no, author_id, body, size, sha256, mime, created_at, via_kind, via_id, proposal_id)
+    SELECT 'rev_forged', id, project_id, 2, (SELECT owner_id FROM projects WHERE id = project_id), 'bypass', 6, 'h', 'text/markdown', '2026', 'oauth', 'x', (SELECT id FROM proposals LIMIT 1) FROM artifacts WHERE id = '${id}'`)), /review_required/);
   // Owner and publisher versions are never gated (the author is a real principal: foreign keys are enforced).
-  for (const [n, via] of [[98, "publisher"], [99, "browser"]]) sql(`INSERT INTO revisions (id, artifact_id, project_id, rev_no, author_id, body, size, sha256, mime, created_at, via_kind)
+  for (const [n, via] of [[98, "publisher"], [99, "browser"]]) await sql(`INSERT INTO revisions (id, artifact_id, project_id, rev_no, author_id, body, size, sha256, mime, created_at, via_kind)
     SELECT 'rev_${via}_ok', a.id, a.project_id, ${n}, p.owner_id, 'ok', 2, 'h', 'text/markdown', '2026', '${via}' FROM artifacts a JOIN projects p ON p.id = a.project_id WHERE a.id = '${id}'`);
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM revisions WHERE artifact_id = '${id}' AND id LIKE 'rev_%_ok'`)[0].n, 2);
-  sql(`DELETE FROM revisions WHERE id LIKE 'rev_%_ok'`); // synthetic hashes; keep the later backup round trip honest
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM revisions WHERE artifact_id = '${id}' AND id LIKE 'rev_%_ok'`))[0].n, 2);
+  await sql(`DELETE FROM revisions WHERE id LIKE 'rev_%_ok'`); // synthetic hashes; keep the later backup round trip honest
 });
 
 test("backup /4 round trip keeps modes, proposals, reviews and pre-review agent history", async () => {
@@ -541,9 +573,8 @@ test("backup /4 round trip keeps modes, proposals, reviews and pre-review agent 
     ]) { const r = await bad(mut); assert.equal(r.status, 400, why + ": " + JSON.stringify(r.body)); assert.equal(r.body.error.code, "bad_backup", why); }
     const r = await o2.req("POST", "/api/restore", ex.body);
     assert.equal(r.status, 201, JSON.stringify(r.body));
-    const q = JSON.parse(execFileSync("wrangler", ["d1", "--config", LOCAL_CONFIG, "execute", "DB", "--local", "--persist-to", fresh.dir, "--json", "--command",
-      "SELECT (SELECT COUNT(*) FROM proposals) AS p, (SELECT COUNT(*) FROM reviews) AS r, (SELECT COUNT(*) FROM artifacts WHERE review_mode = 'required') AS m, (SELECT COUNT(*) FROM review_restore_context) AS c"],
-      { cwd: ROOT, encoding: "utf8", env: { ...process.env, CI: "1", NO_COLOR: "1" } }))[0].results[0];
+    const q = (await sqlAt(fresh.dir,
+      "SELECT (SELECT COUNT(*) FROM proposals) AS p, (SELECT COUNT(*) FROM reviews) AS r, (SELECT COUNT(*) FROM artifacts WHERE review_mode = 'required') AS m, (SELECT COUNT(*) FROM review_restore_context) AS c"))[0];
     assert.equal(q.p, ex.body.review.proposals.length); assert.equal(q.r, ex.body.review.reviews.length);
     assert.equal(q.m, ex.body.review.modes.filter((m) => m.review_mode === "required").length); assert.equal(q.c, 0, "restore context removed");
     // Restored proposals keep their text: the big proposal's approved text and a pending one both read back.
@@ -559,13 +590,13 @@ test("backup: import (new project in a workspace) keeps proposals and hidden doc
   const imp = await owner.req("POST", `/api/workspaces/${(await owner.req("GET", "/api/workspaces")).body.workspaces[0].id}/import`, { backup: ex, title: "Imported review" });
   assert.equal(imp.status, 201, JSON.stringify(imp.body));
   const ip = imp.body.project_id;
-  const counts = sql(`SELECT (SELECT COUNT(*) FROM proposals WHERE project_id = '${ip}') AS p, (SELECT COUNT(*) FROM reviews WHERE project_id = '${ip}') AS r,
-    (SELECT COUNT(*) FROM artifacts WHERE project_id = '${ip}' AND pending_review = 1) AS h, (SELECT COUNT(*) FROM review_restore_context) AS c`)[0];
+  const counts = (await sql(`SELECT (SELECT COUNT(*) FROM proposals WHERE project_id = '${ip}') AS p, (SELECT COUNT(*) FROM reviews WHERE project_id = '${ip}') AS r,
+    (SELECT COUNT(*) FROM artifacts WHERE project_id = '${ip}' AND pending_review = 1) AS h, (SELECT COUNT(*) FROM review_restore_context) AS c`))[0];
   assert.equal(counts.p, ex.review.proposals.length); assert.equal(counts.r, ex.review.reviews.length);
   assert.equal(counts.h, ex.review.modes.filter((m) => m.pending_review).length); assert.equal(counts.c, 0);
   // Proposal text was copied to objects of the new project: nothing points into the old one.
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM proposals WHERE project_id = '${ip}' AND (body_key LIKE 'text/${P}/%' OR blob_key LIKE 'blobs/${P}/%')`)[0].n, 0);
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM proposals WHERE project_id = '${ip}' AND status = 'pending' AND has_content = 1 AND body_key IS NULL AND blob_key IS NULL`)[0].n, 0);
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM proposals WHERE project_id = '${ip}' AND (body_key LIKE 'text/${P}/%' OR blob_key LIKE 'blobs/${P}/%')`))[0].n, 0);
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM proposals WHERE project_id = '${ip}' AND status = 'pending' AND has_content = 1 AND body_key IS NULL AND blob_key IS NULL`))[0].n, 0);
   // Hidden documents don't count toward items_per_project; the imported queue is the importer's to review.
   const q = await owner.req("GET", `/api/projects/${ip}/proposals`);
   assert.equal(q.status, 200); assert.ok(q.body.proposals.length >= 1);
@@ -582,8 +613,8 @@ test("backup: import (new project in a workspace) keeps proposals and hidden doc
   appStyle.artifacts = appStyle.artifacts.filter((a) => !hiddenIds.has(a.id)); appStyle.artifacts[0].folder_name = "Plans"; appStyle.artifacts[1].app = { name: "Synthetic app", path: "notes.md" };
   const ai = await owner.req("POST", `/api/workspaces/${wsId}/import`, { backup: appStyle, title: "App-style /3" });
   assert.equal(ai.status, 201, JSON.stringify(ai.body));
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM proposals WHERE project_id = '${ai.body.project_id}'`)[0].n, 0, "no review section: no proposals");
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM folders WHERE project_id = '${ai.body.project_id}' AND name = 'Plans'`)[0].n, 1);
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM proposals WHERE project_id = '${ai.body.project_id}'`))[0].n, 0, "no review section: no proposals");
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM folders WHERE project_id = '${ai.body.project_id}' AND name = 'Plans'`))[0].n, 1);
   const old = structuredClone(ex); delete old.review; old.schema = "agent-library-backup/1"; old.artifacts = old.artifacts.filter((a) => a.head_rev > 0 && a.head_revision_id);
   const ids = new Set(old.artifacts.map((a) => a.id)); old.revisions = old.revisions.filter((r) => ids.has(r.artifact_id)); old.comments = old.comments.filter((c) => ids.has(c.artifact_id)); old.meta_versions = old.meta_versions.filter((m) => ids.has(m.artifact_id));
   for (const a of old.artifacts) { delete a.folder_name; }
@@ -599,7 +630,7 @@ test("proposal text lives in R2: a >2 MiB proposal is approved end to end withou
   assert.ok(Buffer.byteLength(big) > 2 * 1024 * 1024);
   const put = await api("PUT", `/projects/${P}/files/${id}`, { expected_revision: 1, body: big, change_note: "big" });
   assert.equal(put.status, 200, JSON.stringify(put.body)); assert.equal(put.body.status, "pending_review");
-  const row = sql(`SELECT body, body_key, size FROM proposals WHERE id = '${put.body.proposal_id}'`)[0];
+  const row = (await sql(`SELECT body, body_key, size FROM proposals WHERE id = '${put.body.proposal_id}'`))[0];
   assert.equal(row.body, null, "no text in D1"); assert.match(row.body_key, new RegExp(`^text/${P}/${id}/${put.body.proposal_id}$`)); assert.equal(row.size, Buffer.byteLength(big));
   // Open proposal bytes count toward workspace storage; the pending text is not searchable.
   assert.equal(ok(await reader.call("search_artifacts", { query: "zanzibarline" })).results?.length ?? 0, 0);
@@ -610,27 +641,27 @@ test("proposal text lives in R2: a >2 MiB proposal is approved end to end withou
   const full = await owner.req("GET", `${base}/proposals/${put.body.proposal_id}/content`, undefined, { binary: true });
   assert.equal(full.status, 200); assert.equal(sha256(full.body), sha256(Buffer.from(big)));
   ok(await reviewer.call("review_proposal", { project_id: P, proposal_id: put.body.proposal_id, decision: "approve", idempotency_key: key() }));
-  const v = sql(`SELECT body, body_key FROM revisions WHERE artifact_id = '${id}' AND rev_no = 2`)[0];
+  const v = (await sql(`SELECT body, body_key FROM revisions WHERE artifact_id = '${id}' AND rev_no = 2`))[0];
   assert.equal(v.body, null); assert.equal(v.body_key, row.body_key, "the version points at the proposal's object: nothing is copied");
   const live = await owner.req("GET", art(id));
   assert.equal(live.body.body, big);
   assert.ok((ok(await reader.call("search_artifacts", { query: "zanzibarline" })).results ?? []).some((r) => r.artifact_id === id), "approved text is searchable");
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM content_writes WHERE key = '${row.body_key}'`)[0].n, 0);
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM content_writes WHERE key = '${row.body_key}'`))[0].n, 0);
   // The approved text is never purged, even when its proposal is old.
-  sql(`UPDATE proposals SET decided_at = '2000-01-01T00:00:00Z' WHERE id = '${put.body.proposal_id}'`);
+  await sql(`UPDATE proposals SET decided_at = '2000-01-01T00:00:00Z' WHERE id = '${put.body.proposal_id}'`);
   // A rejected text proposal: bytes purged 30 days after the decision; the record stays and says the body is purged.
   const rej = await api("PUT", `/projects/${P}/files/${id}`, { expected_revision: 2, body: "rejected draft", change_note: "r" });
-  const rejKey = sql(`SELECT body_key FROM proposals WHERE id = '${rej.body.proposal_id}'`)[0].body_key;
+  const rejKey = (await sql(`SELECT body_key FROM proposals WHERE id = '${rej.body.proposal_id}'`))[0].body_key;
   ok(await reviewer.call("review_proposal", { project_id: P, proposal_id: rej.body.proposal_id, decision: "reject", note: "no", idempotency_key: key() }));
   assert.equal((await owner.req("POST", `${base}/maintenance/reconcile-uploads`)).status, 200);
-  assert.equal(sql(`SELECT blob_purged_at FROM proposals WHERE id = '${rej.body.proposal_id}'`)[0].blob_purged_at, null, "not before 30 days");
-  sql(`UPDATE proposals SET decided_at = '2000-01-01T00:00:00Z' WHERE id = '${rej.body.proposal_id}'`);
+  assert.equal((await sql(`SELECT blob_purged_at FROM proposals WHERE id = '${rej.body.proposal_id}'`))[0].blob_purged_at, null, "not before 30 days");
+  await sql(`UPDATE proposals SET decided_at = '2000-01-01T00:00:00Z' WHERE id = '${rej.body.proposal_id}'`);
   assert.equal((await owner.req("POST", `${base}/maintenance/reconcile-uploads`)).status, 200);
-  assert.ok(sql(`SELECT blob_purged_at FROM proposals WHERE id = '${rej.body.proposal_id}'`)[0].blob_purged_at, "closed text purged");
+  assert.ok((await sql(`SELECT blob_purged_at FROM proposals WHERE id = '${rej.body.proposal_id}'`))[0].blob_purged_at, "closed text purged");
   assert.equal((await owner.req("GET", `${base}/proposals/${rej.body.proposal_id}/content`)).status, 410);
   const purged = ok(await reviewer.call("read_proposal", { project_id: P, proposal_id: rej.body.proposal_id }));
   assert.equal(purged.body_purged, true); assert.equal(purged.body, undefined); assert.equal(purged.proposal.status, "rejected");
-  assert.equal(sql(`SELECT body_key FROM proposals WHERE id = '${rej.body.proposal_id}'`)[0].body_key, rejKey, "the record stays");
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM revisions WHERE body_key = '${row.body_key}'`)[0].n, 1, "approved text survives");
+  assert.equal((await sql(`SELECT body_key FROM proposals WHERE id = '${rej.body.proposal_id}'`))[0].body_key, rejKey, "the record stays");
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM revisions WHERE body_key = '${row.body_key}'`))[0].n, 1, "approved text survives");
   assert.equal((await owner.req("GET", art(id))).body.body, big);
 });

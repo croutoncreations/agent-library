@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { request } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { startServer, LOCAL_CONFIG, ROOT, sha256 } from "./helpers.mjs";
+import { startServer, waitInFrame, LOCAL_CONFIG, ROOT, sha256 } from "./helpers.mjs";
 import { SERVER_PORTS } from "./ports.mjs";
 import { MARKDOWN_PREVIEW_MAX_BYTES, HTML_RENDER_MAX_BYTES, TEXT_MAX_BYTES } from "../packages/core/src/text-limits.js";
 import { runInNewContext } from "node:vm";
@@ -332,7 +332,7 @@ test("Chrome: saved editor changes cross the render limit in both directions wit
     const saved = async rev => page.waitForFunction(rev => document.querySelector(".status")?.textContent === `Saved - rev ${rev}`, {}, rev);
     const loadedPage = async () => {
       const frame = await page.waitForFrame(f => f.url().startsWith(`http://${CONTENT}/c/`));
-      await frame.waitForFunction(() => document.querySelector("h1")?.textContent === "Crossing HTML");
+      await waitInFrame(frame, () => document.querySelector("h1")?.textContent === "Crossing HTML"); // the frame runs no scripts; see waitInFrame
     };
     for (const kind of ["markdown", "html"]) {
       const MAX = kind === "html" ? HTML_MAX : MARKDOWN_PREVIEW_MAX_BYTES;
@@ -423,7 +423,11 @@ test("Chrome: refresh, conflict reload, History restore and reload use each kind
         await tab("History"); await page.waitForSelector(`.vh-row[data-rev="${from}"] button`);
         await page.click(`.vh-row[data-rev="${from}"] button`);
         await page.waitForFunction(() => [...document.querySelectorAll(".vh-detail button")].some(e => e.textContent === "Restore this version"));
+        await page.waitForSelector(".vh-body .muted.small");
         await page.$$eval(".vh-detail button", es => es.find(e => e.textContent === "Restore this version").click());
+        // Restoring asks in the page (an in-page confirmation, not a native dialog).
+        await page.waitForSelector(".inline-confirm button.confirm-go");
+        await page.click(".inline-confirm button.confirm-go");
         await saved(rev); await tab(view);
         await page.waitForFunction((html, isLarge) => document.querySelector(html ? ".render-notice" : ".preview-note")?.hidden === !isLarge, {}, html, isLarge);
         assert.equal(await page.evaluate(() => window.renderLimitDocument), true);

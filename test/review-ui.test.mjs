@@ -47,11 +47,25 @@ test("Chrome: Home hides Needs review when empty and shows it when an edit waits
     await page.waitForFunction(() => [...document.querySelectorAll("summary")].some((e) => e.textContent === "Details"));
     await page.evaluate(() => [...document.querySelectorAll("summary")].find((e) => e.textContent === "Details").click());
     // Choosing explains first; nothing changes until Save, which confirms that v1 counts as reviewed.
-    await page.click('.rv-docmode input[value="required"]');
+    // Pick it in the page and check it took: a coordinate click can miss while the preview above is still rendering
+    // (Details moves down), and then Save would send the unchanged mode with no confirmation at all.
+    await page.evaluate(() => { document.querySelector(".rv-docmode").dataset.stamp = "before-click"; });
+    assert.equal(await page.evaluate(() => { const r = document.querySelector('.rv-docmode input[value="required"]'); r.click(); return r.checked; }), true, "Required is chosen");
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((b) => b.textContent === "Save review setting").hidden), false, "Save is offered");
     assert.equal(await page.evaluate(() => /Edits by apps and agents wait for approval/.test(document.querySelector(".rv-docmode").textContent)), true);
     assert.equal((await owner.req("GET", base + "/artifacts/" + doc)).body.artifact.review, undefined, "choosing alone saves nothing");
-    let asked = ""; page.once("dialog", (d) => { asked = d.message(); d.accept(); });
+    // Saving asks in the page (an in-page confirmation, not a native dialog) and says what it means first.
     await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((b) => b.textContent === "Save review setting").click());
+    await page.waitForSelector(".rv-docmode .inline-confirm button.confirm-go").catch(async (e) => {
+      const state = await page.evaluate(() => {
+        const box = document.querySelector(".rv-docmode"), save = [...document.querySelectorAll(".rv-docmode button")].find((b) => b.textContent === "Save review setting");
+        return { hash: location.hash, checked: document.querySelector(".rv-docmode input:checked")?.value, saveHidden: save?.hidden, saveDisabled: save?.disabled,
+          sameBox: box?.dataset.stamp === "before-click", message: document.querySelector(".rv-docmode .msg")?.textContent };
+      }).catch((x) => String(x));
+      throw new Error(`review setting confirm never opened: ${e.message}; page=${JSON.stringify(state)} pageerrors=${JSON.stringify(errors)}`);
+    });
+    const asked = await page.$eval(".rv-docmode .inline-confirm", (b) => b.textContent);
+    await page.click(".rv-docmode .inline-confirm button.confirm-go");
     // Intermittent on CI (the PUT answers 200, yet neither the message nor the chip appears): on a timeout, record what the
     // page shows and any page errors instead of only "30000ms exceeded", so the cause can be found.
     await page.waitForFunction(() => /Review is now required/i.test(document.querySelector(".rv-docmode")?.textContent || "") || /Review required/.test(document.querySelector(".rv-chip")?.textContent || ""))
@@ -190,9 +204,10 @@ test("Chrome: Home hides Needs review when empty and shows it when an edit waits
     assert.equal(await clear(), true, "decision bar clears the tab bar on a phone");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, "review screen fits a phone");
     await shot(page, "proposal-mobile");
-    page.once("dialog", (d) => d.accept());
     await page.type('[aria-label="Review note"]', "Not this");
     await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((b) => b.textContent.trim() === "Reject").click());
+    await page.waitForSelector(".rv-decide .inline-confirm button.confirm-go");
+    await page.evaluate(() => document.querySelector(".rv-decide .inline-confirm button.confirm-go").click());
     await page.waitForFunction(() => location.hash.endsWith("/review"));
     assert.equal((await agent.call("read_proposal", { project_id: P, proposal_id: s3.data.proposal_id })).data.review.note, "Not this");
     // Project Review tab: empty state and the default for new documents.
@@ -233,8 +248,13 @@ test("Chrome: Home hides Needs review when empty and shows it when an edit waits
     const d1 = await newDoc("Default review");
     assert.deepEqual(d1.shown, { value: "required", label: "Required (project default)" });
     assert.equal(d1.review.mode, "required", "project default applied");
-    const d2 = await newDoc("Chosen review", "advisory");
+    // The mode set after creating states the mode the new document had (expected_mode), like the Details save.
+    const modePuts = [];
+    const seenPut = (r) => { if (r.method() === "PUT" && /\/review-mode$/.test(new URL(r.url()).pathname)) modePuts.push(JSON.parse(r.postData())); };
+    page.on("request", seenPut);
+    const d2 = await newDoc("Chosen review", "advisory").finally(() => page.off("request", seenPut));
     assert.equal(d2.review.mode, "advisory", "the choice on the form wins");
+    assert.deepEqual(modePuts.map((x) => [x.mode, x.expected_mode]), [["advisory", "required"]]);
     const d3 = await newDoc("No review", "off");
     assert.equal(d3.review, undefined, "off: no review state");
     // Connections: Can review toggle (workspace admins, per project).
