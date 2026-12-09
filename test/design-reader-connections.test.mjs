@@ -240,8 +240,11 @@ test("project list: an app's folder is a subfolder row; opening it lists the app
   await page.waitForFunction(() => [...document.querySelectorAll("ul.list:not(.fd-sub) .meta")].some((m) => / · in Exports\/summary/.test(m.textContent)));
   // A project without folders shows no folder rows.
   await page.goto(`${APP}/#/p/read-b`);
-  await page.waitForSelector(".toolbar input[type=search]");
-  await new Promise((r) => setTimeout(r, 300));
+  // read-b's view is drawn (its heading) and its list load has finished: viewList's load() renders the folder rows
+  // first, then fetches the documents and only then clears aria-busy on the documents list. (The heading check keeps
+  // the previous project's finished list from counting.) Then check the folder rows, so stray ones still fail.
+  await page.waitForFunction(() => document.querySelector('h1[data-project-title="read-b"]')
+    && !document.querySelector('ul.list[aria-label="Documents and files"]').hasAttribute("aria-busy"));
   assert.equal(await page.$eval(".fd-sub", (s) => s.hidden), true);
 });
 
