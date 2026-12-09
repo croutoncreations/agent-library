@@ -721,8 +721,10 @@ async function setReviewMode(ctx, projectId, artifactId, input) {
   const a = await loadArtifact(ctx, projectId, artifactId);
   if (a.publisher_id) throw new HttpError(409, "publisher_file", "Files kept by a publishing app can't require review");
   if (a.head_rev !== expected) throw new HttpError(409, "revision_conflict", "The document changed; review the current version before changing review", { current_revision: a.head_rev, expected_revision: expected });
-  if (expectedMode !== undefined && a.review_mode !== expectedMode) throw new HttpError(409, "review_mode_changed", "Review settings of this document changed; read it again and retry", { current_mode: a.review_mode, expected_mode: expectedMode, current_revision: a.head_rev });
+  // Already the requested mode: a no-op changes nothing, so it needs no mode guard (a resent save whose answer was lost
+  // still succeeds). The dangerous stale case (required -> off) has mode !== current and is still guarded below.
   if (a.review_mode === mode) return { artifact_id: artifactId, review_mode: mode, reviewed_revision: await rvReviewedOf(ctx, artifactId, mode, a.head_rev) };
+  if (expectedMode !== undefined && a.review_mode !== expectedMode) throw new HttpError(409, "review_mode_changed", "Review settings of this document changed; read it again and retry", { current_mode: a.review_mode, expected_mode: expectedMode, current_revision: a.head_rev });
   // Turning on required vouches for the version the admin saw; leaving required for advisory keeps it reviewed.
   const vouch = mode === "required" || mode === "advisory" && a.review_mode === "required";
   const az = rvAdminSql(ctx, projectId), rid = randomId("rvw"), now = nowIso();
