@@ -5900,6 +5900,8 @@ async function viewUpgraded() {
   var seenKey = (wsId || "") + ":" + session, seen = {};
   try { seen = JSON.parse(localStorage.getItem(UPGRADE_SEEN_KEY) || "{}") || {}; } catch (e) {}
   if (!wsId || seen[seenKey]) { location.replace(account); return; }
+  // Leaving while we wait cancels the rest, so a stale view never rewrites another page's URL or marks the checkout seen.
+  var alive = true; S.cleanups.push(function () { alive = false; });
   var body = h("div", { class: "acct-page" });
   body.append(h("div", { class: "card acct-card upg", role: "status" }, h("span", { class: "sr", text: "Confirming your upgrade…" }),
     h("span", { class: "skel-line wide", "aria-hidden": "true" }), h("span", { class: "skel-line", "aria-hidden": "true" })));
@@ -5907,14 +5909,18 @@ async function viewUpgraded() {
   var acct = null, ws = null, usage = null;
   try { var r = await Promise.all([api("GET", "/api/account"), api("GET", "/api/workspaces")]); acct = r[0]; ws = (r[1].workspaces || []).filter(function (w) { return w.id === wsId; })[0]; }
   catch (err) { if (err.status === 401) return; }
+  if (!alive) return;
   if (!ws) { location.replace(account); return; }
-  // Wait up to about 20 seconds for the provider's confirmation to reach us.
+  // Wait up to about 20 seconds for the provider's confirmation to reach us. Checkout is only offered to a workspace
+  // without a subscription (changing a paid plan goes through Manage billing), so any paid plan here is the new one.
   for (var i = 0; i < 8; i++) {
     try { usage = await api("GET", "/api/workspaces/" + enc(wsId) + "/usage"); } catch (err) { if (err.status === 401) return; usage = null; }
+    if (!alive) return;
     var b = usage && usage.billing;
     if (b && b.plan && b.plan !== "free" && !b.status) break;
     if (b && b.status) break;
     await new Promise(function (res) { setTimeout(res, i < 3 ? 1500 : 3000); });
+    if (!alive) return;
   }
   seen[seenKey] = Date.now();
   try { var keys = Object.keys(seen); if (keys.length > 20) keys.sort(function (a, c) { return seen[a] - seen[c]; }).slice(0, keys.length - 20).forEach(function (k) { delete seen[k]; }); localStorage.setItem(UPGRADE_SEEN_KEY, JSON.stringify(seen)); } catch (e) {}
@@ -5927,7 +5933,9 @@ function upgradedCard(acct, ws, usage, account) {
   var paid = !!(b && b.plan && b.plan !== "free");
   var plan = paid ? plans.filter(function (p) { return p.id === b.plan; })[0] : null;
   var name = paid ? planName(b.plan, plans) : null, where = ws.personal ? "your personal workspace" : ws.name;
-  var done = h("a", { class: "btn", href: account }, "Go to Account"), proj = h("a", { class: "btn secondary", href: "#/workspaces/" + enc(ws.id) }, ws.personal ? "Open your workspace" : "Open " + ws.name);
+  // The address already reads Account (replaceState), so a plain link wouldn't fire hashchange: route explicitly.
+  var done = h("a", { class: "btn", href: account, onclick: function (e) { if (location.hash === account) { e.preventDefault(); route(); } } }, "Go to Account");
+  var proj = h("a", { class: "btn secondary", href: "#/workspaces/" + enc(ws.id) }, ws.personal ? "Open your workspace" : "Open " + ws.name);
   if (!paid || (b.status && b.status !== "trial")) {
     return h("section", { class: "card acct-card upg pending", "aria-labelledby": "upg-h" },
       h("span", { class: "upg-mark wait", "aria-hidden": "true" }, icon("refresh")),

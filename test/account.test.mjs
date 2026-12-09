@@ -242,6 +242,12 @@ test("browser: the upgrade confirmation shows once after paying, then the Accoun
       assert.match(await page.evaluate(() => location.hash), /^#\/settings\/account\?ws=wsp_/, "its history entry is now the Account page");
       await new Promise((r) => setTimeout(r, 300));
       await page.screenshot({ path: `tmp/test-evidence/${name}.png`, fullPage: true });
+      if (w === 1280) {
+        // "Go to Account" opens Account even though the address already reads Account (no hashchange).
+        await page.click(".upg-actions a.btn:not(.secondary)");
+        await page.waitForSelector("#acct-plan-h");
+        assert.equal(await page.$("#upg-h"), null);
+      }
       // Same return link again (Back, reload, a second tab): straight to Account, no second celebration.
       await page.evaluate((ws) => { location.hash = "#/settings/upgraded?ws=" + ws + "&session=cs_test_" + "a".repeat(12); }, team);
       await page.waitForFunction(() => location.hash.startsWith("#/settings/account"));
@@ -259,6 +265,17 @@ test("browser: the upgrade confirmation shows once after paying, then the Accoun
     const card = await text(page, "section[aria-labelledby=upg-h]");
     assert.match(card, /We're confirming your payment/); assert.doesNotMatch(card, /You're on/);
     await page.screenshot({ path: "tmp/test-evidence/account-upgraded-pending.png", fullPage: true });
+    await page.close();
+  });
+  // Leaving while it waits: the stale view never rewrites the new page's address or marks the checkout seen.
+  await withBrowser(t, async (browser) => {
+    const page = await signedIn(browser, "alice", 1280, "#/");
+    await page.evaluate((ws) => { localStorage.removeItem("al:upgraded-seen"); location.hash = "#/settings/upgraded?ws=" + ws + "&session=cs_test_" + "c".repeat(12); }, team);
+    await new Promise((r) => setTimeout(r, 800));
+    await page.evaluate(() => { location.hash = "#/workspaces"; });
+    await new Promise((r) => setTimeout(r, 22000));
+    assert.equal(await page.evaluate(() => location.hash), "#/workspaces", "address left alone");
+    assert.equal(await page.evaluate(() => localStorage.getItem("al:upgraded-seen")), null, "not marked seen");
     await page.close();
   });
 });
