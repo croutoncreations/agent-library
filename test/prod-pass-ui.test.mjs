@@ -18,7 +18,7 @@ const DESKTOP = { width: 1440, height: 900 };
 const PHONE_390 = { width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
 const PHONE_320 = { width: 320, height: 658, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 let h, owner, browser, page, APP, DOC;
-const nativeDialogs = [];
+const nativeDialogs = [], pageErrors = [];
 
 before(async () => {
   h = await startAppConnectServer({ port: SERVER_PORTS["prod-pass-ui"] });
@@ -31,6 +31,7 @@ before(async () => {
   page = await browser.newPage();
   await page.setViewport(DESKTOP);
   page.on("dialog", (d) => { nativeDialogs.push(d.message()); d.dismiss(); });
+  page.on("pageerror", (e) => pageErrors.push(String(e)));
   const [cn, cv] = owner.cookie.split("=");
   await page.setCookie({ name: cn, value: cv, url: APP });
   await page.goto(APP + "/#/"); await page.waitForSelector("#nav a");
@@ -444,9 +445,18 @@ async function openReviewConfirm(id, mode) {
   await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
   await page.waitForSelector(".rv-docmode:not([hidden])");
   await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  // Evidence for a miss: the review box is stamped before the click, so a rebuilt view shows up as a lost stamp.
+  await page.evaluate(() => { document.querySelector(".rv-docmode").dataset.stamp = "before-click"; });
   await page.click(`.rv-docmode input[value="${mode}"]`);
   await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting").click());
-  await page.waitForSelector(".rv-docmode .inline-confirm button.confirm-go");
+  await page.waitForSelector(".rv-docmode .inline-confirm button.confirm-go").catch(async (e) => {
+    const state = await page.evaluate(() => {
+      const box = document.querySelector(".rv-docmode"), save = [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting");
+      return { hash: location.hash, checked: document.querySelector(".rv-docmode input:checked")?.value, saveHidden: save?.hidden, saveDisabled: save?.disabled,
+        sameBox: box?.dataset.stamp === "before-click", message: document.querySelector(".rv-docmode .msg")?.textContent };
+    }).catch((x) => String(x));
+    throw new Error(`review confirm for ${mode} never opened: ${e.message}; page=${JSON.stringify(state)} pageerrors=${JSON.stringify(pageErrors)}`);
+  });
 }
 // Another writer saves the next version; the page picks it up through its own refresh (window focus).
 async function anotherWriterSaves(id, rev, body) {
@@ -557,14 +567,19 @@ test("review Save saves only what was confirmed: changing the choice while the b
   await openReviewConfirm(id, "required");
   await page.click('.rv-docmode input[value="advisory"]');
   assert.equal(await page.evaluate(() => !!document.querySelector(".rv-docmode .inline-confirm")), true, "the box is still open");
-  const puts = [];
-  const watch = (r) => { if (r.method() === "PUT" && new URL(r.url()).pathname.endsWith("/review-mode")) puts.push(r.url()); };
-  page.on("request", watch);
-  try {
-    await page.click(".rv-docmode .inline-confirm button.confirm-go");
-    await page.waitForFunction(() => !document.querySelector(".rv-docmode .inline-confirm"));
-    await page.waitForNetworkIdle({ idleTime: 300 });
-  } finally { page.off("request", watch); }
+  // Confirm, then read which review-mode PUTs the page started. Without the guard the PUT starts in the same chain of
+  // microtasks as the confirm click (inlineConfirm resolves, Save goes on and calls fetch), so one macrotask later every
+  // request the click caused has been started: no idle-network wait needed.
+  const puts = await page.evaluate(async () => {
+    const puts = [], f = window.fetch;
+    window.fetch = function (u, o) { if (o && o.method === "PUT" && /\/review-mode$/.test(String(u))) puts.push(String(u)); return f.apply(this, arguments); };
+    try {
+      document.querySelector(".rv-docmode .inline-confirm button.confirm-go").click();
+      await new Promise((r) => setTimeout(r, 0));
+    } finally { window.fetch = f; }
+    return puts;
+  });
+  assert.equal(await page.$(".rv-docmode .inline-confirm"), null, "the box closed");
   assert.deepEqual(puts, [], "nothing saved");
   assert.equal((await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact.review, undefined);
 });
