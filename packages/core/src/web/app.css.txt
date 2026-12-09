@@ -872,3 +872,4 @@ button.cx-go{font-size:16px;padding:12px 22px;min-height:48px}
 .inline-confirm{flex-basis:100%;width:100%;margin:8px 0;padding:12px 14px;border:1px solid var(--line2);border-radius:var(--r3);background:var(--card)}
 .inline-confirm p{margin:0 0 8px}
 .inline-confirm .row{margin:0}
+.inline-confirm.go-right .row{justify-content:flex-end}

@@ -465,10 +465,19 @@ function inlineConfirm(opener, after, title, text, goLabel) {
     });
     go.addEventListener("click", function () { done(true); });
     cancel.addEventListener("click", function () { done(false); });
+    var was = opener && opener.isConnected ? opener.getBoundingClientRect() : null;
     after.after(box);
     go.focus();
+    // A second tap where the opener was must not confirm. A box that grows a card stuck to the bottom of the screen
+    // (the review decision on a phone) moves the card's content up, which can put the confirm button there: then the
+    // buttons move: Cancel first (DOM order, so Tab order matches), then both to the right end, until that place holds
+    // Cancel or nothing.
+    if (was && overlaps(was, go.getBoundingClientRect())) go.before(cancel);
+    if (was && overlaps(was, go.getBoundingClientRect())) box.classList.add("go-right");
+    if (was && overlaps(was, go.getBoundingClientRect())) go.after(cancel);
   });
 }
+function overlaps(a, b) { return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; }
 function stateBox(kind, iconName, title, text, actions) {
   return h("div", { class: "state" + (kind === "error" ? " error" : ""), role: kind === "error" ? "alert" : null },
     h("span", { class: "st-icon", "aria-hidden": "true" }, icon(iconName)), h("h3", { text: title }), text ? h("p", { text: text }) : null,

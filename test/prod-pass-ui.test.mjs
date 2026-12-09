@@ -555,6 +555,58 @@ async function pendingProposal(title) {
   return s.data.proposal_id;
 }
 
+// A second tap where the opener was can't confirm: the opener's rectangle (before the box opens) and the confirm
+// button's rectangle (after) don't overlap. opener: in-page function returning the button that asks (measured where it
+// is, without scrolling).
+async function confirmNotUnderOpener(opener, where) {
+  const handle = await page.evaluateHandle(opener);
+  const was = await handle.evaluate((b) => b.getBoundingClientRect().toJSON());
+  await handle.evaluate((b) => b.click());
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  const go = await page.$eval(".inline-confirm button.confirm-go", (b) => b.getBoundingClientRect().toJSON());
+  const overlap = was.left < go.right && go.left < was.right && was.top < go.bottom && go.top < was.bottom;
+  assert.equal(overlap, false, `${where}: confirm ${JSON.stringify(go)} lies under the opener's old place ${JSON.stringify(was)}`);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
+}
+
+test("phone (390x844): a second tap where Reject, Move to trash or Revoke was can't confirm (the confirm button isn't there)", { skip }, async () => {
+  // A long proposal, so the sticky decision card is stuck to the bottom of the screen (where growing moves its top up).
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Long review", body: "one\n" })).body.artifact_id;
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}/review-mode`, { mode: "required", expected_revision: 1 })).status, 200);
+  reviewAgent ??= await h.connectMcpAgent({ ppq: "write" }, { clientName: "Guard agent" });
+  const long = Array.from({ length: 120 }, (_, i) => `line ${i + 1} of a synthetic proposal`).join("\n") + "\n";
+  const s = await reviewAgent.call("save_markdown", { project_id: "ppq", artifact_id: id, expected_revision: 1, body: long, change_note: "Long", idempotency_key: "long-" + id });
+  assert.equal(s.data.status, "pending_review", JSON.stringify(s.data));
+  const k = (await owner.req("POST", "/api/api-keys", { label: "Phone revoke", lifetime_days: 7, projects: [{ project_id: "ppq", access: "read" }] })).body;
+  await page.setViewport(PHONE_390);
+  try {
+    await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/review/${s.data.proposal_id}`);
+    await page.waitForSelector(".rv-decide");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const stuck = await page.$eval(".rv-decide", (c) => c.getBoundingClientRect().bottom < innerHeight && document.documentElement.scrollHeight - scrollY - innerHeight > 200);
+    assert.equal(stuck, true, "the decision card is stuck to the bottom with content below it");
+    await confirmNotUnderOpener(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject"), "Reject");
+
+    const t = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Phone trash", body: "x" })).body.artifact_id;
+    await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${t}`);
+    await page.waitForSelector(".preview");
+    await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+    const trashBtn = () => [...document.querySelectorAll(".below button")].find((x) => x.textContent === "Move to trash");
+    await (await page.evaluateHandle(trashBtn)).evaluate((b) => b.scrollIntoView({ block: "center" }));
+    await confirmNotUnderOpener(trashBtn, "Move to trash");
+
+    await page.goto("about:blank"); await page.goto(`${APP}/#/settings/api-keys`);
+    await page.waitForFunction(() => [...document.querySelectorAll(".list li strong")].some((x) => x.textContent === "Phone revoke"));
+    const revokeBtn = () => [...[...document.querySelectorAll(".list li")].find((l) => l.querySelector("strong")?.textContent === "Phone revoke").querySelectorAll("button")].find((x) => x.textContent === "Revoke");
+    await (await page.evaluateHandle(revokeBtn)).evaluate((b) => b.scrollIntoView({ block: "center" }));
+    await confirmNotUnderOpener(revokeBtn, "Revoke key");
+  } finally {
+    await page.setViewport(DESKTOP);
+    await owner.req("POST", `/api/api-keys/${k.id}/revoke`, {});
+  }
+});
+
 test("Reject's confirmation closes when 'Edit and approve…' opens the editor", { skip }, async () => {
   const prp = await pendingProposal("Editor closes reject");
   await page.setViewport(DESKTOP);
