@@ -1163,6 +1163,9 @@ test("Save and apply review to existing documents asks in the page and applies o
   });
 });
 
+// The folder's tree has loaded (the toolbar's actions ignore clicks until then): an empty folder says so.
+const emptyFolderLoaded = () => page.waitForFunction(() => /This folder is empty/.test(document.querySelector("main")?.textContent || ""));
+
 test("Delete the empty folder asks in the page", { skip }, async () => {
   const f = await owner.req("POST", "/api/projects/ppq/folders", { name: "Empty one" });
   assert.equal(f.status, 201, JSON.stringify(f.body));
@@ -1174,6 +1177,7 @@ test("Delete the empty folder asks in the page", { skip }, async () => {
   await page.waitForFunction(() => [...document.querySelectorAll("main .list a")].some((a) => a.textContent === "Prod pass"));
   await page.evaluate((fid) => { location.hash = `#/p/ppq/f/${fid}`; }, f.body.id);
   await page.waitForFunction(() => [...document.querySelectorAll(".fd-group button")].some((b) => b.textContent === "Delete folder"));
+  await emptyFolderLoaded();
   await confirmsInPage(() => [...document.querySelectorAll(".fd-group button")].find((b) => b.textContent === "Delete folder"), {
     title: "Delete the empty folder \u201CEmpty one\u201D?", text: "Trashed documents in it move to the project root, so restoring them still works.", go: "Delete folder",
     unchanged: async () => assert.equal(await exists(), true),
@@ -1185,29 +1189,41 @@ test("phone (390x844): a second tap where Delete folder was in the Folder action
   const f = await owner.req("POST", "/api/projects/ppq/folders", { name: "Phone empty" });
   assert.equal(f.status, 201, JSON.stringify(f.body));
   const exists = async () => (await owner.req("GET", "/api/projects/ppq/folders")).body.folders.some((x) => x.id === f.body.id);
+  const deletes = [];
+  const seen = (r) => { if (r.method() === "DELETE" && new URL(r.url()).pathname === `/api/projects/ppq/folders/${f.body.id}`) deletes.push(r.url()); };
   await page.setViewport(PHONE_390);
   try {
     await page.goto("about:blank"); await page.goto(`${APP}/#/projects`);
     await page.waitForFunction(() => [...document.querySelectorAll("main .list a")].some((a) => a.textContent === "Prod pass"));
     await page.evaluate((fid) => { location.hash = `#/p/ppq/f/${fid}`; }, f.body.id);
     await page.waitForFunction(() => [...document.querySelectorAll(".fd-group button")].some((b) => b.textContent === "Delete folder"));
+    await emptyFolderLoaded();
     await page.evaluate(() => window.scrollTo(0, 0));
-    await page.click(".fd-menu-btn");
+    page.on("request", seen);
+    await page.tap(".fd-menu-btn");
     // The tapped item's place in the open menu (where a second tap lands), then the tap that closes the menu and asks.
-    const was = await page.evaluate(() => {
-      const b = [...document.querySelectorAll(".fd-group button")].find((x) => x.textContent === "Delete folder");
-      const r = b.getBoundingClientRect().toJSON(); b.click(); return r;
-    });
-    assert.ok(was.height > 0, "Delete folder was visible in the open menu");
+    const was = await page.evaluate(() => [...document.querySelectorAll(".fd-group button")].find((x) => x.textContent === "Delete folder").getBoundingClientRect().toJSON());
+    assert.ok(was.width > 0 && was.height > 0, "Delete folder is visible in the open menu");
+    const at = { x: was.left + was.width / 2, y: was.top + was.height / 2 };
+    await page.touchscreen.tap(at.x, at.y);
     await page.waitForSelector(".inline-confirm button.confirm-go");
+    assert.equal(await page.$eval(".fd-menu-btn", (b) => b.getAttribute("aria-expanded")), "false", "the menu has closed");
     const go = await page.$eval(".inline-confirm button.confirm-go", (b) => b.getBoundingClientRect().toJSON());
     const overlap = was.left < go.right && go.left < was.right && was.top < go.bottom && go.top < was.bottom;
     assert.equal(overlap, false, `confirm ${JSON.stringify(go)} lies under the tapped menu item's place ${JSON.stringify(was)}`);
-    await page.keyboard.press("Escape");
-    await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
+    // What a second tap there reaches: never the confirm button. (Cancel may be there by design: it then closes the question.)
+    const under = await page.evaluate((p) => { const e = document.elementFromPoint(p.x, p.y); return { go: !!e?.closest(".inline-confirm button.confirm-go"), cancel: !!e?.closest(".inline-confirm button:not(.confirm-go)") }; }, at);
+    assert.equal(under.go, false, "the second tap's place isn't on the confirm button");
+    await page.touchscreen.tap(at.x, at.y);
+    if (under.cancel) await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
+    else assert.ok(await page.$(".inline-confirm button.confirm-go"), "the question is still open after the second tap");
+    assert.deepEqual(deletes, [], "the second tap deleted nothing");
     assert.equal(await exists(), true);
-  } finally { await page.setViewport(DESKTOP); }
-  await owner.req("DELETE", `/api/projects/ppq/folders/${f.body.id}`);
+  } finally {
+    page.off("request", seen);
+    await page.setViewport(DESKTOP);
+    await owner.req("DELETE", `/api/projects/ppq/folders/${f.body.id}`);
+  }
 });
 
 test("Reader app: new access, stopping all sharing and Disconnect ask in the page; Save projects saves only the projects the box named", { skip }, async () => {
