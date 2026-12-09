@@ -287,6 +287,51 @@ test("Move to trash (document Details) asks in the page", { skip }, async () => 
   });
 });
 
+// A held key can't open AND confirm: focus the opener, hold `key` (a second keyboard.down is a key-repeat), release.
+// The box must be open with nothing done; a fresh Enter then confirms.
+async function heldKeyOnlyOpens(opener, key, { unchanged, performed }) {
+  await (await page.evaluateHandle(opener)).evaluate((b) => b.focus());
+  await page.keyboard.down(key);
+  if (key === "Enter") await page.waitForSelector(".inline-confirm button.confirm-go");
+  await page.keyboard.down(key); await page.keyboard.down(key); // repeats
+  await page.keyboard.up(key);
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector(".inline-confirm button.confirm-go")), true, "focus is on the confirm button");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(await page.$(".inline-confirm"), `${key}: the box is still open`);
+  await unchanged();
+  await page.keyboard.press("Enter");
+  await performed();
+}
+
+test("holding Enter or Space on Move to trash or History's Restore opens the confirmation but doesn't confirm it; a fresh Enter does", { skip }, async () => {
+  await page.setViewport(DESKTOP);
+  for (const key of ["Enter", " "]) {
+    const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Held key trash", body: "x" })).body.artifact_id;
+    const trashed = async () => (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).status === 404;
+    await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
+    await page.waitForSelector(".preview");
+    await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+    await heldKeyOnlyOpens(() => [...document.querySelectorAll(".below button")].find((x) => x.textContent === "Move to trash"), key, {
+      unchanged: async () => assert.equal(await trashed(), false, "not trashed by the held key"),
+      performed: async () => { await page.waitForFunction(() => /\/trash$/.test(location.hash)); assert.equal(await trashed(), true); },
+    });
+    const v = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Held key restore", body: "one" })).body.artifact_id;
+    assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${v}`, { expected_revision: 1, body: "one\ntwo" })).status, 200);
+    assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${v}`, { expected_revision: 2, body: "one\ntwo\nthree" })).status, 200);
+    const rev = async () => (await owner.req("GET", `/api/projects/ppq/artifacts/${v}`)).body.revision.rev;
+    // Version 2 opens compared with version 1 (its caption shows once the comparison has loaded).
+    await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${v}?v=2`);
+    await page.waitForFunction(() => [...document.querySelectorAll(".vh-detail button")].some((b) => b.textContent === "Restore this version"));
+    await page.waitForSelector(".vh-body .muted.small");
+    await page.waitForNetworkIdle({ idleTime: 300 });
+    await heldKeyOnlyOpens(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version"), key, {
+      unchanged: async () => assert.equal(await rev(), 3, "not restored by the held key"),
+      performed: async () => { await page.waitForFunction(() => /Restored version 2 as version 4/.test(document.querySelector(".vh .msg")?.textContent || "")); assert.equal(await rev(), 4); },
+    });
+  }
+});
+
 test("Revoke an API key and an agent token ask in the page", { skip }, async () => {
   const k = (await owner.req("POST", "/api/api-keys", { label: "Revoke me", lifetime_days: 7, projects: [{ project_id: "ppq", access: "read" }] })).body;
   const keyStatus = async () => (await owner.req("GET", "/api/api-keys")).body.keys.find((x) => x.id === k.id).status;

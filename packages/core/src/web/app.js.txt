@@ -456,7 +456,13 @@ function inlineConfirm(opener, after, title, text, goLabel) {
     function onLeave() { done(false, true); }
     S.cleanups.push(onLeave);
     inlineConfirmOpen = done;
-    box.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); } });
+    // A held key can't answer the box it opened: the key-repeat of the Enter that opened it lands on the focused
+    // confirm button, so repeated keydowns don't activate the buttons. (Space clicks on keyup only if a keydown on the
+    // button armed it; a repeated Space keydown would arm it, so it is refused the same way.)
+    box.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); return; }
+      if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+    });
     go.addEventListener("click", function () { done(true); });
     cancel.addEventListener("click", function () { done(false); });
     after.after(box);
