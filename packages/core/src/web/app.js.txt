@@ -923,7 +923,7 @@ function truncatedNote(r, name, n, noun, newestFirst) {
 // Show an error next to the control that caused it, and bring it into view.
 // A control disabled while its request ran can lose focus to the page: give it back once it is enabled again.
 function refocusIfLost(el) { var a = document.activeElement; if (el.isConnected && (!a || a === document.body)) el.focus({ preventScroll: true }); }
-// A confirmation closed without acting because what it named changed while it was open (shown in seven places: role,
+// A confirmation closed without acting because what it named changed while it was open (shown in six places: role,
 // both addresses, review apply, an app's and a key's projects).
 var CHANGED_WHILE_ASKING = "That changed while the question was open; nothing was saved.";
 function sectionErr(el, err) { showErr(el, err); try { el.scrollIntoView({ block: "nearest" }); } catch (e) {} }
