@@ -324,18 +324,25 @@ test("Move to trash (document Details) asks in the page", { skip }, async () => 
   });
 });
 
-// A held key can't open AND confirm: focus the opener, hold `key` (a second keyboard.down is a key-repeat), release.
-// The box must be open with nothing done; a fresh Enter then confirms.
-async function heldKeyOnlyOpens(opener, key, { unchanged, performed }) {
-  await (await page.evaluateHandle(opener)).evaluate((b) => b.focus());
-  await page.keyboard.down(key);
-  if (key === "Enter") await page.waitForSelector(".inline-confirm button.confirm-go");
-  await page.keyboard.down(key); await page.keyboard.down(key); // repeats
-  await page.keyboard.up(key);
-  await page.waitForSelector(".inline-confirm button.confirm-go");
-  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector(".inline-confirm button.confirm-go")), true, "focus is on the confirm button");
-  await new Promise((r) => setTimeout(r, 300));
-  assert.ok(await page.$(".inline-confirm"), `${key}: the box is still open`);
+// A held key can't open AND confirm: focus the opener, hold `key` (puppeteer's keyboard.down of a key already down
+// sends Input.dispatchKeyEvent with autoRepeat: true, as a real key-repeat), release. No write request may have been
+// sent (the assertion a held key that confirms fails on) and the box is still open; a fresh Enter then confirms.
+// `writes(request)` picks out the action's request.
+async function heldKeyOnlyOpens(opener, key, writes, { unchanged, performed }) {
+  const sent = [];
+  const seen = (r) => { if (writes(r)) sent.push(r.method() + " " + new URL(r.url()).pathname); };
+  page.on("request", seen);
+  try {
+    await (await page.evaluateHandle(opener)).evaluate((b) => b.focus());
+    await page.keyboard.down(key);
+    // Enter opens the box on keydown (focus moves to its confirm button); Space opens it on keyup.
+    if (key === "Enter") await page.waitForSelector(".inline-confirm button.confirm-go");
+    await page.keyboard.down(key); await page.keyboard.down(key); // repeats
+    await page.keyboard.up(key);
+    // A confirm caused by the keys above starts its request within a few ms (the click handler calls fetch).
+    await new Promise((r) => setTimeout(r, 500));
+  } finally { page.off("request", seen); }
+  assert.deepEqual(sent, [], `holding ${JSON.stringify(key)} confirmed the action`);
   await unchanged();
   await page.keyboard.press("Enter");
   await performed();
@@ -349,9 +356,12 @@ test("holding Enter or Space on Move to trash or History's Restore opens the con
     await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
     await page.waitForSelector(".preview");
     await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
-    await heldKeyOnlyOpens(() => [...document.querySelectorAll(".below button")].find((x) => x.textContent === "Move to trash"), key, {
+    await heldKeyOnlyOpens(() => [...document.querySelectorAll(".below button")].find((x) => x.textContent === "Move to trash"), key,
+      (r) => r.method() === "PATCH" && new URL(r.url()).pathname === `/api/projects/ppq/artifacts/${id}`, {
       unchanged: async () => assert.equal(await trashed(), false, "not trashed by the held key"),
       performed: async () => { await page.waitForFunction(() => /\/trash$/.test(location.hash)); assert.equal(await trashed(), true); },
+  assert.ok(await page.$(".inline-confirm button.confirm-go"), `${JSON.stringify(key)}: the box is open`);
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector(".inline-confirm button.confirm-go")), true, "focus is on the confirm button");
     });
     const v = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Held key restore", body: "one" })).body.artifact_id;
     assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${v}`, { expected_revision: 1, body: "one\ntwo" })).status, 200);
@@ -361,8 +371,9 @@ test("holding Enter or Space on Move to trash or History's Restore opens the con
     await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${v}?v=2`);
     await page.waitForFunction(() => [...document.querySelectorAll(".vh-detail button")].some((b) => b.textContent === "Restore this version"));
     await page.waitForSelector(".vh-body .muted.small");
-    await page.waitForNetworkIdle({ idleTime: 300 });
-    await heldKeyOnlyOpens(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version"), key, {
+    await page.waitForSelector(".vh-list:not([aria-busy=true]) .vh-row[data-rev=\"3\"]");
+    await heldKeyOnlyOpens(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version"), key,
+      (r) => r.method() === "POST" && new URL(r.url()).pathname === `/api/projects/ppq/artifacts/${v}/restore`, {
       unchanged: async () => assert.equal(await rev(), 3, "not restored by the held key"),
       performed: async () => { await page.waitForFunction(() => /Restored version 2 as version 4/.test(document.querySelector(".vh .msg")?.textContent || "")); assert.equal(await rev(), 4); },
     });
