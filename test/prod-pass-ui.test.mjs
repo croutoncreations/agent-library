@@ -715,6 +715,38 @@ test("phone (390x844): a second tap where Reject, Move to trash or Revoke was ca
   }
 });
 
+test("phone (390x844): when no button order keeps the confirm button off the opener's place (a full-width Reject), the buttons stack and a second tap there confirms nothing", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Stacked review", body: "one\n" })).body.artifact_id;
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}/review-mode`, { mode: "required", expected_revision: 1 })).status, 200);
+  reviewAgent ??= await h.connectMcpAgent({ ppq: "write" }, { clientName: "Guard agent" });
+  const long = Array.from({ length: 120 }, (_, i) => `line ${i + 1} of a synthetic proposal`).join("\n") + "\n";
+  const s = await reviewAgent.call("save_markdown", { project_id: "ppq", artifact_id: id, expected_revision: 1, body: long, change_note: "Long", idempotency_key: "stack-" + id });
+  assert.equal(s.data.status, "pending_review", JSON.stringify(s.data));
+  await page.setViewport(PHONE_390);
+  try {
+    await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/review/${s.data.proposal_id}`);
+    await page.waitForSelector(".rv-decide");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    // Test-only style: Reject as wide as its row, so neither reordering nor moving right can clear its place (the
+    // case the stacked fallback exists for).
+    await page.addStyleTag({ content: ".rv-decide .row > button.danger{flex:1 1 100%}" });
+    const rejectBtn = () => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject");
+    const was = await (await page.evaluateHandle(rejectBtn)).evaluate((b) => b.getBoundingClientRect().toJSON());
+    assert.ok(was.width > 300, `Reject is full width (${was.width}px)`);
+    await (await page.evaluateHandle(rejectBtn)).evaluate((b) => b.click());
+    await page.waitForSelector(".rv-decide .inline-confirm button.confirm-go");
+    const m = await page.$eval(".rv-decide .inline-confirm", (box) => ({ stacked: box.classList.contains("go-stack"), go: box.querySelector("button.confirm-go").getBoundingClientRect().toJSON(), order: [...box.querySelectorAll("button")].map((b) => b.textContent) }));
+    assert.equal(m.stacked, true, "the stacked fallback was used");
+    assert.deepEqual(m.order, ["Cancel", "Reject"], "Cancel first");
+    const pad = 8, near = was.left - pad < m.go.right && m.go.left < was.right + pad && was.top - pad < m.go.bottom && m.go.top < was.bottom + pad;
+    assert.equal(near, false, `confirm ${JSON.stringify(m.go)} is within ${pad}px of Reject's old place ${JSON.stringify(was)}`);
+    // A second tap at Reject's old place: never a rejection.
+    await page.touchscreen.tap(was.left + was.width / 2, was.top + was.height / 2);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal((await owner.req("GET", `/api/projects/ppq/proposals/${s.data.proposal_id}`)).body.proposal.status, "pending", "the second tap rejected nothing");
+  } finally { await page.setViewport(DESKTOP); }
+});
+
 test("Reject's confirmation closes when 'Edit and approve…' opens the editor", { skip }, async () => {
   const prp = await pendingProposal("Editor closes reject");
   await page.setViewport(DESKTOP);

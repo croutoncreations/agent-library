@@ -484,13 +484,23 @@ function inlineConfirm(opener, after, title, text, goLabel) {
     // A second tap where the opener was must not confirm. A box that grows a card stuck to the bottom of the screen
     // (the review decision on a phone) moves the card's content up, which can put the confirm button there: then the
     // buttons move: Cancel first (DOM order, so Tab order matches), then both to the right end, until that place holds
-    // Cancel or nothing.
-    if (was && overlaps(was, go.getBoundingClientRect())) go.before(cancel);
-    if (was && overlaps(was, go.getBoundingClientRect())) box.classList.add("go-right");
-    if (was && overlaps(was, go.getBoundingClientRect())) go.after(cancel);
+    // Cancel or nothing. Last (a full-width opener, or a confirm label as wide as the row): Cancel above the confirm
+    // button in a column, the confirm button pushed clear of that place by a margin: below it in a page that grows
+    // downward, else (a card held at the bottom of the screen) above it.
+    var under = function () { return was && overlaps(was, go.getBoundingClientRect()); };
+    if (under()) go.before(cancel);
+    if (under()) box.classList.add("go-right");
+    if (under()) go.after(cancel);
+    if (under()) {
+      go.before(cancel); box.classList.remove("go-right"); box.classList.add("go-stack");
+      var g = go.getBoundingClientRect();
+      if (under()) go.style.marginTop = Math.ceil(was.bottom + 8 - g.top) + "px";
+      if (under()) { go.style.marginTop = ""; go.style.marginBottom = Math.ceil(g.bottom - (was.top - 8)) + "px"; }
+    }
   });
 }
-function overlaps(a, b) { return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; }
+// a and b overlap, with a padded by 8px on each side (a tap near an edge still counts).
+function overlaps(a, b) { return a.left - 8 < b.right && b.left < a.right + 8 && a.top - 8 < b.bottom && b.top < a.bottom + 8; }
 function stateBox(kind, iconName, title, text, actions) {
   return h("div", { class: "state" + (kind === "error" ? " error" : ""), role: kind === "error" ? "alert" : null },
     h("span", { class: "st-icon", "aria-hidden": "true" }, icon(iconName)), h("h3", { text: title }), text ? h("p", { text: text }) : null,
