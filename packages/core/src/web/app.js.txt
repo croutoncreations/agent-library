@@ -923,7 +923,8 @@ function truncatedNote(r, name, n, noun, newestFirst) {
 // Show an error next to the control that caused it, and bring it into view.
 // A control disabled while its request ran can lose focus to the page: give it back once it is enabled again.
 function refocusIfLost(el) { var a = document.activeElement; if (el.isConnected && (!a || a === document.body)) el.focus({ preventScroll: true }); }
-// A confirmation closed without acting because what it named changed while it was open.
+// A confirmation closed without acting because what it named changed while it was open (shown in seven places: role,
+// both addresses, review apply, an app's and a key's projects).
 var CHANGED_WHILE_ASKING = "That changed while the question was open; nothing was saved.";
 function sectionErr(el, err) { showErr(el, err); try { el.scrollIntoView({ block: "nearest" }); } catch (e) {} }
 
@@ -5254,7 +5255,7 @@ function renderMarkdownEditor(A, data, ui) {
           // Loads the revision the box named, even if the latest text is fetched again while it is open.
           var b = e.currentTarget, conflict = D.conflict, latest = conflict.latest, latestRev = conflict.latestRev;
           if (!await inlineConfirm(b, b.closest(".row") || b, "Discard your text and load the latest server revision?", "Your text in this browser is replaced by rev " + latestRev + " from the server.", "Discard mine and load latest")) return;
-          if (D.conflict !== conflict) { showMsg(cmsg, CHANGED_WHILE_ASKING); return; }
+          if (D.conflict !== conflict) return; // the conflict view was replaced meanwhile; its message line is gone with it
           exitConflict(latest, latestRev);
         } }, "Load latest (discard mine)"),
         h("button", { type: "button", onclick: async function (e) {
@@ -5263,7 +5264,7 @@ function renderMarkdownEditor(A, data, ui) {
           // The revision the box names is the one sent: if the server moved on, the save is refused (409) as before.
           var seenRev = D.conflict.latestRev;
           if (!await inlineConfirm(b, b.closest(".row") || b, "Save your text as a new revision on top of rev " + seenRev + "?", "Rev " + seenRev + " stays in History; your text becomes the latest version.", "Save mine over rev " + seenRev)) return;
-          if (D.conflict !== conflict) { showMsg(cmsg, CHANGED_WHILE_ASKING); return; }
+          if (D.conflict !== conflict) return; // the conflict view was replaced meanwhile; its message line is gone with it
           e.target.disabled = true;
           var body = mine.value;
           try {
