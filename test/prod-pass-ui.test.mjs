@@ -236,6 +236,35 @@ test("phone (390x844, touch): text is at least 12px and the star, checkboxes and
   assert.equal((await owner.req("POST", `/api/api-keys/${key.body.id}/revoke`, {})).status, 200);
 });
 
+test("touch, 390/600/760 wide: a document 8 folders deep keeps its breadcrumb clear of the account button, the page doesn't scroll sideways, and the document's name shows", { skip }, async () => {
+  const folder = Array.from({ length: 8 }, (_, i) => `Level ${i + 1} folder`).join("/");
+  const r = await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Deep document", body: "deep", folder });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  try {
+    for (const width of [390, 600, 760]) {
+      await page.setViewport({ ...PHONE_390, width });
+      await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${r.body.artifact_id}`);
+      // The folder path is filled in once the folders load.
+      await page.waitForFunction(() => document.querySelectorAll("#crumbs a").length >= 9 && document.querySelector("#crumbs [aria-current=page]")?.textContent === "Deep document");
+      const m = await page.evaluate(() => {
+        const c = document.getElementById("crumbs"), cr = c.getBoundingClientRect(), acct = document.querySelector(".acct").getBoundingClientRect();
+        const cur = c.querySelector("[aria-current=page]").getBoundingClientRect();
+        // What of the crumbs' boxes is painted: clipped by the crumbs row when it clips, else the box itself.
+        const clips = getComputedStyle(c).overflowX !== "visible";
+        const painted = [...c.children].map((e) => e.getBoundingClientRect()).map((b) => clips ? { left: Math.max(b.left, cr.left), right: Math.min(b.right, cr.right) } : b).filter((b) => b.right > b.left);
+        return {
+          pageOverflow: document.documentElement.scrollWidth - innerWidth,
+          intoAccount: painted.some((b) => b.right > acct.left + 0.5),
+          currentVisible: Math.round(Math.min(cur.right, cr.right, acct.left) - Math.max(cur.left, cr.left)),
+        };
+      });
+      assert.ok(m.pageOverflow <= 0, `${width}: page overflows by ${m.pageOverflow}px`);
+      assert.equal(m.intoAccount, false, `${width}: the breadcrumb runs into the account button`);
+      assert.ok(m.currentVisible >= 40, `${width}: only ${m.currentVisible}px of the document's name is visible`);
+    }
+  } finally { await page.setViewport(DESKTOP); }
+});
+
 // In-page confirmation contract for one action (inlineConfirm): opening it fires no native dialog; the box names the
 // action, focus moves to its confirm button; Cancel (and Escape) close it, return focus to the opener and change
 // nothing; confirming performs the action. opener: in-page function returning the button that asks.

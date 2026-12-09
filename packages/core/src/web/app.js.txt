@@ -352,11 +352,19 @@ function setCrumbs(items) {
   // No empty "Breadcrumb" landmark (sign-in); the element keeps its layout space.
   if (items.length) { crumbsEl.removeAttribute("role"); crumbsEl.setAttribute("aria-label", "Breadcrumb"); }
   else { crumbsEl.setAttribute("role", "presentation"); crumbsEl.removeAttribute("aria-label"); }
+  // A long path (a document deep in folders) keeps its first crumb, the last folder and the current page on a narrow
+  // screen (the folder before that too, from 481px); the ones between become "…" there (CSS: .crumb-mid, .crumb-near,
+  // .crumb-gap), so 44px touch links fit beside the account button.
+  var n = items.length, long = n > 4;
   items.forEach(function (it, i) {
-    if (i) crumbsEl.append(h("span", { class: "sep", "aria-hidden": "true", text: "/" }));
-    var last = i === items.length - 1;
+    var mid = long && i > 0 && i < n - 3, near = long && i > 0 && i === n - 3;
+    if (i) crumbsEl.append(h("span", { class: "sep" + (mid ? " crumb-mid" : near ? " crumb-near" : ""), "aria-hidden": "true", text: "/" }));
+    if (long && i === 1) crumbsEl.append(h("span", { class: "crumb-gap", "aria-hidden": "true", text: "…" }), h("span", { class: "sep crumb-gap", "aria-hidden": "true", text: "/" }));
+    var last = i === n - 1;
     // The current page is plain text (not a link); earlier crumbs stay navigable.
-    crumbsEl.append(it.href && !last ? h("a", { href: it.href, text: it.t, title: it.t }) : h("span", { text: it.t, title: it.t, "aria-current": last ? "page" : null }));
+    var el = it.href && !last ? h("a", { href: it.href, text: it.t, title: it.t }) : h("span", { text: it.t, title: it.t, "aria-current": last ? "page" : null });
+    if (mid || near) el.classList.add(mid ? "crumb-mid" : "crumb-near");
+    crumbsEl.append(el);
   });
 }
 // ---------- primary navigation (sidebar on desktop, bottom tab bar on mobile) ----------

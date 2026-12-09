@@ -66,6 +66,10 @@ body.signed-out .side{display:none}
 .crumbs a{color:var(--muted)}.crumbs a:hover{color:var(--fg);text-decoration:none}
 .crumbs [aria-current=page]{color:var(--fg);font-weight:500}
 .crumbs .sep{color:var(--faint);flex:none}
+/* A long path's middle crumbs fold into "…" on a narrow screen (web/app.js.txt: setCrumbs). */
+.crumbs .crumb-gap{display:none;flex:none;color:var(--faint)}
+@media (max-width:760px){.crumbs .crumb-mid{display:none}.crumbs .crumb-gap{display:inline}}
+@media (max-width:480px){.crumbs .crumb-near{display:none}}
 .who{position:relative;display:flex;gap:4px;align-items:center;flex:none}
 .acct{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:4px 10px 4px 4px;border-radius:999px;border:1px solid var(--line2);background:var(--card);color:var(--fg);font-weight:500;font-size:14px}
 .acct:hover{background:var(--hover);filter:none}
@@ -403,7 +407,7 @@ code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anyw
  .list li.link .badge{display:none}
  .list li .ficon-sm,.list li .skel-icon{width:32px;height:32px}
 }
-@media (max-width:360px){.crumbs .sep,.crumbs a{display:none}.page-head .ph-actions > *{flex:1 1 100%}}
+@media (max-width:360px){.crumbs .sep,.crumbs a,.crumbs .crumb-gap{display:none}.page-head .ph-actions > *{flex:1 1 100%}}
 /* ---------- document reader / editor ---------- */
 .doc-meta{margin:6px 0 0;color:var(--muted);font-size:13.5px;overflow-wrap:anywhere}
 .titlebar + .doc-meta{margin-top:-2px}
