@@ -34,7 +34,10 @@ function jwt(claims) {
 
 let jwks, access, s, browser, page;
 // unreachable: every connection is dropped, like a phone with no signal that still thinks it is online.
-const accessState = { expired: false, unreachable: false, sub: "user-owner-1", xhr401: 0, logoutDelayMs: 0, delayMs: {} };
+// hold: a path whose requests wait until release() is called (held counts them), for a forced order of events.
+const accessState = { expired: false, unreachable: false, sub: "user-owner-1", xhr401: 0, logoutDelayMs: 0, delayMs: {}, hold: null, held: 0, release: null };
+// Stop holding and forward what was held, once (safe to call again).
+function releaseHeld() { const go = accessState.release; accessState.hold = null; accessState.release = null; go?.(); }
 const SIGNIN_TITLE = "Stand-in Cloudflare Access sign-in";
 
 function startAccess() {
@@ -46,6 +49,7 @@ function startAccess() {
       return res.end(`<!doctype html><title>${SIGNIN_TITLE}</title><h1>${SIGNIN_TITLE}</h1>`);
     }
     const headers = { ...req.headers, "cf-access-jwt-assertion": jwt({ sub: accessState.sub, email: OWNER }) };
+    if (accessState.hold === req.url) { accessState.held++; const prev = accessState.release; accessState.release = () => { prev?.(); forward(req, res, headers); }; return; }
     const delay = req.url === "/api/logout" ? accessState.logoutDelayMs : (accessState.delayMs[req.url] ?? 0);
     setTimeout(() => forward(req, res, headers), delay);
   }).listen(ACCESS_PORT, "127.0.0.1");
@@ -156,8 +160,11 @@ test("a write sent while a renewal is still reading the new CSRF token waits for
   const before = d1("SELECT COUNT(*) AS n FROM projects")[0].n;
   endAppSessions(); // d1 blocks Node: both calls stay outside the delay window
   // Forced order: the reload's 401 starts a renewal; access-login sets the new cookie at once; /api/me (which gives the
-  // new CSRF token) is held, and the write is submitted in that window.
-  accessState.delayMs = { "/api/me": 1500 };
+  // new CSRF token) is held by the stand-in until the write has been submitted, then released.
+  accessState.hold = "/api/me"; accessState.held = 0; accessState.release = null;
+  let writes = 0;
+  const countWrite = (r) => { if (r.method() === "POST" && new URL(r.url()).pathname === "/api/projects") writes++; };
+  page.on("request", countWrite);
   try {
     const renewed = page.waitForResponse((r) => new URL(r.url()).pathname === "/auth/access-login" && r.request().method() === "POST" && r.status() === 200);
     await page.evaluate(() => { location.hash = "#/projects?reload=1"; });
@@ -165,8 +172,15 @@ test("a write sent while a renewal is still reading the new CSRF token waits for
     await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => /New project/.test(b.textContent)).click());
     await page.type('input[placeholder="Project name"]', "Write during renewal");
     await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Create project").click());
+    // The submit happened inside the gap: the renewal's /api/me is still held. Give a write that doesn't wait time to
+    // go out (it would be answered 403 csrf at once), then let the renewal finish.
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(accessState.held, 1, "the renewal's /api/me was still held when the form was submitted");
+    assert.equal(writes, 0, "the write waited for the renewal instead of going out with the old token");
+    releaseHeld();
     await page.waitForFunction(() => /Write during renewal|CSRF/.test(document.body.innerText), { timeout: 10000 });
-  } finally { accessState.delayMs = {}; }
+  } finally { page.off("request", countWrite); releaseHeld(); }
+  assert.equal(writes, 1, "sent once, after the renewal");
   assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /CSRF/, "the write was not sent with the old token");
   assert.equal(d1("SELECT COUNT(*) AS n FROM projects")[0].n, before + 1, "created exactly once");
   assert.equal(await page.evaluate(() => window.__sameDocument), true);
