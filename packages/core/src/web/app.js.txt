@@ -2033,8 +2033,9 @@ function rvDocumentUi(A, pid, aid, details, reload) {
       var e409 = (err.data || {}).error || {};
       if (err.status === 409 && e409.code === "review_mode_changed") {
         // Show the mode as it is now (radios and the confirmation that goes with it), not only the message.
+        // The mode comes from the 409 itself: the reload may fail (it keeps the old details quietly).
         if (reload) await reload();
-        rv = A.meta.review || null; cur = rv ? rv.mode : "off";
+        rv = A.meta.review || null; cur = RV_MODE_LABELS[e409.current_mode] ? e409.current_mode : rv ? rv.mode : "off";
         radios.forEach(function (l) { l.firstChild.checked = l.firstChild.value === cur; }); sync();
         showMsg(rmsg, "Review was changed elsewhere (now " + RV_MODE_LABELS[cur].split(" (")[0].toLowerCase() + "). Check it and try again.");
       }

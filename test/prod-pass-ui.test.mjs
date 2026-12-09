@@ -607,6 +607,31 @@ test("review Save on a page that still shows Off, after review was made required
   await page.keyboard.press("Escape");
 });
 
+test("review Save refused because review changed elsewhere names the mode from the refusal even when the reload after it fails", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Reload fails", body: "one" })).body.artifact_id;
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".rv-docmode:not([hidden])");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}/review-mode`, { mode: "required", expected_revision: 1 })).status, 200);
+  // Every read of the document fails from here (the page's reload after the 409); the save itself reaches the server.
+  const docPath = `/api/projects/ppq/artifacts/${id}`;
+  const fail = (r) => {
+    if (r.isInterceptResolutionHandled()) return;
+    if (r.method() === "GET" && new URL(r.url()).pathname === docPath) return r.respond({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "unavailable", message: "Synthetic outage" } }) });
+    r.continue();
+  };
+  await page.setRequestInterception(true); page.on("request", fail);
+  try {
+    await pickReviewMode("advisory");
+    await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting").click());
+    await page.waitForFunction(() => /Review was changed elsewhere/.test(document.querySelector(".rv-docmode .msg")?.textContent || ""));
+  } finally { page.off("request", fail); await page.setRequestInterception(false); }
+  assert.match(await page.$eval(".rv-docmode .msg", (m) => m.textContent), /\(now required\)/, "names the mode the server reported");
+  assert.equal(await page.$eval(".rv-docmode input:checked", (r) => r.value), "required");
+  assert.equal((await owner.req("GET", docPath)).body.artifact.review.mode, "required");
+});
+
 test("Move to trash confirmed after the details changed elsewhere is refused with 'changed elsewhere'; not trashed", { skip }, async () => {
   const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Trash underneath", body: "x" })).body.artifact_id;
   await page.setViewport(DESKTOP);
