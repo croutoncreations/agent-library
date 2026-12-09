@@ -217,8 +217,10 @@ test("keyboard + screen reader: scroll region is focusable and labelled; arrow k
   assert.equal(desc.label, "Table: Repo, CI, Auto-merge, …");
   assert.match(desc.described, /7 columns/);
   for (let n = 0; n < 6; n++) await page.keyboard.press("ArrowRight");
-  await new Promise((r) => setTimeout(r, 300));
-  assert.ok(await page.evaluate(() => document.activeElement.scrollLeft) > 0, "arrow keys scroll the focused table");
+  // Arrow-key scrolling may be smooth (animated), so wait for the scroll position to move rather than a fixed time.
+  // If the keys don't scroll the region, scrollLeft stays 0 and this fails at the timeout.
+  await page.waitForFunction(() => document.activeElement.classList.contains("table-scroll") && document.activeElement.scrollLeft > 0, { timeout: 5000 })
+    .catch(async (e) => assert.fail(`arrow keys scroll the focused table (scrollLeft ${await page.evaluate(() => document.activeElement.scrollLeft)}): ${e.message}`));
   const cdp = await page.createCDPSession();
   const { nodes } = await cdp.send("Accessibility.getFullAXTree");
   const roles = new Set(nodes.map((n) => n.role && n.role.value));
