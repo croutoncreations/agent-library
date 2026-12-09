@@ -430,3 +430,53 @@ test("a callback with someone else's or an unknown state leaves this browser's o
   assert.equal(bad.status, 401);
   assert.ok(bad.headers.getSetCookie().some((c) => c.startsWith("al_signin=;") && /max-age=0/i.test(c)), "own transaction failed: cleared");
 });
+
+/** Run fn as another browser on the same Worker (t.go uses t.jar): swap in `jar`, then put this browser's cookies back. */
+const asBrowser = async (t, jar, fn) => {
+  const mine = new Map(t.jar); t.jar.clear(); for (const [k, v] of jar) t.jar.set(k, v);
+  try { return await fn(); } finally { jar.clear(); for (const [k, v] of t.jar) jar.set(k, v); t.jar.clear(); for (const [k, v] of mine) t.jar.set(k, v); }
+};
+
+test("the shortcut never shadows a real sign-in: signed in as A, B's own link in this browser signs in B with a new session", async () => {
+  const t = setup();
+  const a = await t.askLink("person-a@example.test");
+  assert.equal((await t.go(`/auth/callback?state=${a}&token_hash=pkce_personaexampletest`)).status, 302);
+  const sessionA = t.jar.get("al_session"), meA = await t.me();
+  const b = await t.askLink("person-b@example.test");
+  const r = await t.go(`/auth/callback?state=${b}&token_hash=pkce_personbexampletest`);
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.get("location"), `${APP}/#/projects`, "the sign-in's own landing, not the shortcut's /#/");
+  assert.ok(r.headers.getSetCookie().some((c) => c.startsWith("al_session=ses_")), "a new session cookie");
+  assert.notEqual(t.jar.get("al_session"), sessionA);
+  const meB = await t.me();
+  assert.notEqual(meB.id, meA.id, "now B, not A");
+  assert.equal(W.one(t.world, "SELECT email FROM principals WHERE id = ?", meB.id).email, "person-b@example.test");
+});
+
+test("a signed-in browser opening another browser's live link gets the shortcut and leaves the link to its rightful browser", async () => {
+  const t = setup();
+  const s = await t.askLink("signedin@example.test");
+  assert.equal((await t.go(`/auth/callback?state=${s}&token_hash=pkce_signedinexampletest`)).status, 302);
+  const rightful = new Map();
+  const live = await asBrowser(t, rightful, () => t.askLink("rightful@example.test"));
+  const link = `/auth/callback?state=${live}&token_hash=pkce_rightfulexampletest`;
+  const calls = t.calls.length;
+  const r = await t.go(link);
+  assert.equal(r.status, 302); assert.equal(r.headers.get("location"), `${APP}/#/`);
+  assert.equal(t.calls.length, calls, "the token was not used");
+  const done = await asBrowser(t, rightful, () => t.go(link));
+  assert.equal(done.status, 302, await done.clone().text());
+  assert.equal(done.headers.get("location"), `${APP}/#/projects`);
+  assert.ok(done.headers.getSetCookie().some((c) => c.startsWith("al_session=ses_")));
+});
+
+test("an expired app session counts as none: the used link gets the 400 page", async () => {
+  const t = setup();
+  const s = await t.askLink("expired@example.test");
+  const link = `/auth/callback?state=${s}&token_hash=pkce_expiredexampletest`;
+  assert.equal((await t.go(link)).status, 302);
+  W.run(t.world, "UPDATE sessions SET expires_at = ?", Date.now() - 1000);
+  const r = await t.go(link);
+  assert.equal(r.status, 400);
+  assert.match(await r.text(), /Go to Agent Library/);
+});
