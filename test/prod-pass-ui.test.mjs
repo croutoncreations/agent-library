@@ -163,7 +163,7 @@ async function sharedWorkspace() {
   return (WS = r.body.id);
 }
 
-test("an invitation that wasn't emailed says so without implying a fault (daily limit or not sent), still as a warning alert", { skip }, async () => {
+test("an invitation that couldn't be emailed says so, naming a per-address daily limit only as a possibility, still as a warning alert", { skip }, async () => {
   const ws = await sharedWorkspace();
   await page.setViewport(DESKTOP);
   await page.goto(`${APP}/#/workspaces/${ws}`);
@@ -182,7 +182,7 @@ test("an invitation that wasn't emailed says so without implying a fault (daily 
     await page.evaluate(() => document.querySelector("form.invite-form button[type=submit]").click());
     await page.waitForSelector(".callout.warn[role=alert]");
     const text = await page.$eval(".callout.warn[role=alert]", (e) => e.textContent);
-    assert.equal(text, "This invitation wasn't emailed (there's a daily limit on invitation emails, or the email couldn't be sent). Copy the link below and send it yourself.");
+    assert.equal(text, "This invitation couldn't be emailed (some services limit how many invitations go to one address per day). Copy the link below and send it yourself.");
     assert.doesNotMatch(await page.evaluate(() => document.querySelector("main").innerText), /We couldn't email/);
   } finally { page.off("request", answer); await page.setRequestInterception(false); }
 });
