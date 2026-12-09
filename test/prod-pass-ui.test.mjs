@@ -304,6 +304,7 @@ async function confirmsInPage(opener, { title, text, go, unchanged, performed, o
     assert.ok(await b.evaluate((x) => x instanceof HTMLElement), "the opener exists");
     // The opener's place when it was clicked: a second tap there must not reach the confirm button.
     const was = await b.evaluate((x) => { window.__opener = x; const r = x.getBoundingClientRect().toJSON(); x.click(); return r; });
+    assert.ok(was.width > 0 && was.height > 0, `the opener was on screen when clicked ${JSON.stringify(was)}`);
     await pg.waitForSelector(".inline-confirm button.confirm-go");
     const box = await pg.$eval(".inline-confirm", (box) => ({
       title: document.getElementById(box.getAttribute("aria-labelledby"))?.textContent,
@@ -980,10 +981,13 @@ test("a 'Page not found' address is never saved as the place to resume: a bare l
 // chain of microtasks, before any write would start), and page errors fail it (a handler that throws sends nothing too).
 const CHANGED_WHILE_ASKING = "That changed while the question was open; nothing was saved.";
 async function confirmAfterChangeSendsNothing(pg, change, writes) {
-  const errorsBefore = pageErrors.length;
+  const errorsBefore = pageErrors.length, dialogsBefore = nativeDialogs.length;
+  // The message, shown (not only present) in the page.
+  const shown = (t) => [...document.querySelectorAll(".msg")].some((m) => m.textContent === t && m.getClientRects().length > 0);
   await pg.waitForSelector(".inline-confirm button.confirm-go");
   await change();
   assert.ok(await pg.$(".inline-confirm button.confirm-go"), "the box is still open after the change");
+  assert.equal(await pg.evaluate(shown, CHANGED_WHILE_ASKING), false, "no 'changed' message before confirming");
   await pg.evaluate((src) => {
     const re = new RegExp(src), f = window.fetch;
     window.__writes = [];
@@ -992,10 +996,11 @@ async function confirmAfterChangeSendsNothing(pg, change, writes) {
     document.querySelector(".inline-confirm button.confirm-go").click();
   }, writes.source);
   try {
-    await pg.waitForFunction((t) => !document.querySelector(".inline-confirm") && [...document.querySelectorAll(".msg")].some((m) => m.textContent === t), {}, CHANGED_WHILE_ASKING);
-  } finally { await pg.evaluate(() => window.__restoreFetch()); }
+    await pg.waitForFunction((t) => !document.querySelector(".inline-confirm") && [...document.querySelectorAll(".msg")].some((m) => m.textContent === t && m.getClientRects().length > 0), {}, CHANGED_WHILE_ASKING);
+  } finally { await pg.evaluate(() => window.__restoreFetch?.()); }
   assert.equal(await pg.evaluate((t) => [...document.querySelectorAll(".msg")].find((m) => m.textContent === t).getAttribute("role"), CHANGED_WHILE_ASKING), "status", "announced politely");
   assert.deepEqual(await pg.evaluate(() => window.__writes), [], "nothing was sent for a choice the box didn't name");
+  assert.deepEqual(nativeDialogs.slice(dialogsBefore), [], "no native dialog");
   assert.deepEqual(pageErrors.slice(errorsBefore), [], "no page errors");
 }
 // Sets a form control in the page as a person would (value, then the event the app listens to).
@@ -1366,7 +1371,10 @@ test("Remove every offline copy from this device asks in the page", { skip }, as
   await page.setViewport(DESKTOP);
   await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq`); await page.waitForSelector(".list li");
   const keep = () => [...document.querySelectorAll(".page-head button")].find((x) => /Keep offline|Kept offline/.test(x.textContent));
-  if (!/Kept offline/.test(await (await page.evaluateHandle(keep)).evaluate((b) => b.textContent))) {
+  // The button settles from this browser's offline store (read after it is drawn): wait until it shows what the store says.
+  const kept = await keptOffline("ppq");
+  await page.waitForFunction((k) => [...document.querySelectorAll(".page-head button")].some((x) => x.textContent === (k ? "Kept offline" : "Keep offline") && !x.disabled), {}, kept);
+  if (!kept) {
     await (await page.evaluateHandle(keep)).evaluate((b) => b.click());
     await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => /^Saved \d+ items? for offline use/.test(m.textContent)));
   }
