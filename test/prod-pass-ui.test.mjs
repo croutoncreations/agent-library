@@ -331,7 +331,7 @@ test("Require review, Stop requiring review and Reject a proposal ask in the pag
   await page.goto(`${APP}/#/p/ppq/a/${id}`);
   await page.waitForSelector(".rv-docmode:not([hidden])");
   await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
-  await page.click('.rv-docmode input[value="required"]');
+  await pickReviewMode("required");
   await confirmsInPage(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting"), {
     title: "Require review?", text: "Version 1 counts as reviewed; later edits by apps and agents wait for approval.", go: "Require review",
     unchanged: async () => assert.equal(await mode(), "off"),
@@ -353,7 +353,7 @@ test("Require review, Stop requiring review and Reject a proposal ask in the pag
   await page.goto(`${APP}/#/p/ppq/a/${id}`);
   await page.waitForSelector(".rv-docmode:not([hidden])");
   await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
-  await page.click('.rv-docmode input[value="off"]');
+  await pickReviewMode("off");
   await confirmsInPage(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting"), {
     title: "Stop requiring review?", text: "Edits by apps and agents will go live without approval; edits already waiting stay pending.", go: "Stop requiring review",
     unchanged: async () => assert.equal(await mode(), "required"),
@@ -439,6 +439,8 @@ test("status pages: space under the centered action (Page not found, and a sign-
   } finally { await p2.close(); await page.setViewport(DESKTOP); }
 });
 
+// Picks a review mode in the page and checks it took (a coordinate click can miss while the preview above still renders).
+const pickReviewMode = async (mode) => assert.equal(await page.evaluate((m) => { const r = document.querySelector(`.rv-docmode input[value="${m}"]`); r.click(); return r.checked; }, mode), true, `${mode} is chosen`);
 // Opens a document with Details open and its review Save confirmation open for `mode` (the box names the version).
 async function openReviewConfirm(id, mode) {
   await page.setViewport(DESKTOP);
@@ -447,7 +449,7 @@ async function openReviewConfirm(id, mode) {
   await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
   // Evidence for a miss: the review box is stamped before the click, so a rebuilt view shows up as a lost stamp.
   await page.evaluate(() => { document.querySelector(".rv-docmode").dataset.stamp = "before-click"; });
-  await page.click(`.rv-docmode input[value="${mode}"]`);
+  await pickReviewMode(mode);
   await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting").click());
   await page.waitForSelector(".rv-docmode .inline-confirm button.confirm-go").catch(async (e) => {
     const state = await page.evaluate(() => {
@@ -565,7 +567,7 @@ test("a Reject confirmed while Approve is already being sent sends nothing more 
 test("review Save saves only what was confirmed: changing the choice while the box is open saves nothing", { skip }, async () => {
   const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Choice changed", body: "one" })).body.artifact_id;
   await openReviewConfirm(id, "required");
-  await page.click('.rv-docmode input[value="advisory"]');
+  await pickReviewMode("advisory");
   assert.equal(await page.evaluate(() => !!document.querySelector(".rv-docmode .inline-confirm")), true, "the box is still open");
   // Confirm, then read which review-mode PUTs the page started. Without the guard the PUT starts in the same chain of
   // microtasks as the confirm click (inlineConfirm resolves, Save goes on and calls fetch), so one macrotask later every
