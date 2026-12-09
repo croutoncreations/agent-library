@@ -112,3 +112,88 @@ test('confirmed revocation takes priority over a pending refresh claim',async()=
  f.setFailure(undefined);f.connection.revoked_at=1;
  const revoked=await f.refresh();assert.equal(revoked.status,400);assert.equal(revoked.body.error,'invalid_grant');
 });
+
+// Refresh grace (docs/agent-setup.md#refresh-tokens): the previous refresh token is accepted once, within 10 minutes of
+// its rotation, while its successor is unused (a lost response). After the successor was used it is a replay: revoke.
+const KINDS=[['connection',{}],['publisher',{publisher:true}]];
+const tokenFree=(f,tokens)=>{const all=JSON.stringify(f.sqlite.prepare("SELECT * FROM audits").all())+JSON.stringify(f.sqlite.prepare("SELECT * FROM oauth_refresh_rotations").all());for(const t of tokens)assert.ok(!all.includes(t)&&!all.includes(t.split(':')[2]),'no token values stored in D1');};
+const objectId=publisher=>publisher?'pub_synthetic12345':'oac_synthetic12345';
+for(const [kind,opts] of KINDS){
+ test(kind+': lost response - the previous token is accepted within the window, its successor is burned, the new pair works',async()=>{
+  const f=await fixture(opts),P=f.issued.body.refresh_token;
+  const lost=await f.refresh(P);assert.equal(lost.status,200);const N=lost.body.refresh_token;
+  const grace=await f.refresh(P);assert.equal(grace.status,200,JSON.stringify(grace.body));const G=grace.body.refresh_token;
+  assert.notEqual(G,N);assert.notEqual(grace.body.access_token,lost.body.access_token);
+  const successor=await f.refresh(N);assert.equal(successor.status,400);assert.equal(successor.body.error,'invalid_grant');
+  assert.equal((await f.refresh(P)).status,400,'the grace renewal happens once');
+  const next=await f.refresh(G);assert.equal(next.status,200,'the new pair renews');
+  const rows=f.audits('oauth.refresh_grace');assert.equal(rows.length,1);
+  assert.equal(rows[0].object_id,objectId(opts.publisher));assert.equal(rows[0].actor_id,'human');assert.equal(rows[0].project_id,'project');assert.match(rows[0].result,/^ok client=/);
+  assert.equal(f.audits('oauth.refresh_replay_revoked').length,0);
+  assert.equal(f.connection.revoked_at,null);if(opts.publisher)assert.deepEqual({...f.publisherRow()},{token_epoch:1,revoked_at:null});
+  tokenFree(f,[P,N,G,next.body.refresh_token]);
+ });
+ test(kind+': replay after the successor was used - invalid_grant, every token dead, revocation audited',async()=>{
+  const f=await fixture(opts),P=f.issued.body.refresh_token;
+  const r1=await f.refresh(P),r2=await f.refresh(r1.body.refresh_token);assert.equal(r2.status,200);
+  const replay=await f.refresh(P);assert.equal(replay.status,400);assert.equal(replay.body.error,'invalid_grant');
+  for(const t of [P,r1.body.refresh_token,r2.body.refresh_token])assert.equal((await f.refresh(t)).body.error,'invalid_grant');
+  assert.deepEqual(f.grants(),[],'KV grant and its tokens deleted');
+  assert.equal([...f.env.OAUTH_KV.rows.keys()].filter(k=>k.startsWith('token:')).length,0,'access tokens deleted');
+  const rows=f.audits('oauth.refresh_replay_revoked');assert.equal(rows.length,1,'one audit row even after repeated replays');
+  assert.equal(rows[0].object_id,objectId(opts.publisher));assert.match(rows[0].result,/^successor_used client=/);
+  if(opts.publisher){assert.deepEqual({...f.publisherRow()},{token_epoch:2,revoked_at:null},'Option A: epoch bumped, publisher stays resumable');}
+  else{assert.ok(f.connection.revoked_at>0,'connection disconnected');assert.equal(f.row("SELECT COUNT(*) AS n FROM review_grants").n,0,'review permission removed');}
+  tokenFree(f,[P,r1.body.refresh_token,r2.body.refresh_token]);
+ });
+ test(kind+': previous token while its successor\'s renewal is in flight - revoked (in_flight)',async()=>{
+  const f=await fixture(opts),P=f.issued.body.refresh_token;
+  const r1=await f.refresh(P);f.setFailure('read');assert.equal((await f.refresh(r1.body.refresh_token)).status,503,'successor claimed, renewal unfinished');f.setFailure(undefined);
+  const replay=await f.refresh(P);assert.equal(replay.status,400);assert.equal(replay.body.error,'invalid_grant');
+  assert.match(f.audits('oauth.refresh_replay_revoked')[0]?.result??'',/^in_flight client=/);assert.deepEqual(f.grants(),[]);
+ });
+ test(kind+': outside the 10-minute window - refused without revocation',async()=>{
+  const f=await fixture(opts),P=f.issued.body.refresh_token;
+  const r1=await f.refresh(P);f.ageRotation(600001);
+  const late=await f.refresh(P);assert.equal(late.status,400);assert.equal(late.body.error,'invalid_grant');
+  assert.equal(f.audits('oauth.refresh_replay_revoked').length,0);assert.equal(f.audits('oauth.refresh_grace').length,0);
+  assert.equal(f.connection.revoked_at,null);if(opts.publisher)assert.equal(f.publisherRow().token_epoch,1);
+  assert.equal((await f.refresh(r1.body.refresh_token)).status,200,'the successor still renews');
+ });
+ test(kind+': two concurrent replays of the previous token - exactly one winner',async()=>{
+  const f=await fixture(opts),P=f.issued.body.refresh_token;
+  const r1=await f.refresh(P);
+  const rs=await Promise.all(Array.from({length:4},()=>f.refresh(P)));
+  assert.equal(rs.filter(r=>r.status===200).length,1,rs.map(r=>r.status).join(','));
+  assert.ok(rs.filter(r=>r.status!==200).every(r=>r.body.error==='invalid_grant'));
+  assert.equal(f.audits('oauth.refresh_grace').length,1);assert.equal(f.audits('oauth.refresh_replay_revoked').length,0);
+  assert.equal((await f.refresh(r1.body.refresh_token)).status,400,'burned successor');
+  assert.equal((await f.refresh(rs.find(r=>r.status===200).body.refresh_token)).status,200,'the winner renews');
+ });
+ test(kind+': tokens two or more generations old are refused, as before, without revocation',async()=>{
+  const f=await fixture(opts),P=f.issued.body.refresh_token;
+  let t=P;for(let i=0;i<3;i++){const r=await f.refresh(t);assert.equal(r.status,200);t=r.body.refresh_token;}
+  const old=await f.refresh(P);assert.equal(old.status,400);assert.equal(old.body.error,'invalid_grant');
+  assert.equal(f.audits('oauth.refresh_replay_revoked').length,0);assert.equal(f.connection.revoked_at,null);
+  assert.equal((await f.refresh(t)).status,200,'the current token still renews');
+ });
+}
+test('a grace renewal the provider refuses releases the claim; the successor is not burned',async()=>{
+ const f=await fixture(),P=f.issued.body.refresh_token;
+ const r1=await f.refresh(P);f.setFailure('read');
+ assert.equal((await f.refresh(P)).status,503);f.setFailure(undefined);
+ assert.equal(f.row("SELECT grace_claimed_at FROM oauth_refresh_rotations").grace_claimed_at,null);
+ assert.equal((await f.refresh(r1.body.refresh_token)).status,200,'the successor still renews');
+ assert.equal(f.audits('oauth.refresh_grace').length,0);
+});
+test('replay after a grace renewal was used revokes the grant',async()=>{
+ const f=await fixture(),P=f.issued.body.refresh_token;
+ await f.refresh(P);const g=await f.refresh(P);assert.equal(g.status,200);
+ assert.equal((await f.refresh(g.body.refresh_token)).status,200);
+ const replay=await f.refresh(P);assert.equal(replay.body.error,'invalid_grant');assert.ok(f.connection.revoked_at>0);
+ assert.match(f.audits('oauth.refresh_replay_revoked')[0].result,/^successor_used/);
+});
+test('authorization codes are still single use',async()=>{
+ const f=await fixture();assert.equal(f.audits('oauth.refresh_grace').length,0);
+ assert.equal(f.row("SELECT COUNT(*) AS n FROM oauth_refresh_rotations").n,0,'code exchange records no rotation');
+});
