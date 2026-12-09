@@ -412,6 +412,91 @@ test("holding Enter or Space on Move to trash or History's Restore opens the con
   }
 });
 
+// Confirming with Enter held: the key's repeats must not press the button that asked (focus goes back to it after
+// confirming). Puppeteer sends a keyboard.down of a key already down as a repeat (autoRepeat), as a held key does.
+// Whether a project is kept offline in this browser, read from the app's IndexedDB store.
+const keptOffline = (pid) => page.evaluate((p) => new Promise((res, rej) => {
+  const r = indexedDB.open("al-offline", 1);
+  r.onsuccess = () => { const g = r.result.transaction("projects").objectStore("projects").get(p); g.onsuccess = () => { r.result.close(); res(!!g.result); }; g.onerror = () => rej(g.error); };
+  r.onerror = () => rej(r.error);
+}), pid);
+// Opens a fresh project kept offline on this device, its Keep offline button settled ("Kept offline", enabled).
+async function keptOfflineProject(title) {
+  const pid = (await owner.req("POST", "/api/projects", { title })).body.id;
+  assert.equal((await owner.req("POST", `/api/projects/${pid}/artifacts`, { title: "Offline doc", body: "x" })).status, 201);
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/${pid}`); await page.waitForSelector(".list li");
+  await page.evaluate(() => [...document.querySelectorAll(".page-head button")].find((x) => x.textContent === "Keep offline").click());
+  await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => /^Saved \d+ items? for offline use/.test(m.textContent))
+    && [...document.querySelectorAll(".page-head button")].some((x) => x.textContent === "Kept offline" && !x.disabled));
+  assert.equal(await keptOffline(pid), true);
+  return pid;
+}
+const keepButton = () => [...document.querySelectorAll(".page-head button")].find((x) => /Keep offline|Kept offline/.test(x.textContent));
+
+test("Stop keeping offline confirmed with Enter held: the key's repeats don't press Keep offline again (the project stays not kept)", { skip }, async () => {
+  const pid = await keptOfflineProject("Held offline");
+  await (await page.evaluateHandle(keepButton)).evaluate((b) => b.focus());
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  assert.equal(await page.$eval(".inline-confirm button.confirm-go", (b) => b.textContent), "Stop keeping offline");
+  await page.keyboard.down("Enter"); // confirms (focus is on the confirm button)
+  await page.waitForFunction(() => !document.querySelector(".inline-confirm")
+    && [...document.querySelectorAll(".page-head button")].some((x) => x.textContent === "Keep offline" && !x.disabled));
+  await page.keyboard.down("Enter"); await page.keyboard.down("Enter"); // repeats of the held key
+  await page.keyboard.up("Enter");
+  assert.equal(await page.$(".inline-confirm"), null, "no question is open");
+  const btn = await page.evaluate(() => { const b = [...document.querySelectorAll(".page-head button")].find((x) => /Keep offline|Kept offline/.test(x.textContent)); return { text: b.textContent, disabled: b.disabled }; });
+  assert.deepEqual(btn, { text: "Keep offline", disabled: false }, "the repeats didn't keep the project offline again");
+  assert.equal(await keptOffline(pid), false, "nothing is kept offline for the project");
+});
+
+test("Move to trash confirmed with Enter held: one trash request and no second question", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Held trash", body: "x" })).body.artifact_id;
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".preview");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  const sent = [];
+  const seen = (r) => { if (r.method() === "PATCH" && new URL(r.url()).pathname === `/api/projects/ppq/artifacts/${id}`) sent.push(r.postData()); };
+  page.on("request", seen);
+  try {
+    await (await page.evaluateHandle(() => [...document.querySelectorAll(".below button")].find((x) => x.textContent === "Move to trash"))).evaluate((b) => b.focus());
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".inline-confirm button.confirm-go");
+    await page.keyboard.down("Enter"); // confirms
+    await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
+    await page.keyboard.down("Enter"); await page.keyboard.down("Enter"); // repeats of the held key
+    // A repeat that pressed Move to trash again would have opened its question synchronously, in the key's handler.
+    assert.equal(await page.$(".inline-confirm"), null, "no second question");
+    await page.keyboard.up("Enter");
+    await page.waitForFunction(() => /\/trash$/.test(location.hash));
+  } finally { page.off("request", seen); }
+  assert.equal(sent.length, 1, `one trash request: ${JSON.stringify(sent)}`);
+  assert.equal((await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).status, 404, "trashed");
+});
+
+test("after confirming with Enter, a fresh Enter on the same button asks again as normal (held-key swallowing ends at keyup)", { skip }, async () => {
+  const pid = await keptOfflineProject("Fresh enter offline");
+  await (await page.evaluateHandle(keepButton)).evaluate((b) => b.focus());
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  await page.keyboard.press("Enter"); // confirms: Stop keeping offline
+  await page.waitForFunction(() => [...document.querySelectorAll(".page-head button")].some((x) => x.textContent === "Keep offline" && !x.disabled));
+  assert.equal(await keptOffline(pid), false);
+  // Focus is back on the button; a fresh Enter keeps the project offline again (it asks only to stop).
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Keep offline");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => [...document.querySelectorAll(".page-head button")].some((x) => x.textContent === "Kept offline" && !x.disabled));
+  assert.equal(await keptOffline(pid), true);
+  // And a fresh Enter on it now asks the question again.
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  assert.equal(await page.$eval(".inline-confirm button.confirm-go", (b) => b.textContent), "Stop keeping offline");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
+});
+
 test("Revoke an API key and an agent token ask in the page", { skip }, async () => {
   const k = (await owner.req("POST", "/api/api-keys", { label: "Revoke me", lifetime_days: 7, projects: [{ project_id: "ppq", access: "read" }] })).body;
   const keyStatus = async () => (await owner.req("GET", "/api/api-keys")).body.keys.find((x) => x.id === k.id).status;
