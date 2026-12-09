@@ -18,7 +18,7 @@ const DESKTOP = { width: 1440, height: 900 };
 const PHONE_390 = { width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
 const PHONE_320 = { width: 320, height: 658, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 let h, owner, browser, page, APP, DOC;
-const nativeDialogs = [];
+const nativeDialogs = [], pageErrors = [];
 
 before(async () => {
   h = await startAppConnectServer({ port: SERVER_PORTS["prod-pass-ui"] });
@@ -31,6 +31,7 @@ before(async () => {
   page = await browser.newPage();
   await page.setViewport(DESKTOP);
   page.on("dialog", (d) => { nativeDialogs.push(d.message()); d.dismiss(); });
+  page.on("pageerror", (e) => pageErrors.push(String(e)));
   const [cn, cv] = owner.cookie.split("=");
   await page.setCookie({ name: cn, value: cv, url: APP });
   await page.goto(APP + "/#/"); await page.waitForSelector("#nav a");
@@ -330,7 +331,7 @@ test("Require review, Stop requiring review and Reject a proposal ask in the pag
   await page.goto(`${APP}/#/p/ppq/a/${id}`);
   await page.waitForSelector(".rv-docmode:not([hidden])");
   await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
-  await page.click('.rv-docmode input[value="required"]');
+  await pickReviewMode("required");
   await confirmsInPage(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting"), {
     title: "Require review?", text: "Version 1 counts as reviewed; later edits by apps and agents wait for approval.", go: "Require review",
     unchanged: async () => assert.equal(await mode(), "off"),
@@ -352,7 +353,7 @@ test("Require review, Stop requiring review and Reject a proposal ask in the pag
   await page.goto(`${APP}/#/p/ppq/a/${id}`);
   await page.waitForSelector(".rv-docmode:not([hidden])");
   await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
-  await page.click('.rv-docmode input[value="off"]');
+  await pickReviewMode("off");
   await confirmsInPage(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting"), {
     title: "Stop requiring review?", text: "Edits by apps and agents will go live without approval; edits already waiting stay pending.", go: "Stop requiring review",
     unchanged: async () => assert.equal(await mode(), "required"),
@@ -438,15 +439,26 @@ test("status pages: space under the centered action (Page not found, and a sign-
   } finally { await p2.close(); await page.setViewport(DESKTOP); }
 });
 
+// Picks a review mode in the page and checks it took (a coordinate click can miss while the preview above still renders).
+const pickReviewMode = async (mode) => assert.equal(await page.evaluate((m) => { const r = document.querySelector(`.rv-docmode input[value="${m}"]`); r.click(); return r.checked; }, mode), true, `${mode} is chosen`);
 // Opens a document with Details open and its review Save confirmation open for `mode` (the box names the version).
 async function openReviewConfirm(id, mode) {
   await page.setViewport(DESKTOP);
   await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
   await page.waitForSelector(".rv-docmode:not([hidden])");
   await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
-  await page.click(`.rv-docmode input[value="${mode}"]`);
+  // Evidence for a miss: the review box is stamped before the click, so a rebuilt view shows up as a lost stamp.
+  await page.evaluate(() => { document.querySelector(".rv-docmode").dataset.stamp = "before-click"; });
+  await pickReviewMode(mode);
   await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting").click());
-  await page.waitForSelector(".rv-docmode .inline-confirm button.confirm-go");
+  await page.waitForSelector(".rv-docmode .inline-confirm button.confirm-go").catch(async (e) => {
+    const state = await page.evaluate(() => {
+      const box = document.querySelector(".rv-docmode"), save = [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting");
+      return { hash: location.hash, checked: document.querySelector(".rv-docmode input:checked")?.value, saveHidden: save?.hidden, saveDisabled: save?.disabled,
+        sameBox: box?.dataset.stamp === "before-click", message: document.querySelector(".rv-docmode .msg")?.textContent };
+    }).catch((x) => String(x));
+    throw new Error(`review confirm for ${mode} never opened: ${e.message}; page=${JSON.stringify(state)} pageerrors=${JSON.stringify(pageErrors)}`);
+  });
 }
 // Another writer saves the next version; the page picks it up through its own refresh (window focus).
 async function anotherWriterSaves(id, rev, body) {
@@ -516,12 +528,17 @@ test("a Reject confirmed while Approve is already being sent sends nothing more 
   await page.setViewport(DESKTOP);
   await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/review/${prp}`);
   await page.waitForSelector(".rv-decide");
-  const sent = [];
+  const sent = [], continued = [];
   let release;
   const gate = new Promise((r) => { release = r; });
-  const on = async (r) => {
+  // A held request is continued (exactly once) before interception is switched off, so nothing is left in flight.
+  const on = (r) => {
     if (r.isInterceptResolutionHandled()) return;
-    if (r.method() === "POST" && new URL(r.url()).pathname.endsWith(`/proposals/${prp}/review`)) { sent.push(JSON.parse(r.postData()).decision); await gate; }
+    if (r.method() === "POST" && new URL(r.url()).pathname.endsWith(`/proposals/${prp}/review`)) {
+      sent.push(JSON.parse(r.postData()).decision);
+      continued.push(gate.then(() => r.continue()));
+      return;
+    }
     r.continue();
   };
   await page.setRequestInterception(true); page.on("request", on);
@@ -530,12 +547,19 @@ test("a Reject confirmed while Approve is already being sent sends nothing more 
     await page.waitForSelector(".rv-decide .inline-confirm button.confirm-go");
     // Approve is sent (and held) while the Reject box is open; then Reject is confirmed.
     await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Approve").click());
-    await page.waitForFunction(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Approve").disabled);
-    while (!sent.length) await new Promise((r) => setTimeout(r, 25));
+    for (const end = Date.now() + 10000; !sent.length;) {
+      if (Date.now() > end) throw new Error("the Approve request was never sent");
+      await new Promise((r) => setTimeout(r, 25));
+    }
     await page.evaluate(() => document.querySelector(".rv-decide .inline-confirm button.confirm-go").click());
     release();
-    await page.waitForFunction(() => !/\/review\/prp_/.test(location.hash));
-  } finally { release(); page.off("request", on); await page.setRequestInterception(false); }
+    // After a decision the page moves on (to the next waiting edit in the project, or the Review list): it no longer
+    // shows this proposal.
+    await page.waitForFunction((id) => location.hash.indexOf(id) < 0, {}, prp);
+  } finally {
+    release(); await Promise.all(continued);
+    page.off("request", on); await page.setRequestInterception(false);
+  }
   assert.deepEqual(sent, ["approve"], "only the Approve was sent");
   assert.equal((await owner.req("GET", `/api/projects/ppq/proposals/${prp}`)).body.proposal.status, "approved");
 });
@@ -543,16 +567,21 @@ test("a Reject confirmed while Approve is already being sent sends nothing more 
 test("review Save saves only what was confirmed: changing the choice while the box is open saves nothing", { skip }, async () => {
   const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Choice changed", body: "one" })).body.artifact_id;
   await openReviewConfirm(id, "required");
-  await page.click('.rv-docmode input[value="advisory"]');
+  await pickReviewMode("advisory");
   assert.equal(await page.evaluate(() => !!document.querySelector(".rv-docmode .inline-confirm")), true, "the box is still open");
-  const puts = [];
-  const watch = (r) => { if (r.method() === "PUT" && new URL(r.url()).pathname.endsWith("/review-mode")) puts.push(r.url()); };
-  page.on("request", watch);
-  try {
-    await page.click(".rv-docmode .inline-confirm button.confirm-go");
-    await page.waitForFunction(() => !document.querySelector(".rv-docmode .inline-confirm"));
-    await page.waitForNetworkIdle({ idleTime: 300 });
-  } finally { page.off("request", watch); }
+  // Confirm, then read which review-mode PUTs the page started. Without the guard the PUT starts in the same chain of
+  // microtasks as the confirm click (inlineConfirm resolves, Save goes on and calls fetch), so one macrotask later every
+  // request the click caused has been started: no idle-network wait needed.
+  const puts = await page.evaluate(async () => {
+    const puts = [], f = window.fetch;
+    window.fetch = function (u, o) { if (o && o.method === "PUT" && /\/review-mode$/.test(String(u))) puts.push(String(u)); return f.apply(this, arguments); };
+    try {
+      document.querySelector(".rv-docmode .inline-confirm button.confirm-go").click();
+      await new Promise((r) => setTimeout(r, 0));
+    } finally { window.fetch = f; }
+    return puts;
+  });
+  assert.equal(await page.$(".rv-docmode .inline-confirm"), null, "the box closed");
   assert.deepEqual(puts, [], "nothing saved");
   assert.equal((await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact.review, undefined);
 });
