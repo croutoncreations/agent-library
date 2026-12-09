@@ -730,8 +730,9 @@ test("phone (390x844): when no button order keeps the confirm button off the ope
     await page.evaluate(() => window.scrollTo(0, 0));
     // Test-only style: Reject as wide as its row, so neither reordering nor moving right can clear its place (the
     // case the stacked fallback exists for).
-    await page.addStyleTag({ content: ".rv-decide .row > button.danger{flex:1 1 100%}" });
+    // Set on the element (the app's content security policy refuses an added <style> tag: "Could not load style").
     const rejectBtn = () => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject");
+    await (await page.evaluateHandle(rejectBtn)).evaluate((b) => { b.style.flex = "1 1 100%"; });
     const was = await (await page.evaluateHandle(rejectBtn)).evaluate((b) => b.getBoundingClientRect().toJSON());
     assert.ok(was.width > 300, `Reject is full width (${was.width}px)`);
     await (await page.evaluateHandle(rejectBtn)).evaluate((b) => b.click());
