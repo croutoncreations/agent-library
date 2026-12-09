@@ -293,14 +293,14 @@ test("touch, 390/600/760 wide: a document 8 folders deep keeps its breadcrumb cl
 
 // In-page confirmation contract for one action (inlineConfirm): opening it fires no native dialog; the box names the
 // action, focus moves to its confirm button; Cancel (and Escape) close it, return focus to the opener and change
-// nothing; confirming performs the action. opener: in-page function returning the button that asks. `on`: the page
-// (default: the owner's page).
+// nothing; confirming performs the action. opener: in-page function returning the button that asks (called with
+// `args`). `on`: the page (default: the owner's page).
 // focusBack: after confirming, focus is back on the opener (views that don't redraw).
-async function confirmsInPage(opener, { title, text, go, unchanged, performed, on = page, focusBack = false }) {
+async function confirmsInPage(opener, { title, text, go, unchanged, performed, on = page, focusBack = false, args = [] }) {
   const pg = on;
   const before = nativeDialogs.length, errorsBefore = pageErrors.length;
   const open = async () => {
-    const b = await pg.evaluateHandle(opener);
+    const b = await pg.evaluateHandle(opener, ...args);
     assert.ok(await b.evaluate((x) => x instanceof HTMLElement), "the opener exists");
     // The opener's place when it was clicked: a second tap there must not reach the confirm button.
     const was = await b.evaluate((x) => { window.__opener = x; const r = x.getBoundingClientRect().toJSON(); x.click(); return r; });
@@ -1056,8 +1056,8 @@ test("Member role changes (make admin, make owner, demote) ask in the page and s
   await confirmAfterChangeSendsNothing(page, () => setValue(page, sel, "owner"), /\/members\//);
   assert.equal(await memberRole(carol.id), "viewer");
   await setValue(page, sel, "viewer"); // back to what is saved (the refusal left the unsaved choice showing)
-  // Picks `role` in Carol's select and returns her Save role button.
-  const pick = (role) => () => { const s = document.querySelector("select[aria-label='Role for Carol']"); s.value = role; s.dispatchEvent(new Event("change")); return [...s.closest("li").querySelectorAll("button")].find((x) => x.textContent === "Save role"); };
+  // In the page: picks `role` in Carol's select and returns her Save role button (role is passed as an argument).
+  const pick = (role) => { const s = document.querySelector("select[aria-label='Role for Carol']"); s.value = role; s.dispatchEvent(new Event("change")); return [...s.closest("li").querySelectorAll("button")].find((x) => x.textContent === "Save role"); };
   // The list is redrawn after a save: the new select is enabled with the saved role (the old one stays disabled).
   const redrawnWith = (role) => page.waitForFunction((r) => { const s = document.querySelector("select[aria-label='Role for Carol']"); return s && !s.disabled && s.value === r; }, {}, role);
   const steps = [
@@ -1067,8 +1067,8 @@ test("Member role changes (make admin, make owner, demote) ask in the page and s
   ];
   for (const [from, to, title, text, go, label] of steps) {
     await redrawnWith(from);
-    await confirmsInPage(pick(to), {
-      title, text, go,
+    await confirmsInPage(pick, {
+      args: [to], title, text, go,
       unchanged: async () => assert.equal(await memberRole(carol.id), from),
       performed: async () => {
         await page.waitForFunction((t) => document.querySelector(".toast")?.textContent === t, {}, `Carol is now ${label}`);
