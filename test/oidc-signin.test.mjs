@@ -130,15 +130,18 @@ test("the callback only completes in the browser that started it, once", async (
   // Another browser (no binding cookie) can't use the callback URL.
   const other = await browser().go(back);
   assert.equal(other.status, 400);
-  assert.equal(other.headers.get("set-cookie")?.includes("al_session="), false);
+  assert.equal(other.headers.getSetCookie().some((c) => c.includes("al_session=")), false);
   // A browser holding a different sign-in's binding cookie can't use it either.
   const mallory = browser();
   const mr = await mallory.go(`${APP}/auth/signin`);
   void (await fetch(mr.headers.get("location"), { redirect: "manual" }));
   assert.equal((await mallory.go(back)).status, 400);
-  // The starter can; a replay of the same callback can't, even if the provider would accept the code again.
+  // The starter can; a replay of the same callback can't, even if the provider would accept the code again. The starter
+  // is signed in now, so the replay just goes into the app (fixed root, no new session); signed out it is refused.
   assert.equal((await starter.go(back)).status, 302);
-  assert.equal((await starter.go(back)).status, 400);
+  const again = await starter.go(back);
+  assert.equal(again.status, 302); assert.equal(again.headers.get("location"), `${APP}/#/`);
+  assert.equal(again.headers.getSetCookie().some((c) => c.startsWith("al_session=")), false);
   next = { sub: "u-ada", email: "ada@example.test", email_verified: true, reusableCode: true };
   const s2 = browser();
   const r2 = await s2.go(`${APP}/auth/signin`);
@@ -150,7 +153,7 @@ test("the callback only completes in the browser that started it, once", async (
   const replay = await fetch(back2, { redirect: "manual", headers: { cookie: bindCookie } });
   assert.equal(replay.status, 400);
   // A forged state is refused.
-  assert.equal((await starter.go(`${APP}/auth/callback?code=x&state=${"A".repeat(43)}`)).status, 400);
+  assert.equal((await browser().go(`${APP}/auth/callback?code=x&state=${"A".repeat(43)}`)).status, 400);
 });
 
 test("a token signed by another key, or with the wrong nonce/audience/issuer, is refused and creates nothing", async () => {

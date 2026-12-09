@@ -1016,7 +1016,15 @@ async function sha(v) {
 }
 async function callback(req, env, as, origin) {
   const oauth = as.getOAuthApi(env);
-  const resumed = await oauth.finishUpstream(req);
+  let resumed;
+  // No transaction for this browser (the library says "not started in this browser", which is untrue for a link opened
+  // again after it worked here): the same plain answer as the app host. A used-up consent can't be resumed, so there is
+  // no signed-in shortcut here.
+  try { resumed = await oauth.finishUpstream(req); }
+  catch (e) {
+    if (e instanceof AuthorizationError) return errorPage("This sign-in link may have been opened in a different browser, may have expired, or was already used.");
+    throw e;
+  }
   const url = new URL(req.url);
   // An email link with a token hash instead of a code (identity/email-link.js); finishUpstream above already checked
   // the state, this browser's binding cookie, and used the transaction up.

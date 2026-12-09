@@ -44,10 +44,14 @@ export function browserSignInEnabled(env) {
   return !!id.browserSignIn(env) && !!id.upstream(env);
 }
 
-/** A sign-in status page; the primary action returns to the app's sign-in card (keeping where the person was going). */
-function page(status, title, msg, url, { next, icon, actions } = {}) {
+/**
+ * A sign-in status page; the primary action returns to the app's sign-in card (keeping where the person was going).
+ * Clears this browser's sign-in binding cookie unless keepSignin: a request that matched none of this browser's own
+ * transactions (anyone can link to the callback) must not end a sign-in or "Set a new password" form in flight here.
+ */
+function page(status, title, msg, url, { next, icon, actions, keepSignin = false } = {}) {
   const h = new Headers({ "cache-control": "no-store" });
-  h.append("set-cookie", `${TX_COOKIE}=; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=0${secure(url)}`);
+  if (!keepSignin) h.append("set-cookie", `${TX_COOKIE}=; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=0${secure(url)}`);
   return statusPage(title, msg, { status, icon, headers: h, actions: actions ?? [{ href: back(next), label: "Back to sign in", primary: true }] });
 }
 
@@ -277,6 +281,14 @@ export async function appSignupRoute(req, env, url) {
 // MCP_HOST/authorize/resume. The code only works in the browser holding the consent's own binding cookie, and the
 // person still chooses what to share and clicks Connect.
 const HOP_TTL = 120;
+
+/** The person signed in to the app in this browser (a live, unrevoked session of a human), or null. Reads only. */
+async function signedInPerson(req, env, url) {
+  const sid = (url.protocol === "https:" ? cookie(req, "__Host-al_session") : null) ?? cookie(req, "al_session");
+  if (!sid) return null;
+  return await env.DB.prepare(`SELECT p.id, p.email FROM sessions s JOIN principals p ON p.id = s.principal_id
+    WHERE s.id_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND p.kind = 'human'`).bind(await sha256Hex(sid), nowMs()).first();
+}
 export const consentHopKey = async (code) => `cxhop:${await sha256Hex(code)}`;
 export async function consentSession(req, env, url) {
   const handle = url.searchParams.get("h") ?? "";
@@ -290,15 +302,14 @@ export async function consentSession(req, env, url) {
     const again = `/auth/consent-session?h=${encodeURIComponent(handle)}&go=1`;
     return statusPage("Checking your sign-in\u2026", "One moment.", { icon: "check", headers: new Headers({ refresh: `0;url=${again}` }), actions: [{ href: again, label: "Continue" }] });
   }
-  const sid = (url.protocol === "https:" ? cookie(req, "__Host-al_session") : null) ?? cookie(req, "al_session");
+  const hasSession = !!((url.protocol === "https:" ? cookie(req, "__Host-al_session") : null) ?? cookie(req, "al_session"));
   // Only for a live, unflagged reader consent (its record in the shared KV, written by authorizeGet); same budget as sign-in.
-  const risk = sid ? await env.OAUTH_KV.get(`cxrisk:${await sha256Hex(handle)}`, "json") : null;
-  if (sid && risk?.state === "clear" && risk.view) {
+  const risk = hasSession ? await env.OAUTH_KV.get(`cxrisk:${await sha256Hex(handle)}`, "json") : null;
+  if (hasSession && risk?.state === "clear" && risk.view) {
     // Over the limit: no code, so the connect page just shows its sign-in options.
     const ip = req.headers.get("cf-connecting-ip") ?? "local";
     const allowed = await rateLimit(env, "cxhop:" + ip, 30).then(() => true, () => false);
-    const row = await env.DB.prepare(`SELECT p.id, p.email FROM sessions s JOIN principals p ON p.id = s.principal_id
-      WHERE s.id_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND p.kind = 'human'`).bind(await sha256Hex(sid), nowMs()).first();
+    const row = await signedInPerson(req, env, url);
     // Self-host providers that check every request (Access) never use this hop: browserSignIn is off there.
     if (allowed && row && browserSignInEnabled(env)) {
       const code = randomToken(32);
@@ -339,8 +350,18 @@ export async function signinCallback(req, env, url) {
   const key = `signin:${await sha256Hex(state)}`;
   const tx = await env.OAUTH_KV.get(key, "json");
   const bind = cookie(req, TX_COOKIE);
-  if (!tx || !bind || await sha256Hex(bind) !== tx.bind)
-    return page(400, "Open the link where you started", "This sign-in was started in another browser, or it expired. If you asked for the email on another device, request a new link from this one.", url);
+  if (!tx || !bind || await sha256Hex(bind) !== tx.bind) {
+    // No transaction for this browser: the link was used (a second tab, the email clicked again, a double click whose
+    // first answer never arrived), expired, or belongs to another browser. A browser signed in to the app goes into the
+    // app as itself: nothing is verified, spent or created, and the destination is fixed: the default route
+    // #/, whose explicit fragment also stops a browser carrying over the callback URL's own fragment.
+    // Reached only when the session cookie was sent: it's SameSite=Strict, so a click from webmail (cross-site) gets
+    // the page below, whose link to the app root is same-site and lands a signed-in person in the app.
+    if (await signedInPerson(req, env, url))
+      return new Response(null, { status: 302, headers: { location: `${url.origin}/#/`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+    return page(400, "This sign-in link can't be used here", "It may have been opened in a different browser, may have expired, or was already used. If you're already signed in, go to your library; if not, ask for a new link from the sign-in page.", url,
+      { actions: [{ href: "/", label: "Go to Agent Library", primary: true }], keepSignin: true });
+  }
   await env.OAUTH_KV.delete(key);
   // An email link with a token hash instead of a code (identity/email-link.js), for the address it was asked for.
   const viaTokenHash = tx.kind !== "recovery" && tokenHashLink(env, url);
