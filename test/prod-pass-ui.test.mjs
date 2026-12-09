@@ -970,6 +970,7 @@ test("Member role changes (make admin, make owner, demote) ask in the page and s
   await page.evaluate(() => [...document.querySelector("select[aria-label='Role for Carol']").closest("li").querySelectorAll("button")].find((x) => x.textContent === "Save role").click());
   await confirmAfterChangeSendsNothing(page, () => setValue(page, sel, "owner"), /\/members\//);
   assert.equal(await memberRole(carol.id), "viewer");
+  await setValue(page, sel, "viewer"); // back to what is saved (the refusal left the unsaved choice showing)
   // Picks `role` in Carol's select and returns her Save role button.
   const pick = (role) => () => { const s = document.querySelector("select[aria-label='Role for Carol']"); s.value = role; s.dispatchEvent(new Event("change")); return [...s.closest("li").querySelectorAll("button")].find((x) => x.textContent === "Save role"); };
   // The list is redrawn after a save: the new select is enabled with the saved role (the old one stays disabled).

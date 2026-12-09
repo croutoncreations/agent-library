@@ -913,6 +913,8 @@ function truncatedNote(r, name, n, noun, newestFirst) {
   return r && Array.isArray(r.truncated) && r.truncated.indexOf(name) >= 0 ? h("p", { class: "muted small truncated-note", text: "Showing the " + (newestFirst ? count + " most recent " : "first " + count + " ") + noun + "." }) : null;
 }
 // Show an error next to the control that caused it, and bring it into view.
+// A control disabled while its request ran can lose focus to the page: give it back once it is enabled again.
+function refocusIfLost(el) { var a = document.activeElement; if (el.isConnected && (!a || a === document.body)) el.focus(); }
 // A confirmation closed without acting because what it named changed while it was open.
 var CHANGED_WHILE_ASKING = "That changed while the question was open; nothing was saved.";
 function sectionErr(el, err) { showErr(el, err); try { el.scrollIntoView({ block: "nearest" }); } catch (e) {} }
@@ -1798,7 +1800,7 @@ async function viewProjectReview(pid) {
         var a = await api("POST", base + "/review-settings/apply", { expected_default: target, expected_kinds: s.kinds });
         showMsg(smsg, "Updated " + plural(a.updated.length, "document") + (a.skipped_changed.length ? "; " + plural(a.skipped_changed.length, "document") + " changed while applying and kept their setting" : "") + ".", true);
         s = await api("GET", base + "/review-settings");
-      } catch (err) { showErr(smsg, err); } finally { applyBtn.disabled = false; }
+      } catch (err) { showErr(smsg, err); } finally { applyBtn.disabled = false; refocusIfLost(applyBtn); }
     } }, "Save and apply to existing documents");
     function kindNames() { var ks = chosen(); return ks ? kinds.filter(function (l) { return l.firstChild.checked; }).map(function (l) { return l.textContent; }).join(", ") : "all types"; }
     settings.replaceChildren(h("h2", { text: "Review for new documents", tabindex: "-1" }),
@@ -3389,7 +3391,7 @@ function viewPublishingApps() {
       box.disabled=true;
       try{var r=await api("PUT","/api/publishers/"+enc(p.publisher_id)+"/sharing",{shared_edit:want});p.shared_edit=r.shared_edit;box.checked=r.shared_edit;toast(r.shared_edit?"People and agents can now edit "+c.display_name+"'s files":"Only "+c.display_name+" can change its files now");}
       catch(err){box.checked=!want;showMsg(msg,"Couldn't change editing for "+c.display_name+": "+err.message);}
-      finally{box.disabled=false;}};
+      finally{box.disabled=false;refocusIfLost(box);}};
     return h("label",{class:"small row"},box,h("span",{text:"People and agents can edit its files in "+(projectTitles[p.project_id]||p.project_id)}));
   }
   function draw(cs){list.replaceChildren(h("h2",{text:"Registered publishing apps"}));if(!cs.length)list.append(stateBox("","upload","No publishing apps registered","Register an app below. Registering does not connect a project or export anything."));cs.forEach(function(c){
