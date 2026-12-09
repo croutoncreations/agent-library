@@ -146,7 +146,10 @@ test("an unknown in-app address shows 'Page not found' with a link Home; no side
   const routes = [["#/", "Home"], ["", "Home"], ["#/welcome", null], ["#/cli", null], ["#/settings", null], ["#/settings/account", null], ["#/settings/device", null],
     ["#/settings/apps", null], ["#/apps", null], ["#/settings/publishing", null], ["#/settings/tokens", null], ["#/settings/api-keys", null],
     ["#/p/ppq", null], [`#/p/ppq/a/${DOC}`, null], ["#/p/ppq/trash", null], ["#/p/ppq/review", null], ["#/search", null], ["#/projects", null],
-    ["#/workspaces", null], ["#/invite/inv_synthetic", null]];
+    ["#/workspaces", null], ["#/invite/inv_synthetic", null],
+    // Signed in, the sign-up and reset-password links and a non-route fragment (the skip link's "#app") show Home; a
+    // query string is part of the route's address, not a different route.
+    ["#/signup", "Home"], ["#/reset-password", "Home"], ["#app", "Home"], [`#/p/ppq/a/${DOC}?tab=history`, "Notes"]];
   for (const [hash, crumb] of routes) {
     await page.goto("about:blank"); await page.goto(`${APP}/${hash}`); await page.waitForSelector("#nav a");
     await page.waitForFunction(() => document.querySelector("#crumbs [aria-current=page]") && !/Loading|Opening/.test(document.querySelector("#crumbs").textContent));
@@ -154,6 +157,8 @@ test("an unknown in-app address shows 'Page not found' with a link Home; no side
     assert.equal(got.notFound, false, `${hash || "(empty)"} still opens its page`);
     if (crumb) assert.equal(got.crumb, crumb, hash || "(empty)");
   }
+  // The query-string variant opens the document on its History tab.
+  await page.waitForFunction(() => document.querySelector('[role=tablist][aria-label="Document views"] [aria-selected=true]')?.textContent.trim() === "History");
 });
 
 // A shared workspace (invitations exist only there), created once for the tests that need one.
@@ -192,6 +197,8 @@ test("an invitation that couldn't be emailed says so, naming a per-address daily
 test("phone (390x844, touch): text is at least 12px and the star, checkboxes and breadcrumb links have 44x44 hit areas", { skip }, async () => {
   const key = await owner.req("POST", "/api/api-keys", { label: "Phone check", lifetime_days: 7, projects: [{ project_id: "ppq", access: "read" }] });
   assert.equal(key.status, 201);
+  // Revoked however the test ends; checked after the finally (an assert inside it would hide the test's own failure).
+  let revoked = null;
   await page.setViewport(PHONE_390);
   const size = (r) => [Math.round(r.width), Math.round(r.height)];
   const big = ([w, hgt]) => w >= 44 && hgt >= 44;
@@ -232,8 +239,53 @@ test("phone (390x844, touch): text is at least 12px and the star, checkboxes and
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
   } finally {
     await page.setViewport(DESKTOP);
+    revoked = await owner.req("POST", `/api/api-keys/${key.body.id}/revoke`, {}).catch((e) => ({ status: String(e) }));
   }
-  assert.equal((await owner.req("POST", `/api/api-keys/${key.body.id}/revoke`, {})).status, 200);
+  assert.equal(revoked.status, 200, "the phone check's key is revoked");
+});
+
+test("touch, 390/600/760 wide: a document 8 folders deep keeps its breadcrumb clear of the account button, the page doesn't scroll sideways, and the document's name shows", { skip }, async () => {
+  const folder = Array.from({ length: 8 }, (_, i) => `Level ${i + 1} folder`).join("/");
+  const r = await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Deep document", body: "deep", folder });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  try {
+    for (const width of [390, 600, 760]) {
+      await page.setViewport({ ...PHONE_390, width });
+      await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${r.body.artifact_id}`);
+      // The folder path is filled in once the folders load.
+      await page.waitForFunction(() => document.querySelectorAll("#crumbs a").length >= 9 && document.querySelector("#crumbs a")?.textContent === "Prod pass" && document.querySelector("#crumbs [aria-current=page]")?.textContent === "Deep document");
+      const m = await page.evaluate(() => {
+        const c = document.getElementById("crumbs"), cr = c.getBoundingClientRect(), acct = document.querySelector(".acct").getBoundingClientRect();
+        const cur = c.querySelector("[aria-current=page]").getBoundingClientRect();
+        // What of the crumbs' boxes is painted: clipped by the crumbs row when it clips, else the box itself.
+        const clips = getComputedStyle(c).overflowX !== "visible";
+        const painted = [...c.children].map((e) => e.getBoundingClientRect()).map((b) => clips ? { left: Math.max(b.left, cr.left), right: Math.min(b.right, cr.right) } : b).filter((b) => b.right > b.left);
+        return {
+          pageOverflow: document.documentElement.scrollWidth - innerWidth,
+          intoAccount: painted.some((b) => b.right > acct.left + 0.5),
+          currentVisible: Math.round(Math.min(cur.right, cr.right, acct.left) - Math.max(cur.left, cr.left)),
+        };
+      });
+      assert.ok(m.pageOverflow <= 0, `${width}: page overflows by ${m.pageOverflow}px`);
+      assert.equal(m.intoAccount, false, `${width}: the breadcrumb runs into the account button`);
+      assert.ok(m.currentVisible >= 40, `${width}: only ${m.currentVisible}px of the document's name is visible`);
+      // What is drawn, in order (each rendered crumb, separator and "…"): one separator between crumbs, never two.
+      const shown = await page.evaluate(() => [...document.getElementById("crumbs").children].filter((e) => e.getClientRects().length).map((e) => e.textContent.trim()));
+      assert.ok(!shown.some((t, i) => t === "/" && shown[i + 1] === "/"), `${width}: two separators in a row: ${JSON.stringify(shown)}`);
+      const want = width <= 480 ? "Prod pass / … / Level 8 folder / Deep document" : "Prod pass / … / Level 7 folder / Level 8 folder / Deep document";
+      assert.equal(shown.join(" "), want, `${width}: the breadcrumb reads as expected`);
+      // The "…" goes up to the nearest folder it hides.
+      const up = width <= 480 ? "Level 7 folder" : "Level 6 folder";
+      const gap = await page.evaluate(() => { const a = [...document.querySelectorAll("#crumbs a")].find((x) => x.getClientRects().length && x.textContent === "…"); return a && { label: a.getAttribute("aria-label"), w: a.getBoundingClientRect().width, h: a.getBoundingClientRect().height }; });
+      assert.ok(gap, `${width}: the "…" is a link`);
+      assert.equal(gap.label, `Up to ${up}`);
+      assert.ok(gap.w >= 44 && gap.h >= 44, `${width}: the "…" link is ${gap.w}x${gap.h}`);
+      if (width === 390) {
+        await page.evaluate(() => [...document.querySelectorAll("#crumbs a")].find((x) => x.getClientRects().length && x.textContent === "…").click());
+        await page.waitForFunction((t) => document.querySelector("#crumbs [aria-current=page]")?.textContent === t, {}, up);
+      }
+    }
+  } finally { await page.setViewport(DESKTOP); }
 });
 
 // In-page confirmation contract for one action (inlineConfirm): opening it fires no native dialog; the box names the
@@ -285,6 +337,63 @@ test("Move to trash (document Details) asks in the page", { skip }, async () => 
     unchanged: async () => assert.equal(await trashed(), false, "not trashed"),
     performed: async () => { await page.waitForFunction(() => /\/trash$/.test(location.hash)); assert.equal(await trashed(), true); },
   });
+});
+
+// A held key can't open AND confirm: focus the opener, hold `key` (puppeteer's keyboard.down of a key already down
+// sends Input.dispatchKeyEvent with autoRepeat: true, as a real key-repeat), release. No write request may have been
+// sent (the assertion a held key that confirms fails on) and the box is still open; a fresh Enter then confirms.
+// `writes(request)` picks out the action's request.
+async function heldKeyOnlyOpens(opener, key, writes, { unchanged, performed }) {
+  const sent = [];
+  const seen = (r) => { if (writes(r)) sent.push(r.method() + " " + new URL(r.url()).pathname); };
+  page.on("request", seen);
+  try {
+    await (await page.evaluateHandle(opener)).evaluate((b) => b.focus());
+    await page.keyboard.down(key);
+    // Enter opens the box on keydown (focus moves to its confirm button); Space opens it on keyup.
+    // (So the Space half passes with or without the repeat guard: kept as a regression check, not a red test.)
+    if (key === "Enter") await page.waitForSelector(".inline-confirm button.confirm-go");
+    await page.keyboard.down(key); await page.keyboard.down(key); // repeats
+    await page.keyboard.up(key);
+    // A confirm caused by the keys above starts its request within a few ms (the click handler calls fetch).
+    await new Promise((r) => setTimeout(r, 500));
+  } finally { page.off("request", seen); }
+  assert.deepEqual(sent, [], `holding ${JSON.stringify(key)} confirmed the action`);
+  await unchanged();
+  assert.ok(await page.$(".inline-confirm button.confirm-go"), `${JSON.stringify(key)}: the box is open`);
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector(".inline-confirm button.confirm-go")), true, "focus is on the confirm button");
+  await page.keyboard.press("Enter");
+  await performed();
+}
+
+test("holding Enter or Space on Move to trash or History's Restore opens the confirmation but doesn't confirm it; a fresh Enter does", { skip }, async () => {
+  await page.setViewport(DESKTOP);
+  for (const key of ["Enter", " "]) {
+    const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Held key trash", body: "x" })).body.artifact_id;
+    const trashed = async () => (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).status === 404;
+    await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
+    await page.waitForSelector(".preview");
+    await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+    await heldKeyOnlyOpens(() => [...document.querySelectorAll(".below button")].find((x) => x.textContent === "Move to trash"), key,
+      (r) => r.method() === "PATCH" && new URL(r.url()).pathname === `/api/projects/ppq/artifacts/${id}`, {
+      unchanged: async () => assert.equal(await trashed(), false, "not trashed by the held key"),
+      performed: async () => { await page.waitForFunction(() => /\/trash$/.test(location.hash)); assert.equal(await trashed(), true); },
+    });
+    const v = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Held key restore", body: "one" })).body.artifact_id;
+    assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${v}`, { expected_revision: 1, body: "one\ntwo" })).status, 200);
+    assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${v}`, { expected_revision: 2, body: "one\ntwo\nthree" })).status, 200);
+    const rev = async () => (await owner.req("GET", `/api/projects/ppq/artifacts/${v}`)).body.revision.rev;
+    // Version 2 opens compared with version 1 (its caption shows once the comparison has loaded).
+    await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${v}?v=2`);
+    await page.waitForFunction(() => [...document.querySelectorAll(".vh-detail button")].some((b) => b.textContent === "Restore this version"));
+    await page.waitForSelector(".vh-body .muted.small");
+    await page.waitForSelector(".vh-list:not([aria-busy=true]) .vh-row[data-rev=\"3\"]");
+    await heldKeyOnlyOpens(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version"), key,
+      (r) => r.method() === "POST" && new URL(r.url()).pathname === `/api/projects/ppq/artifacts/${v}/restore`, {
+      unchanged: async () => assert.equal(await rev(), 3, "not restored by the held key"),
+      performed: async () => { await page.waitForFunction(() => /Restored version 2 as version 4/.test(document.querySelector(".vh .msg")?.textContent || "")); assert.equal(await rev(), 4); },
+    });
+  }
 });
 
 test("Revoke an API key and an agent token ask in the page", { skip }, async () => {
@@ -479,6 +588,51 @@ test("Require review confirmed after the document changed underneath vouches for
   assert.equal(a.review, undefined, "review stays off; no version was marked reviewed");
 });
 
+test("review Save on a page that still shows Off, after review was made required elsewhere, is refused: still required, the page shows Required", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Required elsewhere", body: "one" })).body.artifact_id;
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".rv-docmode:not([hidden])");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  // Made required elsewhere; this page still shows Off (same revision).
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}/review-mode`, { mode: "required", expected_revision: 1 })).status, 200);
+  await pickReviewMode("advisory");
+  await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting").click());
+  await page.waitForFunction(() => /Review was changed elsewhere \(now required\)/.test(document.querySelector(".rv-docmode .msg")?.textContent || ""));
+  assert.equal((await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact.review.mode, "required", "required review was not stopped");
+  assert.equal(await page.$eval(".rv-docmode input:checked", (r) => r.value), "required", "the page shows the mode as it is now");
+  // From here, leaving required asks first.
+  await pickReviewMode("off");
+  await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting").click());
+  await page.waitForFunction(() => /Stop requiring review\?/.test(document.querySelector(".rv-docmode .inline-confirm")?.textContent || ""));
+  await page.keyboard.press("Escape");
+});
+
+test("review Save refused because review changed elsewhere names the mode from the refusal even when the reload after it fails", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Reload fails", body: "one" })).body.artifact_id;
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".rv-docmode:not([hidden])");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}/review-mode`, { mode: "required", expected_revision: 1 })).status, 200);
+  // Every read of the document fails from here (the page's reload after the 409); the save itself reaches the server.
+  const docPath = `/api/projects/ppq/artifacts/${id}`;
+  const fail = (r) => {
+    if (r.isInterceptResolutionHandled()) return;
+    if (r.method() === "GET" && new URL(r.url()).pathname === docPath) return r.respond({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "unavailable", message: "Synthetic outage" } }) });
+    r.continue();
+  };
+  await page.setRequestInterception(true); page.on("request", fail);
+  try {
+    await pickReviewMode("advisory");
+    await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting").click());
+    await page.waitForFunction(() => /Review was changed elsewhere/.test(document.querySelector(".rv-docmode .msg")?.textContent || ""));
+  } finally { page.off("request", fail); await page.setRequestInterception(false); }
+  assert.match(await page.$eval(".rv-docmode .msg", (m) => m.textContent), /\(now required\)/, "names the mode the server reported");
+  assert.equal(await page.$eval(".rv-docmode input:checked", (r) => r.value), "required");
+  assert.equal((await owner.req("GET", docPath)).body.artifact.review.mode, "required");
+});
+
 test("Move to trash confirmed after the details changed elsewhere is refused with 'changed elsewhere'; not trashed", { skip }, async () => {
   const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Trash underneath", body: "x" })).body.artifact_id;
   await page.setViewport(DESKTOP);
@@ -510,6 +664,91 @@ async function pendingProposal(title) {
   return s.data.proposal_id;
 }
 
+// A second tap where the opener was can't confirm: the opener's rectangle (before the box opens) and the confirm
+// button's rectangle (after) don't overlap. opener: in-page function returning the button that asks (measured where it
+// is, without scrolling).
+async function confirmNotUnderOpener(opener, where) {
+  const handle = await page.evaluateHandle(opener);
+  const was = await handle.evaluate((b) => b.getBoundingClientRect().toJSON());
+  await handle.evaluate((b) => b.click());
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  const go = await page.$eval(".inline-confirm button.confirm-go", (b) => b.getBoundingClientRect().toJSON());
+  const overlap = was.left < go.right && go.left < was.right && was.top < go.bottom && go.top < was.bottom;
+  assert.equal(overlap, false, `${where}: confirm ${JSON.stringify(go)} lies under the opener's old place ${JSON.stringify(was)}`);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
+}
+
+test("phone (390x844): a second tap where Reject, Move to trash or Revoke was can't confirm (the confirm button isn't there)", { skip }, async () => {
+  // A long proposal, so the sticky decision card is stuck to the bottom of the screen (where growing moves its top up).
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Long review", body: "one\n" })).body.artifact_id;
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}/review-mode`, { mode: "required", expected_revision: 1 })).status, 200);
+  reviewAgent ??= await h.connectMcpAgent({ ppq: "write" }, { clientName: "Guard agent" });
+  const long = Array.from({ length: 120 }, (_, i) => `line ${i + 1} of a synthetic proposal`).join("\n") + "\n";
+  const s = await reviewAgent.call("save_markdown", { project_id: "ppq", artifact_id: id, expected_revision: 1, body: long, change_note: "Long", idempotency_key: "long-" + id });
+  assert.equal(s.data.status, "pending_review", JSON.stringify(s.data));
+  const k = (await owner.req("POST", "/api/api-keys", { label: "Phone revoke", lifetime_days: 7, projects: [{ project_id: "ppq", access: "read" }] })).body;
+  await page.setViewport(PHONE_390);
+  try {
+    await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/review/${s.data.proposal_id}`);
+    await page.waitForSelector(".rv-decide");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const stuck = await page.$eval(".rv-decide", (c) => c.getBoundingClientRect().bottom < innerHeight && document.documentElement.scrollHeight - scrollY - innerHeight > 200);
+    assert.equal(stuck, true, "the decision card is stuck to the bottom with content below it");
+    await confirmNotUnderOpener(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject"), "Reject");
+
+    const t = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Phone trash", body: "x" })).body.artifact_id;
+    await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${t}`);
+    await page.waitForSelector(".preview");
+    await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+    const trashBtn = () => [...document.querySelectorAll(".below button")].find((x) => x.textContent === "Move to trash");
+    await (await page.evaluateHandle(trashBtn)).evaluate((b) => b.scrollIntoView({ block: "center" }));
+    await confirmNotUnderOpener(trashBtn, "Move to trash");
+
+    await page.goto("about:blank"); await page.goto(`${APP}/#/settings/api-keys`);
+    await page.waitForFunction(() => [...document.querySelectorAll(".list li strong")].some((x) => x.textContent === "Phone revoke"));
+    const revokeBtn = () => [...[...document.querySelectorAll(".list li")].find((l) => l.querySelector("strong")?.textContent === "Phone revoke").querySelectorAll("button")].find((x) => x.textContent === "Revoke");
+    await (await page.evaluateHandle(revokeBtn)).evaluate((b) => b.scrollIntoView({ block: "center" }));
+    await confirmNotUnderOpener(revokeBtn, "Revoke key");
+  } finally {
+    await page.setViewport(DESKTOP);
+    await owner.req("POST", `/api/api-keys/${k.id}/revoke`, {});
+  }
+});
+
+test("phone (390x844): when no button order keeps the confirm button off the opener's place (a full-width Reject), the buttons stack and a second tap there confirms nothing", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Stacked review", body: "one\n" })).body.artifact_id;
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}/review-mode`, { mode: "required", expected_revision: 1 })).status, 200);
+  reviewAgent ??= await h.connectMcpAgent({ ppq: "write" }, { clientName: "Guard agent" });
+  const long = Array.from({ length: 120 }, (_, i) => `line ${i + 1} of a synthetic proposal`).join("\n") + "\n";
+  const s = await reviewAgent.call("save_markdown", { project_id: "ppq", artifact_id: id, expected_revision: 1, body: long, change_note: "Long", idempotency_key: "stack-" + id });
+  assert.equal(s.data.status, "pending_review", JSON.stringify(s.data));
+  await page.setViewport(PHONE_390);
+  try {
+    await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/review/${s.data.proposal_id}`);
+    await page.waitForSelector(".rv-decide");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    // Test-only style: Reject as wide as its row, so neither reordering nor moving right can clear its place (the
+    // case the stacked fallback exists for).
+    // Set on the element (the app's content security policy refuses an added <style> tag: "Could not load style").
+    const rejectBtn = () => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject");
+    await (await page.evaluateHandle(rejectBtn)).evaluate((b) => { b.style.flex = "1 1 100%"; });
+    const was = await (await page.evaluateHandle(rejectBtn)).evaluate((b) => b.getBoundingClientRect().toJSON());
+    assert.ok(was.width > 300, `Reject is full width (${was.width}px)`);
+    await (await page.evaluateHandle(rejectBtn)).evaluate((b) => b.click());
+    await page.waitForSelector(".rv-decide .inline-confirm button.confirm-go");
+    const m = await page.$eval(".rv-decide .inline-confirm", (box) => ({ stacked: box.classList.contains("go-stack"), go: box.querySelector("button.confirm-go").getBoundingClientRect().toJSON(), order: [...box.querySelectorAll("button")].map((b) => b.textContent) }));
+    assert.equal(m.stacked, true, "the stacked fallback was used");
+    assert.deepEqual(m.order, ["Cancel", "Reject"], "Cancel first");
+    const pad = 8, near = was.left - pad < m.go.right && m.go.left < was.right + pad && was.top - pad < m.go.bottom && m.go.top < was.bottom + pad;
+    assert.equal(near, false, `confirm ${JSON.stringify(m.go)} is within ${pad}px of Reject's old place ${JSON.stringify(was)}`);
+    // A second tap at Reject's old place: never a rejection.
+    await page.touchscreen.tap(was.left + was.width / 2, was.top + was.height / 2);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal((await owner.req("GET", `/api/projects/ppq/proposals/${s.data.proposal_id}`)).body.proposal.status, "pending", "the second tap rejected nothing");
+  } finally { await page.setViewport(DESKTOP); }
+});
+
 test("Reject's confirmation closes when 'Edit and approve…' opens the editor", { skip }, async () => {
   const prp = await pendingProposal("Editor closes reject");
   await page.setViewport(DESKTOP);
@@ -521,6 +760,34 @@ test("Reject's confirmation closes when 'Edit and approve…' opens the editor",
   await page.waitForSelector(".rv-edit:not([hidden])");
   assert.equal(await page.$(".inline-confirm"), null, "no Reject box beside the editor");
   assert.equal((await owner.req("GET", `/api/projects/ppq/proposals/${prp}`)).body.proposal.status, "pending");
+});
+
+test("Reject's sentence about the note follows the note while the box is open (true when confirmed)", { skip }, async () => {
+  const prp = await pendingProposal("Note follows");
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/review/${prp}`);
+  await page.waitForSelector(".rv-decide");
+  await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject").click());
+  await page.waitForSelector(".rv-decide .inline-confirm button.confirm-go");
+  const desc = () => page.$eval(".rv-decide .inline-confirm", (b) => document.getElementById(b.getAttribute("aria-describedby")).textContent);
+  assert.equal(await desc(), "You can add a note for Guard agent first.");
+  await page.type('.rv-decide input[aria-label="Review note"]', "Synthetic reason");
+  assert.equal(await desc(), "Guard agent will see your note.");
+  await page.$eval('.rv-decide input[aria-label="Review note"]', (i) => { i.select(); });
+  await page.keyboard.press("Backspace");
+  assert.equal(await desc(), "You can add a note for Guard agent first.");
+  await page.type('.rv-decide input[aria-label="Review note"]', "Kept note");
+  assert.equal(await desc(), "Guard agent will see your note.");
+  // The decision request as sent (observed, not intercepted).
+  const sent = [];
+  const seen = (r) => { if (r.method() === "POST" && new URL(r.url()).pathname.endsWith(`/proposals/${prp}/review`)) sent.push(JSON.parse(r.postData())); };
+  page.on("request", seen);
+  try {
+    await page.click(".rv-decide .inline-confirm button.confirm-go");
+    await page.waitForFunction((id) => location.hash.indexOf(id) < 0, {}, prp);
+  } finally { page.off("request", seen); }
+  assert.equal((await owner.req("GET", `/api/projects/ppq/proposals/${prp}`)).body.proposal.status, "rejected");
+  assert.deepEqual(sent.map((x) => [x.decision, x.note]), [["reject", "Kept note"]], "the note that was described is the one sent");
 });
 
 test("a Reject confirmed while Approve is already being sent sends nothing more (one decision)", { skip }, async () => {

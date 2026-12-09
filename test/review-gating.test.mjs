@@ -448,6 +448,33 @@ test("owner settings: mode change is revision-guarded; apply-to-existing refuses
   assert.equal((await owner.req("PUT", base + "/review-settings", { default: "off" })).status, 200);
 });
 
+test("owner settings: a mode change stating the mode the page showed is refused (409 review_mode_changed) once the mode changed elsewhere", async () => {
+  const id = await ownerDoc("Mode guarded");
+  // Made required elsewhere; the revision is unchanged, so only the stated mode can tell the page was stale.
+  assert.equal((await owner.req("PUT", art(id) + "/review-mode", { mode: "required", expected_revision: 1, expected_mode: "off" })).status, 200);
+  const stale = await owner.req("PUT", art(id) + "/review-mode", { mode: "advisory", expected_revision: 1, expected_mode: "off" });
+  assert.equal(stale.status, 409, JSON.stringify(stale.body));
+  assert.equal(stale.body.error.code, "review_mode_changed");
+  assert.equal(stale.body.error.current_mode, "required");
+  assert.equal((await owner.req("GET", art(id))).body.artifact.review.mode, "required", "still required");
+  assert.equal((await owner.req("PUT", art(id) + "/review-mode", { mode: "off", expected_revision: 1, expected_mode: "bogus" })).status, 400);
+  assert.equal((await owner.req("PUT", art(id) + "/review-mode", { mode: "off", expected_revision: 1, expected_mode: "required" })).status, 200);
+});
+
+test("owner settings: the same mode save sent again (its answer lost) succeeds as a no-op: no second review or audit row", async () => {
+  const id = await ownerDoc("Mode resent");
+  const put = { mode: "required", expected_revision: 1, expected_mode: "off" };
+  const count = () => [sql(`SELECT COUNT(*) AS n FROM reviews WHERE artifact_id = '${id}'`)[0].n, sql(`SELECT COUNT(*) AS n FROM audits WHERE object_id = '${id}' AND action = 'artifact.review_mode'`)[0].n];
+  const first = await owner.req("PUT", art(id) + "/review-mode", put);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const after = count();
+  assert.deepEqual(after, [1, 1], "the first save vouched for v1 and was audited once");
+  const again = await owner.req("PUT", art(id) + "/review-mode", put);
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.deepEqual(again.body, first.body);
+  assert.deepEqual(count(), after, "nothing more recorded");
+});
+
 test("every agent write path is gated: templates, JSON data files, legacy /mcp; search shows only approved text; publishers exempt", async () => {
   // Fresh connections: the earlier tests use up the shared ones' per-minute budgets (fixed 60 reads/min per OAuth connection).
   const rv2 = await h.connectMcpAgent({ [P]: "read" }, { clientName: "Reviewer Two" });

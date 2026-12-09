@@ -352,11 +352,24 @@ function setCrumbs(items) {
   // No empty "Breadcrumb" landmark (sign-in); the element keeps its layout space.
   if (items.length) { crumbsEl.removeAttribute("role"); crumbsEl.setAttribute("aria-label", "Breadcrumb"); }
   else { crumbsEl.setAttribute("role", "presentation"); crumbsEl.removeAttribute("aria-label"); }
+  // A long path (a document deep in folders) keeps its first crumb, the last folder and the current page on a narrow
+  // screen (the folder before that too, from 481px); the ones between fold into "…" there (CSS: .crumb-mid,
+  // .crumb-near, .crumb-gap), so 44px touch links fit beside the account button. Each crumb owns the separator before
+  // it, so hidden ones take theirs along. The "…" is a link up to the nearest folder it hides (one per width).
+  var n = items.length, long = n > 4;
+  function gapLink(it, cls) {
+    return it && it.href ? h("a", { href: it.href, class: "crumb-gap " + cls, title: it.t, "aria-label": "Up to " + it.t, text: "…" }) : h("span", { class: "crumb-gap " + cls, "aria-hidden": "true", text: "…" });
+  }
   items.forEach(function (it, i) {
-    if (i) crumbsEl.append(h("span", { class: "sep", "aria-hidden": "true", text: "/" }));
-    var last = i === items.length - 1;
+    var mid = long && i > 0 && i < n - 3, near = long && i > 0 && i === n - 3;
+    if (long && i === 1) crumbsEl.append(h("span", { class: "sep crumb-gap", "aria-hidden": "true", text: "/" }), gapLink(items[n - 4], "gap-wide"), gapLink(items[n - 3], "gap-narrow"));
+    var hide = mid ? " crumb-mid" : near ? " crumb-near" : "";
+    if (i) crumbsEl.append(h("span", { class: "sep" + hide, "aria-hidden": "true", text: "/" }));
+    var last = i === n - 1;
     // The current page is plain text (not a link); earlier crumbs stay navigable.
-    crumbsEl.append(it.href && !last ? h("a", { href: it.href, text: it.t, title: it.t }) : h("span", { text: it.t, title: it.t, "aria-current": last ? "page" : null }));
+    var el = it.href && !last ? h("a", { href: it.href, text: it.t, title: it.t }) : h("span", { text: it.t, title: it.t, "aria-current": last ? "page" : null });
+    if (hide) el.className = hide.trim();
+    crumbsEl.append(el);
   });
 }
 // ---------- primary navigation (sidebar on desktop, bottom tab bar on mobile) ----------
@@ -456,13 +469,38 @@ function inlineConfirm(opener, after, title, text, goLabel) {
     function onLeave() { done(false, true); }
     S.cleanups.push(onLeave);
     inlineConfirmOpen = done;
-    box.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); } });
+    // A held key can't answer the box it opened: the key-repeat of the Enter that opened it lands on the focused
+    // confirm button, so repeated keydowns don't activate the buttons. (Space clicks on keyup only if a keydown on the
+    // button armed it; a repeated Space keydown would arm it, so it is refused the same way.)
+    box.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); return; }
+      if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+    });
     go.addEventListener("click", function () { done(true); });
     cancel.addEventListener("click", function () { done(false); });
+    var was = opener && opener.isConnected ? opener.getBoundingClientRect() : null;
     after.after(box);
     go.focus();
+    // A second tap where the opener was must not confirm. A box that grows a card stuck to the bottom of the screen
+    // (the review decision on a phone) moves the card's content up, which can put the confirm button there: then the
+    // buttons move: Cancel first (DOM order, so Tab order matches), then both to the right end, until that place holds
+    // Cancel or nothing. Last (a full-width opener, or a confirm label as wide as the row): Cancel above the confirm
+    // button in a column, the confirm button pushed clear of that place by a margin: below it in a page that grows
+    // downward, else (a card held at the bottom of the screen) above it.
+    var under = function () { return was && overlaps(was, go.getBoundingClientRect()); };
+    if (under()) go.before(cancel);
+    if (under()) box.classList.add("go-right");
+    if (under()) go.after(cancel);
+    if (under()) {
+      go.before(cancel); box.classList.remove("go-right"); box.classList.add("go-stack");
+      var g = go.getBoundingClientRect();
+      if (under()) go.style.marginTop = Math.ceil(was.bottom + 8 - g.top) + "px";
+      if (under()) { go.style.marginTop = ""; go.style.marginBottom = Math.ceil(g.bottom - (was.top - 8)) + "px"; }
+    }
   });
 }
+// a and b overlap, with a padded by 8px on each side (a tap near an edge still counts).
+function overlaps(a, b) { return a.left - 8 < b.right && b.left < a.right + 8 && a.top - 8 < b.bottom && b.top < a.bottom + 8; }
 function stateBox(kind, iconName, title, text, actions) {
   return h("div", { class: "state" + (kind === "error" ? " error" : ""), role: kind === "error" ? "alert" : null },
     h("span", { class: "st-icon", "aria-hidden": "true" }, icon(iconName)), h("h3", { text: title }), text ? h("p", { text: text }) : null,
@@ -1864,7 +1902,17 @@ async function viewProposal(pid, prp) {
     function closeEditor() { editArea.hidden = true; editBtn.hidden = false; approve.hidden = false; reject.hidden = false; decideCard.classList.remove("editing"); editBtn.focus(); }
     async function send(decision, edited) {
       if (busy) return;
-      if (decision === "reject" && !await inlineConfirm(reject, reject.closest(".row") || reject, "Reject this proposal?", note.value.trim() ? p.who + " will see your note." : "You can add a note for " + p.who + " first.", "Reject")) return;
+      if (decision === "reject") {
+        // The note sent is read when Reject is confirmed, so the sentence about it follows the note while the box is open.
+        var noteText = function () { return note.value.trim() ? p.who + " will see your note." : "You can add a note for " + p.who + " first."; };
+        var asked = inlineConfirm(reject, reject.closest(".row") || reject, "Reject this proposal?", noteText(), "Reject");
+        var desc = decideCard.querySelector(".inline-confirm [id$='-d']");
+        var onNote = function () { if (desc) desc.textContent = noteText(); };
+        note.addEventListener("input", onNote);
+        var confirmed = await asked;
+        note.removeEventListener("input", onNote);
+        if (!confirmed) return;
+      }
       if (busy) return;
       var req = { decision: decision, note: note.value.trim() || undefined };
       if (edited) {
@@ -1985,13 +2033,23 @@ function rvDocumentUi(A, pid, aid, details, reload) {
     if (picked() !== want) return;
     save.disabled = true;
     try {
-      var r = await api("PUT", A.base + "/review-mode", { mode: want, expected_revision: seenRev });
+      // expected_mode: the mode this page showed (and chose the confirmation by); changed elsewhere, the server refuses.
+      var r = await api("PUT", A.base + "/review-mode", { mode: want, expected_revision: seenRev, expected_mode: cur });
       A.meta.review = r.review_mode === "off" && !(rv && rv.pending_proposals) ? undefined : { mode: r.review_mode, reviewed_revision: r.reviewed_revision, pending_proposals: rv ? rv.pending_proposals : 0 };
       rv = A.meta.review || null; cur = r.review_mode; sync(); out.redraw();
       showMsg(rmsg, "Review is now " + RV_MODE_LABELS[r.review_mode].split(" (")[0].toLowerCase() + "." + (r.review_mode === "off" && rv && rv.pending_proposals ? " Edits already waiting stay pending until you review them." : ""), true);
       if (reload) reload();
     } catch (err) {
-      if (err.status === 409) { showMsg(rmsg, "The document changed (now v" + (((err.data || {}).error || {}).current_revision || "?") + "). Reloaded; check it and try again."); if (reload) reload(); }
+      var e409 = (err.data || {}).error || {};
+      if (err.status === 409 && e409.code === "review_mode_changed") {
+        // Show the mode as it is now (radios and the confirmation that goes with it), not only the message.
+        // The mode comes from the 409 itself: the reload may fail (it keeps the old details quietly).
+        if (reload) await reload();
+        rv = A.meta.review || null; cur = RV_MODES_UI.indexOf(e409.current_mode) >= 0 ? e409.current_mode : rv ? rv.mode : "off";
+        radios.forEach(function (l) { l.firstChild.checked = l.firstChild.value === cur; }); sync();
+        showMsg(rmsg, "Review was changed elsewhere (now " + RV_MODE_LABELS[cur].split(" (")[0].toLowerCase() + "). Check it and try again.");
+      }
+      else if (err.status === 409) { showMsg(rmsg, "The document changed (now v" + (e409.current_revision || "?") + "). Reloaded; check it and try again."); if (reload) reload(); }
       else showErr(rmsg, err);
     } finally { save.disabled = false; }
   } }, "Save review setting");
@@ -2073,7 +2131,7 @@ function rvNewDocReview(pid, kindOf) {
       var want = sel.value, a = "/api/projects/" + enc(pid) + "/artifacts/" + enc(aid);
       try {
         var cur = ((await api("GET", a)).artifact.review || {}).mode || "off";
-        if (cur !== want) await api("PUT", a + "/review-mode", { mode: want, expected_revision: rev || 1 });
+        if (cur !== want) await api("PUT", a + "/review-mode", { mode: want, expected_revision: rev || 1, expected_mode: cur });
       } catch (err) { toast(err.status === 409 ? "Created. The document changed right away, so review wasn't set: set it from Details." : "Created. Review couldn't be set: " + err.message); }
     } };
 }
@@ -3923,6 +3981,8 @@ async function viewArtifact(pid, aid, initialTab) {
     root.append(msg, list, h("div", { class: "row vh-more" }, more), detail);
     var moreMeta = h("button", { type: "button", class: "secondary", hidden: true }, "Show older details");
     var revs = [], metas = [], cursor = null, metaCursor = null, loading = false, openRev = null, burstSeq = 0;
+    // listDrawn: draw() has run; listLoaded: a first page has arrived (a superseded load keeps it without drawing it).
+    var listDrawn = false, listLoaded = false;
     var BURST_MS = 10 * 60 * 1000;
     function ago(s) {
       var t = Date.parse(s); if (isNaN(t)) return "";
@@ -3986,6 +4046,7 @@ async function viewArtifact(pid, aid, initialTab) {
     // An open restore confirmation that a redraw is about to remove is answered "cancel" (so nothing waits on it).
     function dropConfirm() { if (inlineConfirmOpen && root.querySelector(".inline-confirm")) inlineConfirmOpen(false, true); }
     function draw() {
+      listDrawn = true;
       dropConfirm();
       list.replaceChildren(); list.removeAttribute("aria-busy");
       rvPendingRows(A, pid, function () { rvLoadPending(A, pid, aid).then(function () { if (root.querySelector(".inline-confirm")) { loadDeferred = true; return; } draw(); var f = list.querySelector(".rv-load-err button, .rv-pending a.vh-open"); if (f) f.focus(); }); }).forEach(function (li) { list.append(li); });
@@ -4027,7 +4088,7 @@ async function viewArtifact(pid, aid, initialTab) {
     }
     async function fetchPage(again) {
       var r = await api("GET", base + "/history" + (again && cursor ? "?cursor=" + enc(cursor) : ""));
-      if (again) revs = revs.concat(r.revisions); else { revs = r.revisions; metas = r.meta_versions || []; metaCursor = r.meta_next_cursor || null; }
+      if (again) revs = revs.concat(r.revisions); else { revs = r.revisions; metas = r.meta_versions || []; metaCursor = r.meta_next_cursor || null; listLoaded = true; }
       cursor = r.next_cursor; more.hidden = !cursor;
     }
     moreMeta.onclick = async function () {
@@ -4077,7 +4138,11 @@ async function viewArtifact(pid, aid, initialTab) {
           if (nb) nb.focus({ preventScroll: true });
         }
         }
-      } catch (err) { list.removeAttribute("aria-busy"); showErr(msg, err); }
+      } catch (err) {
+        list.removeAttribute("aria-busy"); showErr(msg, err);
+        // An earlier load got the list but left drawing to this one (superseded): show what it got under the error.
+        if (listLoaded && !listDrawn && !root.querySelector(".inline-confirm")) draw();
+      }
       finally { loading = false; more.disabled = false; }
       if (loadDeferred && !root.querySelector(".inline-confirm")) return load();
       settleWaiters();

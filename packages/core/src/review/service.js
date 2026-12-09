@@ -714,10 +714,17 @@ async function setReviewMode(ctx, projectId, artifactId, input) {
   const mode = input?.mode;
   if (!RV_MODES.includes(mode)) throw new HttpError(400, "invalid_input", "mode must be off, advisory or required");
   const expected = int(input.expected_revision, "expected_revision", 1);
+  // Optional: the mode the caller's page showed. A mode change doesn't move head_rev, so without it a stale page could
+  // turn off required review without being asked "Stop requiring review?".
+  const expectedMode = input.expected_mode;
+  if (expectedMode !== undefined && !RV_MODES.includes(expectedMode)) throw new HttpError(400, "invalid_input", "expected_mode must be off, advisory or required");
   const a = await loadArtifact(ctx, projectId, artifactId);
   if (a.publisher_id) throw new HttpError(409, "publisher_file", "Files kept by a publishing app can't require review");
   if (a.head_rev !== expected) throw new HttpError(409, "revision_conflict", "The document changed; review the current version before changing review", { current_revision: a.head_rev, expected_revision: expected });
+  // Already the requested mode: a no-op changes nothing, so it needs no mode guard (a resent save whose answer was lost
+  // still succeeds). The dangerous stale case (required -> off) has mode !== current and is still guarded below.
   if (a.review_mode === mode) return { artifact_id: artifactId, review_mode: mode, reviewed_revision: await rvReviewedOf(ctx, artifactId, mode, a.head_rev) };
+  if (expectedMode !== undefined && a.review_mode !== expectedMode) throw new HttpError(409, "review_mode_changed", "Review settings of this document changed; read it again and retry", { current_mode: a.review_mode, expected_mode: expectedMode, current_revision: a.head_rev });
   // Turning on required vouches for the version the admin saw; leaving required for advisory keeps it reviewed.
   const vouch = mode === "required" || mode === "advisory" && a.review_mode === "required";
   const az = rvAdminSql(ctx, projectId), rid = randomId("rvw"), now = nowIso();
@@ -730,8 +737,10 @@ async function setReviewMode(ctx, projectId, artifactId, input) {
     audit(ctx, projectId, "artifact.review_mode", artifactId, expected, "ok:" + mode, "EXISTS (SELECT 1 FROM artifacts WHERE id = ? AND review_mode = ?)", [artifactId, mode])
   ]);
   if (!res[0].meta.changes) {
-    const cur = await db(ctx).prepare("SELECT head_rev FROM artifacts WHERE id = ?").bind(artifactId).first("head_rev");
-    throw new HttpError(409, "revision_conflict", "The document changed; review the current version before changing review", { current_revision: cur, expected_revision: expected });
+    const cur = await db(ctx).prepare("SELECT head_rev, review_mode FROM artifacts WHERE id = ?").bind(artifactId).first();
+    // Lost a race with another mode save (same revision, different mode): say so, not "the document changed".
+    if (cur && cur.head_rev === expected && cur.review_mode !== a.review_mode) throw new HttpError(409, "review_mode_changed", "Review settings of this document changed; read it again and retry", { current_mode: cur.review_mode, expected_mode: expectedMode ?? a.review_mode, current_revision: cur.head_rev });
+    throw new HttpError(409, "revision_conflict", "The document changed; review the current version before changing review", { current_revision: cur?.head_rev, expected_revision: expected });
   }
   return { artifact_id: artifactId, review_mode: mode, reviewed_revision: await rvReviewedOf(ctx, artifactId, mode, expected) };
 }
