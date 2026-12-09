@@ -30,7 +30,7 @@ export const SERVER_PORTS = range({
   "review-gating": 21083, "review-gating-restore": 21084, "review-ui": 21085,
   "app-files-binary": 21095, "nested-folders": 21096, "nested-folders-restore": 21097, "app-files-meta": 21098, "app-files-history": 21099,
   "artifact-cap": 21090, "artifact-cap-guards": 21091, "upgrade-v010": 21092, "upgrade-main": 21093, "agent-access": 21094,
-  "launch-qa-ui": 21009,
+  "launch-qa-ui": 21009, "prod-pass-ui": 21008,
   "signin-toggle": 21075, favorites: 21077, "cli-support": 21079, "cli-e2e": 21087, "signup-source": 21086, "agent-connect": 21088, onboarding: 21089,
 });
 

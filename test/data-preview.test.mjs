@@ -279,7 +279,7 @@ async function uploadNew(page, file, title) {
   await page.goto("about:blank"); await page.goto(`${h.appUi}/#/p/data`); await page.waitForSelector(".list li .badge");
   await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Upload file").click());
   const input = await page.waitForSelector('input[type=file][aria-label="File to upload"]');
-  assert.match(await input.evaluate((i) => i.accept), /\.csv/); assert.match(await input.evaluate((i) => i.accept), /\.json/);
+  assert.equal(await input.evaluate((i) => i.accept), "", "a new upload offers every file, CSV and JSON included");
   await input.uploadFile(file);
   if (title) await page.type('input[placeholder^="Title"]', title);
   await page.evaluate(() => document.querySelector('input[type=file][aria-label="File to upload"]').closest("form").querySelector("button[type=submit]").click());

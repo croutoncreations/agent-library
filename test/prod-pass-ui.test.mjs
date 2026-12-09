@@ -1,0 +1,438 @@
+// Production QA pass (2026-12-08) UI findings, in real Chrome against the real local runtime (App Connect harness with a
+// stand-in OIDC owner): every Connections tab reachable on a phone, honest upload help, a "Page not found" state for
+// unknown in-app addresses, invitation email wording, readable text and 44px touch targets on a phone, and in-page
+// confirmations instead of the browser's confirm(). Synthetic data only.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
+import { startAppConnectServer } from "./fixtures/app-connect-harness.mjs";
+import { SERVER_PORTS } from "./ports.mjs";
+
+const require = createRequire(import.meta.url);
+const CHROME = process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const PUPPETEER = `${process.env.HOME}/.npm-packages/lib/node_modules/puppeteer`;
+const haveChrome = existsSync(CHROME) && existsSync(PUPPETEER);
+const skip = !haveChrome && "Chrome not installed";
+const DESKTOP = { width: 1440, height: 900 };
+const PHONE_390 = { width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
+const PHONE_320 = { width: 320, height: 658, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
+let h, owner, browser, page, APP, DOC;
+const nativeDialogs = [];
+
+before(async () => {
+  h = await startAppConnectServer({ port: SERVER_PORTS["prod-pass-ui"] });
+  APP = h.appUi;
+  owner = await h.owner();
+  assert.equal((await owner.req("POST", "/api/projects", { id: "ppq", title: "Prod pass" })).status, 201);
+  DOC = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Notes", body: "# Notes\n\nalpha\n" })).body.artifact_id;
+  if (!haveChrome) return;
+  browser = await require(PUPPETEER).launch({ executablePath: CHROME, headless: true, args: ["--no-first-run"] });
+  page = await browser.newPage();
+  await page.setViewport(DESKTOP);
+  page.on("dialog", (d) => { nativeDialogs.push(d.message()); d.dismiss(); });
+  const [cn, cv] = owner.cookie.split("=");
+  await page.setCookie({ name: cn, value: cv, url: APP });
+  await page.goto(APP + "/#/"); await page.waitForSelector("#nav a");
+});
+after(async () => { await browser?.close(); await h?.stop(); });
+
+// Every tab of a tab row is inside the viewport and inside its row's box (nothing clipped or scrolled out of view), and
+// the page itself doesn't scroll sideways.
+const tabRowFits = (sel) => page.evaluate((s) => {
+  const row = document.querySelector(s), r = row.getBoundingClientRect();
+  const tabs = [...row.querySelectorAll("a, button")].map((t) => { const b = t.getBoundingClientRect(); return { text: t.textContent, left: b.left, right: b.right, top: b.top }; });
+  return {
+    pageOverflow: document.documentElement.scrollWidth - innerWidth,
+    rowScrolls: row.scrollWidth > row.clientWidth + 1,
+    outside: tabs.filter((t) => t.left < Math.max(0, r.left) - 0.5 || t.right > Math.min(innerWidth, r.right) + 0.5).map((t) => t.text),
+    rows: new Set(tabs.map((t) => Math.round(t.top))).size, count: tabs.length,
+  };
+}, sel);
+
+test("Connections tabs: every tab is visible without sideways scrolling at 390 and 320 (opened on the last tab directly); document, project and Settings tab rows unchanged", { skip }, async () => {
+  for (const vp of [PHONE_390, PHONE_320]) {
+    await page.setViewport(vp);
+    for (const hash of ["#/settings/tokens", "#/settings/apps"]) {
+      await page.goto(`${APP}/${hash}`);
+      await page.waitForSelector('nav.tabs[aria-label="Connection types"] a[aria-current=page]');
+      const m = await tabRowFits('nav.tabs[aria-label="Connection types"]');
+      assert.equal(m.count, 4);
+      assert.deepEqual(m.outside, [], `${vp.width} ${hash}: tabs outside the visible row`);
+      assert.equal(m.rowScrolls, false, `${vp.width} ${hash}: the row hides tabs behind a scroll`);
+      assert.ok(m.pageOverflow <= 0, `${vp.width} ${hash}: page overflows by ${m.pageOverflow}px`);
+    }
+    // The other rows: Settings and project tabs are fully visible; the document views keep their selected tab in view
+    // and the page doesn't scroll sideways.
+    await page.goto(`${APP}/#/settings/account`);
+    await page.waitForSelector('nav.tabs[aria-label="Settings sections"] a[aria-current=page]');
+    const settings = await tabRowFits('nav.tabs[aria-label="Settings sections"]');
+    assert.deepEqual([settings.outside, settings.pageOverflow <= 0], [[], true], `${vp.width} Settings`);
+    await page.goto(`${APP}/#/p/ppq`);
+    await page.waitForSelector('nav.tabs[aria-label="Project views"] a[aria-current=page]');
+    const proj = await tabRowFits('nav.tabs[aria-label="Project views"]');
+    assert.deepEqual([proj.outside, proj.pageOverflow <= 0], [[], true], `${vp.width} project tabs`);
+    await page.goto(`${APP}/#/p/ppq/a/${DOC}`);
+    await page.waitForSelector('[role=tablist][aria-label="Document views"] [aria-selected=true]');
+    const doc = await page.evaluate(() => {
+      const row = document.querySelector('[role=tablist][aria-label="Document views"]'), r = row.getBoundingClientRect(), b = row.querySelector("[aria-selected=true]").getBoundingClientRect();
+      return { selectedInView: b.left >= r.left - 0.5 && b.right <= r.right + 0.5, pageOverflow: Math.max(0, document.documentElement.scrollWidth - innerWidth), wraps: getComputedStyle(row).flexWrap };
+    });
+    assert.deepEqual(doc, { selectedInView: true, pageOverflow: 0, wraps: "nowrap" }, `${vp.width} document tabs`);
+  }
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/settings/tokens`);
+  await page.waitForSelector('nav.tabs[aria-label="Connection types"] a[aria-current=page]');
+  const wide = await tabRowFits('nav.tabs[aria-label="Connection types"]');
+  assert.deepEqual([wide.outside, wide.rows], [[], 1], "one row on a desktop");
+});
+
+test("upload help is true: other file types are kept as downloads; the picker doesn't filter them out, and one uploads", { skip }, async () => {
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = join(tmpdir(), "al-prod-pass-ui"); mkdirSync(dir, { recursive: true });
+  const exe = join(dir, "qa-note.exe"); writeFileSync(exe, "synthetic qa note\n");
+  await page.setViewport(DESKTOP);
+  // A direct load (as from a link or a reload): the project page is the first view to need the project's workspace,
+  // so the size limit must still be fetched once its access is known.
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq`); await page.waitForSelector(".list li");
+  await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Upload file").click());
+  const input = await page.waitForSelector('input[type=file][aria-label="File to upload"]', { visible: true });
+  const help = () => page.evaluate(() => document.querySelector('input[type=file][aria-label="File to upload"]').closest(".card").querySelector("p").textContent);
+  // The size limit is the workspace plan's (25 MB by default here), shown once the usage endpoint answers.
+  await page.waitForFunction(() => /up to 25 MB\./.test(document.querySelector('input[type=file][aria-label="File to upload"]').closest(".card").querySelector("p").textContent));
+  const text = await help();
+  assert.match(text, /^Images \(PNG, JPEG, WebP, GIF\), videos \(MP4, WebM\), PDF or other files, up to 25 MB\./);
+  assert.match(text, /Other file types are kept as downloads \(not previewed\)\./);
+  assert.match(text, /CSV or JSON data files \(UTF-8\), up to 10 MB\./);
+  assert.equal(await input.evaluate((i) => i.accept), "", "no type filter on a new upload");
+  await input.uploadFile(exe);
+  await page.evaluate(() => document.querySelector('input[type=file][aria-label="File to upload"]').closest("form").querySelector("button[type=submit]").click());
+  await page.waitForFunction(() => /Uploaded revision 1/.test(document.querySelector('input[type=file][aria-label="File to upload"]').closest("form").nextElementSibling.textContent));
+  const list = (await owner.req("GET", "/api/projects/ppq/artifacts")).body.artifacts;
+  const up = list.find((a) => a.title === "qa-note.exe");
+  assert.ok(up, "uploaded as a document");
+  const raw = await owner.req("GET", `/api/projects/ppq/artifacts/${up.id}/content`, undefined, { binary: true });
+  assert.equal(raw.status, 200);
+  assert.equal(raw.headers.get("content-type"), "application/octet-stream", "kept as a download");
+});
+
+test("an unknown in-app address shows 'Page not found' with a link Home; no sidebar item is current; every known route still opens", { skip }, async () => {
+  await page.setViewport(DESKTOP);
+  for (const hash of ["#/no-such-page", "#/settings/no-such-section", "#/no-such-page/deeper"]) {
+    // A fresh load each time, so a hash-only navigation can't be read before the app routes it.
+    await page.goto("about:blank"); await page.goto(`${APP}/${hash}`);
+    await page.waitForFunction(() => document.querySelector("main .state h3")?.textContent === "Page not found");
+    const s = await page.evaluate(() => ({
+      text: document.querySelector("main .state").innerText,
+      home: document.querySelector("main .state a")?.getAttribute("href"),
+      crumb: document.querySelector("#crumbs [aria-current=page]")?.textContent,
+      current: [...document.querySelectorAll("#nav a[aria-current]")].map((a) => a.dataset.nav),
+      homeList: !!document.querySelector(".home-list"),
+    }));
+    assert.match(s.text, /There's nothing at this address in your library/, hash);
+    assert.equal(s.home, "#/", hash);
+    assert.equal(s.crumb, "Page not found", hash);
+    assert.deepEqual(s.current, [], `${hash}: no sidebar item is current`);
+    assert.equal(s.homeList, false, `${hash}: Home isn't shown`);
+  }
+  // The link goes Home, which marks Home current again.
+  await page.evaluate(() => document.querySelector("main .state a").click());
+  await page.waitForFunction(() => document.querySelector("#nav a[aria-current=page]")?.dataset.nav === "home");
+  // "#/" and "" are Home; every existing route opens its own page (never "Page not found").
+  const routes = [["#/", "Home"], ["", "Home"], ["#/welcome", null], ["#/cli", null], ["#/settings", null], ["#/settings/account", null], ["#/settings/device", null],
+    ["#/settings/apps", null], ["#/apps", null], ["#/settings/publishing", null], ["#/settings/tokens", null], ["#/settings/api-keys", null],
+    ["#/p/ppq", null], [`#/p/ppq/a/${DOC}`, null], ["#/p/ppq/trash", null], ["#/p/ppq/review", null], ["#/search", null], ["#/projects", null],
+    ["#/workspaces", null], ["#/invite/inv_synthetic", null]];
+  for (const [hash, crumb] of routes) {
+    await page.goto("about:blank"); await page.goto(`${APP}/${hash}`); await page.waitForSelector("#nav a");
+    await page.waitForFunction(() => document.querySelector("#crumbs [aria-current=page]") && !/Loading|Opening/.test(document.querySelector("#crumbs").textContent));
+    const got = await page.evaluate(() => ({ crumb: document.querySelector("#crumbs [aria-current=page]").textContent, notFound: /Page not found/.test(document.querySelector("main").innerText) }));
+    assert.equal(got.notFound, false, `${hash || "(empty)"} still opens its page`);
+    if (crumb) assert.equal(got.crumb, crumb, hash || "(empty)");
+  }
+});
+
+// A shared workspace (invitations exist only there), created once for the tests that need one.
+let WS = null;
+async function sharedWorkspace() {
+  if (WS) return WS;
+  const r = await owner.req("POST", "/api/workspaces", { name: "Prod pass team" });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  return (WS = r.body.id);
+}
+
+test("an invitation that wasn't emailed says so without implying a fault (daily limit or not sent), still as a warning alert", { skip }, async () => {
+  const ws = await sharedWorkspace();
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/workspaces/${ws}`);
+  await page.waitForSelector("#invite-email");
+  // The API reports only email_failed (no reason). This local server has no mail adapter, so answer this one request
+  // as the hosted service does when it didn't email the invitation.
+  const answer = (r) => {
+    if (r.isInterceptResolutionHandled()) return;
+    if (r.method() === "POST" && new URL(r.url()).pathname === `/api/workspaces/${ws}/invites`) return r.respond({ status: 201, contentType: "application/json",
+      body: JSON.stringify({ id: "inv_synthetic", email: "guest@example.test", role: "member", expires_at: new Date(Date.now() + 864e5).toISOString(), accept_url: `${APP}/invite/inv_synthetictoken`, emailed: false, email_failed: true }) });
+    r.continue();
+  };
+  await page.setRequestInterception(true); page.on("request", answer);
+  try {
+    await page.type("#invite-email", "guest@example.test");
+    await page.evaluate(() => document.querySelector("form.invite-form button[type=submit]").click());
+    await page.waitForSelector(".callout.warn[role=alert]");
+    const text = await page.$eval(".callout.warn[role=alert]", (e) => e.textContent);
+    assert.equal(text, "This invitation wasn't emailed (there's a daily limit on invitation emails, or the email couldn't be sent). Copy the link below and send it yourself.");
+    assert.doesNotMatch(await page.evaluate(() => document.querySelector("main").innerText), /We couldn't email/);
+  } finally { page.off("request", answer); await page.setRequestInterception(false); }
+});
+
+test("phone (390x844, touch): text is at least 12px and the star, checkboxes and breadcrumb links have 44x44 hit areas", { skip }, async () => {
+  const key = await owner.req("POST", "/api/api-keys", { label: "Phone check", lifetime_days: 7, projects: [{ project_id: "ppq", access: "read" }] });
+  assert.equal(key.status, 201);
+  await page.setViewport(PHONE_390);
+  const size = (r) => [Math.round(r.width), Math.round(r.height)];
+  const big = ([w, hgt]) => w >= 44 && hgt >= 44;
+  try {
+    // Home: bottom navigation labels and the row's favorite star.
+    await page.goto(`${APP}/#/`);
+    await page.waitForSelector(".home-list li[data-artifact-id] button.favorite");
+    assert.equal(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), true, "touch emulation gives a coarse pointer");
+    const home = await page.evaluate(() => ({
+      nav: [...document.querySelectorAll("#nav a span")].filter((s) => s.getClientRects().length).map((s) => [s.textContent, parseFloat(getComputedStyle(s).fontSize)]),
+      star: document.querySelector(".home-list li[data-artifact-id] button.favorite").getBoundingClientRect().toJSON(),
+      overflow: document.documentElement.scrollWidth - innerWidth,
+    }));
+    assert.ok(home.nav.length >= 4 && home.nav.every(([, px]) => px >= 12), JSON.stringify(home.nav));
+    assert.ok(big(size(home.star)), `star ${size(home.star)}`);
+    assert.ok(home.overflow <= 0);
+    // API keys: the lifetime hint's computed text size (it is shown only when a plan sets a maximum) and every visible checkbox's hit area
+    // (the label around it, which toggles it, or the box itself).
+    const checkboxes = () => page.evaluate(() => [...document.querySelectorAll("main input[type=checkbox]")].filter((c) => c.checkVisibility({ contentVisibilityAuto: true, visibilityProperty: true })).map((c) => {
+      const r = (c.closest("label") || c).getBoundingClientRect();
+      return [(c.closest("label") || c).textContent.trim().slice(0, 40), Math.round(r.width), Math.round(r.height)];
+    }));
+    await page.goto(`${APP}/#/settings/api-keys`);
+    await page.waitForFunction(() => [...document.querySelectorAll(".list li strong")].some((s) => s.textContent === "Phone check"));
+    assert.ok(await page.$eval("small.life-hint", (s) => parseFloat(getComputedStyle(s).fontSize)) >= 12, "API key lifetime hint is at least 12px");
+    const keyBoxes = await checkboxes();
+    assert.ok(keyBoxes.length >= 1 && keyBoxes.every(([, w, hgt]) => w >= 44 && hgt >= 44), JSON.stringify(keyBoxes));
+    await page.goto(`${APP}/#/settings/tokens`);
+    await page.waitForSelector('nav.tabs a[aria-current=page][href="#/settings/tokens"]');
+    await page.waitForFunction(() => document.querySelectorAll("main input[type=checkbox]").length >= 2);
+    const tokenBoxes = await checkboxes();
+    assert.ok(tokenBoxes.length >= 1 && tokenBoxes.every(([, w, hgt]) => w >= 44 && hgt >= 44), JSON.stringify(tokenBoxes));
+    // Breadcrumb links on a document page.
+    await page.goto(`${APP}/#/p/ppq/a/${DOC}`);
+    await page.waitForFunction(() => document.querySelector("#crumbs a")?.textContent === "Prod pass");
+    const crumbs = await page.evaluate(() => [...document.querySelectorAll("#crumbs a")].filter((a) => a.getClientRects().length).map((a) => { const r = a.getBoundingClientRect(); return [a.textContent, Math.round(r.width), Math.round(r.height)]; }));
+    assert.ok(crumbs.length >= 1 && crumbs.every(([, w, hgt]) => w >= 44 && hgt >= 44), JSON.stringify(crumbs));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
+  } finally {
+    assert.equal((await owner.req("POST", `/api/api-keys/${key.body.id}/revoke`, {})).status, 200);
+    await page.setViewport(DESKTOP);
+  }
+});
+
+// In-page confirmation contract for one action (inlineConfirm): opening it fires no native dialog; the box names the
+// action, focus moves to its confirm button; Cancel (and Escape) close it, return focus to the opener and change
+// nothing; confirming performs the action. opener: in-page function returning the button that asks.
+async function confirmsInPage(opener, { title, text, go, unchanged, performed }) {
+  const before = nativeDialogs.length;
+  const open = async () => {
+    const b = await page.evaluateHandle(opener);
+    assert.ok(await b.evaluate((x) => x instanceof HTMLElement), "the opener exists");
+    await b.evaluate((x) => { window.__opener = x; x.click(); });
+    await page.waitForSelector(".inline-confirm button.confirm-go");
+    return page.$eval(".inline-confirm", (box) => ({
+      title: document.getElementById(box.getAttribute("aria-labelledby"))?.textContent,
+      text: document.getElementById(box.getAttribute("aria-describedby"))?.textContent,
+      buttons: [...box.querySelectorAll("button")].map((x) => x.textContent),
+      focused: document.activeElement === box.querySelector("button.confirm-go"),
+    }));
+  };
+  const closed = async () => {
+    await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
+    assert.equal(await page.evaluate(() => document.activeElement === window.__opener), true, "focus returns to the opener");
+    await unchanged();
+  };
+  const box = await open();
+  assert.equal(box.title, title); assert.equal(box.text, text);
+  assert.deepEqual(box.buttons, [go, "Cancel"]);
+  assert.equal(box.focused, true, "focus moves to the confirm button");
+  await page.evaluate(() => [...document.querySelectorAll(".inline-confirm button")].find((x) => x.textContent === "Cancel").click());
+  await closed();
+  await open();
+  await page.keyboard.press("Escape");
+  await closed();
+  await open();
+  await page.click(".inline-confirm button.confirm-go");
+  await performed();
+  assert.deepEqual(nativeDialogs.slice(before), [], "no native dialog");
+}
+
+test("Move to trash (document Details) asks in the page", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Trash me", body: "x" })).body.artifact_id;
+  const trashed = async () => (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).status === 404;
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".preview");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  await confirmsInPage(() => [...document.querySelectorAll(".below button")].find((x) => x.textContent === "Move to trash"), {
+    title: "Move \u201CTrash me\u201D to trash?", text: "History is kept and it can be restored.", go: "Move to trash",
+    unchanged: async () => assert.equal(await trashed(), false, "not trashed"),
+    performed: async () => { await page.waitForFunction(() => /\/trash$/.test(location.hash)); assert.equal(await trashed(), true); },
+  });
+});
+
+test("Revoke an API key and an agent token ask in the page", { skip }, async () => {
+  const k = (await owner.req("POST", "/api/api-keys", { label: "Revoke me", lifetime_days: 7, projects: [{ project_id: "ppq", access: "read" }] })).body;
+  const keyStatus = async () => (await owner.req("GET", "/api/api-keys")).body.keys.find((x) => x.id === k.id).status;
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/settings/api-keys`);
+  await page.waitForFunction(() => [...document.querySelectorAll(".list li strong")].some((s) => s.textContent === "Revoke me"));
+  await confirmsInPage(() => [...[...document.querySelectorAll(".list li")].find((l) => l.querySelector("strong")?.textContent === "Revoke me").querySelectorAll("button")].find((x) => x.textContent === "Revoke"), {
+    title: "Revoke \u201CRevoke me\u201D?", text: "Anything using it loses access immediately.", go: "Revoke",
+    unchanged: async () => assert.equal(await keyStatus(), "active"),
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent.includes("Revoked Revoke me")); assert.equal(await keyStatus(), "revoked"); },
+  });
+  const g = await owner.req("POST", "/api/projects/ppq/grants", { label: "Token me", can_write: false, ttl_hours: 24 });
+  assert.equal(g.status, 201, JSON.stringify(g.body));
+  const grantStatus = async () => (await owner.req("GET", "/api/access")).body.grants.find((x) => x.label === "Token me").status;
+  await page.goto(`${APP}/#/settings/tokens`);
+  await page.waitForFunction(() => [...document.querySelectorAll(".list li strong")].some((s) => s.textContent === "Token me"));
+  await confirmsInPage(() => [...document.querySelectorAll(".list li")].find((l) => l.querySelector("strong")?.textContent === "Token me").querySelector("button.danger"), {
+    title: "Revoke \u201CToken me\u201D?", text: "Anything using it loses access immediately.", go: "Revoke",
+    unchanged: async () => assert.equal(await grantStatus(), "active"),
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent.includes("Revoked Token me")); assert.equal(await grantStatus(), "revoked"); },
+  });
+});
+
+test("Cancel invitation asks in the page", { skip }, async () => {
+  const ws = await sharedWorkspace();
+  assert.equal((await owner.req("POST", `/api/workspaces/${ws}/invites`, { email: "pending@example.test", role: "viewer" })).status, 201);
+  const pending = async () => (await owner.req("GET", `/api/workspaces/${ws}/members`)).body.invites.some((i) => i.email === "pending@example.test");
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/workspaces/${ws}`);
+  await page.waitForFunction(() => [...document.querySelectorAll('ul[aria-label="Pending invitations"] li strong')].some((s) => s.textContent === "pending@example.test"));
+  await confirmsInPage(() => [...document.querySelectorAll('ul[aria-label="Pending invitations"] li')].find((l) => l.querySelector("strong")?.textContent === "pending@example.test").querySelector("button"), {
+    title: "Cancel the invitation for pending@example.test?", text: "The link you sent stops working.", go: "Cancel invitation",
+    unchanged: async () => assert.equal(await pending(), true),
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent.includes("Invitation cancelled")); assert.equal(await pending(), false); },
+  });
+});
+
+test("Require review, Stop requiring review and Reject a proposal ask in the page", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Reviewed", body: "# Reviewed\n\none\n" })).body.artifact_id;
+  const mode = async () => (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact.review?.mode ?? "off";
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".rv-docmode:not([hidden])");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  await page.click('.rv-docmode input[value="required"]');
+  await confirmsInPage(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting"), {
+    title: "Require review?", text: "Version 1 counts as reviewed; later edits by apps and agents wait for approval.", go: "Require review",
+    unchanged: async () => assert.equal(await mode(), "off"),
+    performed: async () => { await page.waitForFunction(() => /Review is now required/i.test(document.querySelector(".rv-docmode").textContent)); assert.equal(await mode(), "required"); },
+  });
+  // An agent proposes an edit (review is required): reject it from the review screen.
+  const agent = await h.connectMcpAgent({ ppq: "write" }, { clientName: "Prod pass agent" });
+  const s = await agent.call("save_markdown", { project_id: "ppq", artifact_id: id, expected_revision: 1, body: "# Reviewed\n\none\ntwo\n", change_note: "Second line", idempotency_key: "pp-" + Date.now() });
+  assert.equal(s.data.status, "pending_review", JSON.stringify(s.data));
+  const status = async () => (await owner.req("GET", `/api/projects/ppq/proposals/${s.data.proposal_id}`)).body.proposal.status;
+  await page.goto(`${APP}/#/p/ppq/review/${s.data.proposal_id}`);
+  await page.waitForSelector(".rv-decide");
+  await confirmsInPage(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject"), {
+    title: "Reject this proposal?", text: "You can add a note for Prod pass agent first.", go: "Reject",
+    unchanged: async () => assert.equal(await status(), "pending"),
+    performed: async () => { await page.waitForFunction(() => /\/review$/.test(location.hash)); assert.equal(await status(), "rejected"); },
+  });
+  // Turning review off again asks too.
+  await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".rv-docmode:not([hidden])");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  await page.click('.rv-docmode input[value="off"]');
+  await confirmsInPage(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting"), {
+    title: "Stop requiring review?", text: "Edits by apps and agents will go live without approval; edits already waiting stay pending.", go: "Stop requiring review",
+    unchanged: async () => assert.equal(await mode(), "required"),
+    performed: async () => { await page.waitForFunction(() => /Review is now off/i.test(document.querySelector(".rv-docmode").textContent)); assert.equal(await mode(), "off"); },
+  });
+});
+
+test("Stop keeping a project offline asks in the page", { skip }, async () => {
+  await page.setViewport(DESKTOP);
+  await page.goto(`${APP}/#/p/ppq`); await page.waitForSelector(".list li");
+  const keepBtn = () => [...document.querySelectorAll(".page-head button")].find((x) => /Keep offline|Kept offline/.test(x.textContent));
+  await (await page.evaluateHandle(keepBtn)).evaluate((b) => b.click());
+  // The finished state, not the interim "Saving this project for offline use…": the button stays disabled (clicks do
+  // nothing) until the copies are saved.
+  await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => /^Saved \d+ items? for offline use/.test(m.textContent))
+    && [...document.querySelectorAll(".page-head button")].some((x) => /Kept offline/.test(x.textContent) && !x.disabled));
+  // Whether the project is kept offline on this device, read from the app's IndexedDB store.
+  const kept = () => page.evaluate(() => new Promise((res, rej) => {
+    const r = indexedDB.open("al-offline", 1);
+    r.onsuccess = () => { const g = r.result.transaction("projects").objectStore("projects").get("ppq"); g.onsuccess = () => { r.result.close(); res(!!g.result); }; g.onerror = () => rej(g.error); };
+    r.onerror = () => rej(r.error);
+  }));
+  assert.equal(await kept(), true);
+  await confirmsInPage(keepBtn, {
+    title: "Stop keeping this project offline?", text: "Saved copies stay on this device until removed or expired (Settings → Offline).", go: "Stop keeping offline",
+    unchanged: async () => { assert.equal(await kept(), true); assert.match(await page.evaluate(() => [...document.querySelectorAll(".page-head button")].find((x) => /Kept offline/.test(x.textContent))?.textContent || ""), /Kept offline/); },
+    performed: async () => { await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => /No longer kept offline/.test(m.textContent))); assert.equal(await kept(), false); },
+  });
+});
+
+test("Search counts results in the singular for one ('1 result shown') and the plural otherwise, with and without the some-words prefix", { skip }, async () => {
+  for (const [title, body] of [["Zephyrine one", "quillwort marmalade"], ["Zephyrine two", "quillwort"], ["Zephyrine three", "quillwort"]])
+    assert.equal((await owner.req("POST", "/api/projects/ppq/artifacts", { title, body })).status, 201);
+  await page.setViewport(DESKTOP);
+  const search = async (q) => {
+    await page.goto("about:blank"); await page.goto(`${APP}/#/search`);
+    await page.waitForSelector("input[name=query]");
+    await page.type("input[name=query]", q); await page.keyboard.press("Enter");
+    await page.waitForFunction(() => /shown|No matches/.test(document.querySelector("[role=status]")?.textContent || ""));
+    return page.$eval("[role=status]", (s) => s.textContent);
+  };
+  // The search index may take a moment after the writes: wait on the condition, not a fixed sleep.
+  const until = async (q, re) => { for (const end = Date.now() + 20000; ;) { const t = await search(q); if (re.test(t) || Date.now() > end) return t; } };
+  assert.equal(await until("marmalade", /1 result/), "1 result shown");
+  assert.equal(await until("quillwort", /3 results/), "3 results shown");
+  assert.equal(await until("marmalade nonexistentwordzz", /some of them/), "Nothing has all of those words. Showing documents with some of them: 1 result shown");
+});
+
+// Status pages (oauth/server.js statusPage): the centered action link keeps the card's bottom padding under it; the
+// consent page's sticky footer bar still reaches the card's bottom edge.
+test("status pages: space under the centered action (Page not found, and a sign-in status page); the consent page's sticky bar still meets the card's bottom", { skip }, async () => {
+  const { loadWorker } = await import("./load-worker.mjs");
+  const { statusPage } = await loadWorker({ "oauth/server.js": ["statusPage"] });
+  // A second status page with an action, rendered by the real code (the same one sign-in uses for "Check your email").
+  const otherHtml = await statusPage("Check your email", "If there's an account for that address, we've sent a link.", { icon: "check", actions: [{ href: "/", label: "Back to sign in", primary: true }] }).text();
+  const app = await h.registerApp({ display_name: "Bar check", redirect_uris: ["http://localhost:5173/cb"], origins: ["http://localhost:5173"] });
+  const { consentHtml } = await h.authorize(app, {}, { stopAtConsent: true });
+  assert.match(consentHtml, /<div class="bar">/, "the consent page has the sticky bar");
+  const gap = () => page.evaluate(() => {
+    const card = document.querySelector("main.card").getBoundingClientRect(), a = document.querySelector(".bar.center a").getBoundingClientRect();
+    return Math.round(card.bottom - a.bottom);
+  });
+  const p2 = await browser.newPage();
+  try {
+    for (const vp of [{ width: 1280, height: 900 }, PHONE_390]) {
+      await page.setViewport(vp); await p2.setViewport(vp);
+      const r = await page.goto(`${APP}/definitely-not-here`, { waitUntil: "load" });
+      assert.equal(r.status(), 404);
+      assert.equal(await page.$eval(".bar.center a", (a) => a.textContent), "Go to Agent Library");
+      const g1 = await gap(); assert.ok(g1 >= 16, `${vp.width}: Page not found link is ${g1}px above the card's bottom`);
+      await page.setContent(otherHtml, { waitUntil: "load" });
+      const g2 = await gap(); assert.ok(g2 >= 16, `${vp.width}: status page link is ${g2}px above the card's bottom`);
+      await p2.setContent(consentHtml, { waitUntil: "load" });
+      const sticky = await p2.evaluate(() => {
+        // Scrolled to the end, so a card taller than the viewport shows its real bottom edge.
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        const bar = [...document.querySelectorAll(".bar")].find((b) => !b.classList.contains("center")), card = bar.closest(".card").getBoundingClientRect(), b = bar.getBoundingClientRect();
+        return { pos: getComputedStyle(bar).position, cardPad: getComputedStyle(bar.closest(".card")).paddingBottom, gap: Math.round(card.bottom - b.bottom) };
+      });
+      assert.equal(sticky.pos, "sticky"); assert.equal(sticky.cardPad, "0px");
+      assert.ok(sticky.gap <= 1, `${vp.width}: the sticky bar is ${sticky.gap}px above the card's bottom`);
+    }
+  } finally { await p2.close(); await page.setViewport(DESKTOP); }
+});

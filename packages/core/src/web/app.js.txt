@@ -362,6 +362,7 @@ function setCrumbs(items) {
 // ---------- primary navigation (sidebar on desktop, bottom tab bar on mobile) ----------
 var NAV = [["home", "Home", "#/", "home"], ["projects", "Projects", "#/projects", "folder"], ["workspaces", "Workspaces", "#/workspaces", "users", "Spaces"], ["connections", "Connections", "#/settings/apps", "plug", "Apps"], ["settings", "Settings", "#/settings/account", "settings"]];
 function navSection() {
+  if (routeNotFound) return null;
   var p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (p[0] === "projects" || p[0] === "p") return "projects";
   if (p[0] === "workspaces" || p[0] === "invite") return "workspaces";
@@ -505,9 +506,13 @@ var projectAccess = {};
 var projectPaths = {};
 function noteProjects(list) { (list || []).forEach(function (p) { if (p.path) projectPaths[p.id] = p.path; projectTitles[p.id] = p.title; projectAccess[p.id] = { role: p.role || "owner", can_write: p.can_write !== false, workspace_id: p.workspace_id, read_only_reason: p.read_only_reason || null }; }); }
 function canWrite(pid) { var a = projectAccess[pid]; return !a || a.can_write; }
+// One /api/projects request at a time: callers that need access at once (a view and its upload help) share it.
+var projectAccessLoad = null;
 async function ensureProjectAccess(pid) {
   if (projectAccess[pid]) return projectAccess[pid];
-  try { noteProjects((await api("GET", "/api/projects")).projects); } catch (e) {}
+  if (!projectAccessLoad) projectAccessLoad = api("GET", "/api/projects").then(function (r) { noteProjects(r.projects); }, function () {})
+    .then(function () { projectAccessLoad = null; });
+  await projectAccessLoad;
   return projectAccess[pid] || null;
 }
 // Unsaved text from before access became view-only: readable, copyable, discardable; never saved.
@@ -536,6 +541,7 @@ function projCrumbs(pid, extra) {
 
 function route() {
   runCleanups(false);
+  routeNotFound = false;
   var t = document.querySelector(".toast"); if (t) t.hidden = true;
   focusMain();
   var p = location.hash.replace(/^#\/?/, "").replace(/\?.*$/, "").split("/").filter(Boolean).map(decodeURIComponent);
@@ -565,7 +571,16 @@ function route() {
   if (p[0] === "workspaces" && p[1]) return viewWorkspace(p[1]);
   if (p[0] === "workspaces") return viewWorkspaces();
   if (p[0] === "invite") return viewInvite(p[1] || "");
-  return viewHome();
+  // Home: "#/", "", a non-route fragment (the skip link's "#app") and the sign-up/reset links a signed-in person lands on.
+  if (!p.length || location.hash.indexOf("#/") !== 0 || PW_MODES["#/" + p.join("/")]) return viewHome();
+  return viewNotFound();
+}
+// A mistyped or stale in-app address: say so instead of showing Home as if it had worked. No sidebar item is current.
+var routeNotFound = false;
+function viewNotFound() {
+  routeNotFound = true;
+  shell([{ t: "Home", href: "#/" }, { t: "Page not found" }], stateBox("", "search", "Page not found",
+    "There's nothing at this address in your library. The link may be mistyped or out of date.", h("a", { class: "btn secondary", href: "#/" }, icon("home"), "Go to Home")));
 }
 
 // "#/p/<workspace>%2F<project>/…" (from an address link): find the project's id among the projects this person can
@@ -1080,7 +1095,8 @@ async function viewWorkspace(id) {
       d.invites.forEach(function (i) {
         pending.append(h("li", null, h("div", { class: "grow" }, h("strong", { text: i.email }), h("small", { class: "muted", text: ROLE_LABEL[i.role] + " · expires " + fmtDate(i.expires_at) })),
           h("button", { type: "button", class: "danger secondary", onclick: async function (e) {
-            if (!confirm("Cancel the invitation for " + i.email + "? The link you sent stops working.")) return;
+            var b = e.currentTarget;
+            if (!await inlineConfirm(b, b, "Cancel the invitation for " + i.email + "?", "The link you sent stops working.", "Cancel invitation")) return;
             e.target.disabled = true;
             try { await api("POST", "/api/workspaces/" + enc(id) + "/invites/" + enc(i.id) + "/revoke", {}); toast("Invitation cancelled"); focusAfter = "h2#pending-h"; load(); }
             catch (err) { sectionErr(invMsg, err); e.target.disabled = false; }
@@ -1279,13 +1295,15 @@ function projectDeleteZone(pid, msg) {
 }
 // Shown once after creating an invitation. Like secretBox: copy can fail (plain HTTP, denied permission).
 function inviteLinkBox(box, r, onDone) {
-  // Hosted emails the link; the page says whether that worked, and always offers the link too.
+  // Hosted emails the link; the page says whether that worked, and always offers the link too. email_failed carries no
+  // reason (the hosted service also stops emailing after a daily number of invitations to one address), so the
+  // message doesn't claim a fault.
   var until = new Date(r.expires_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   var rules = "It works once, only for someone signed in as " + r.email + ", until " + until + ". You won't see it again.";
   var first = r.emailed ? "We've emailed this invitation to " + r.email + ". You can also send the link yourself."
     : r.email_failed ? "" : "Send this link to " + r.email + ".";
   var note = h("span", { class: "muted small", id: "invite-link-note" }, first, first ? h("br") : null, rules);
-  var failed = r.email_failed ? h("div", { class: "callout warn", role: "alert", style: "margin:8px 0" }, icon("alert"), h("div", { text: "We couldn't email this invitation. Copy the link below and send it yourself." })) : null;
+  var failed = r.email_failed ? h("div", { class: "callout warn", role: "alert", style: "margin:8px 0" }, icon("alert"), h("div", { text: "This invitation wasn't emailed (there's a daily limit on invitation emails, or the email couldn't be sent). Copy the link below and send it yourself." })) : null;
   var link = h("input", { class: "token", type: "text", readOnly: true, value: r.accept_url, "aria-label": "Invitation link", "aria-describedby": "invite-link-note" });
   box.replaceChildren(h("p", null, h("strong", { text: "Invitation for " + r.email + " (" + ROLE_LABEL[r.role] + ")" }), h("br"), failed, note), link,
     h("div", { class: "row" }, h("button", { type: "button", onclick: function () {
@@ -1386,7 +1404,7 @@ async function viewSearch() {
           !r.indexed_body ? h("p", { class: "muted small", text: "Title match only · No indexed body" }) : null));
       });
       cursor = result.next_cursor; more.hidden = !result.has_more;
-      status.textContent = list.children.length ? (requested.some ? "Nothing has all of those words. Showing documents with some of them: " : "") + list.children.length + " results shown" + (result.has_more ? " · More available" : "") : "No matches. Try other words or choose another project.";
+      status.textContent = list.children.length ? (requested.some ? "Nothing has all of those words. Showing documents with some of them: " : "") + list.children.length + (list.children.length === 1 ? " result shown" : " results shown") + (result.has_more ? " · More available" : "") : "No matches. Try other words or choose another project.";
     } catch (e) {
       if (!alive || my !== seq) return;
       status.textContent = "Search couldn't load. " + (e.message || "Try again.");
@@ -1844,7 +1862,8 @@ async function viewProposal(pid, prp) {
     function closeEditor() { editArea.hidden = true; editBtn.hidden = false; approve.hidden = false; reject.hidden = false; decideCard.classList.remove("editing"); editBtn.focus(); }
     async function send(decision, edited) {
       if (busy) return;
-      if (decision === "reject" && !confirm("Reject this proposal?" + (note.value.trim() ? " " + p.who + " will see your note." : " You can add a note for " + p.who + " first."))) return;
+      if (decision === "reject" && !await inlineConfirm(reject, reject.closest(".row") || reject, "Reject this proposal?", note.value.trim() ? p.who + " will see your note." : "You can add a note for " + p.who + " first.", "Reject")) return;
+      if (busy) return;
       var req = { decision: decision, note: note.value.trim() || undefined };
       if (edited) {
         if (editor) { req.body = editor.value; req.expected_revision = p.is_new ? 0 : p.current_revision; }
@@ -1955,8 +1974,11 @@ function rvDocumentUi(A, pid, aid, details, reload) {
   var rmsg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
   var save = h("button", { type: "button", hidden: true, onclick: async function () {
     var want = picked();
-    if (want === "required" && !confirm("Require review? Version " + A.rev + " counts as reviewed; later edits by apps and agents wait for approval.")) return;
-    if (cur === "required" && want !== "required" && !confirm("Stop requiring review? Edits by apps and agents will go live without approval; edits already waiting stay pending.")) return;
+    var row = save.closest(".row") || save;
+    if (want === "required" && !await inlineConfirm(save, row, "Require review?", "Version " + A.rev + " counts as reviewed; later edits by apps and agents wait for approval.", "Require review")) return;
+    if (cur === "required" && want !== "required" && !await inlineConfirm(save, row, "Stop requiring review?", "Edits by apps and agents will go live without approval; edits already waiting stay pending.", "Stop requiring review")) return;
+    // The choice may have changed while the confirmation was open: save only what was confirmed.
+    if (picked() !== want) return;
     save.disabled = true;
     try {
       var r = await api("PUT", A.base + "/review-mode", { mode: want, expected_revision: A.rev });
@@ -2796,15 +2818,18 @@ function dataFilesEnabled(pid) {
     .then(function () { dataFilesOn = true; return true; }, function (e) { if (e.status === 404 || e.status === 400) return false; delete dataFilesP[pid]; return null; });
   return dataFilesP[pid];
 }
-// accept: "all" (new items: media, PDF, CSV, JSON), "binary" (replace a media/PDF file), "csv" or "json" (replace a data file).
+// accept: "all" (new items: any file; media, PDF, CSV and JSON are previewed, anything else is kept as a download),
+// "binary" (replace a media/PDF file), "csv" or "json" (replace a data file). A new upload has no type filter: the server
+// accepts any file (other types are stored as application/octet-stream, download-only), and on phones an accept list
+// hides every other file from the picker.
 function uploadForm(pid, target, onDone, accept, folderId) {
   accept = accept || "binary";
   var msg = h("p", { class: "msg", role: "status" });
-  var file = h("input", { type: "file", "aria-label": "File to upload", accept: accept === "all" ? BINARY_ACCEPT + "," + DATA_ACCEPT.csv + "," + DATA_ACCEPT.json : accept === "binary" ? BINARY_ACCEPT : DATA_ACCEPT[accept] });
+  var file = h("input", { type: "file", "aria-label": "File to upload", accept: accept === "all" ? null : accept === "binary" ? BINARY_ACCEPT : DATA_ACCEPT[accept] });
   var title = target ? null : h("input", { type: "text", placeholder: "Title (defaults to file name)", "aria-label": "Title", maxLength: 200 });
   var btn = h("button", { type: "submit" }, target ? "Upload new version" : "Upload");
   var keys = {}, dataOff = false;
-  if (accept === "all") dataFilesEnabled(pid).then(function (on) { if (on === false) { dataOff = true; file.accept = BINARY_ACCEPT; } });
+  if (accept === "all") dataFilesEnabled(pid).then(function (on) { if (on === false) dataOff = true; });
   var form = h("form", { class: "row", onsubmit: async function (e) {
     e.preventDefault();
     var f = file.files && file.files[0];
@@ -2994,23 +3019,26 @@ async function viewList(pid, trash, fid) {
     // The file size limit is the workspace plan's (usage endpoint: file_bytes); without it, no number.
     var upHelp = h("p", { class: "muted small" }), fileMax = null, dataOn = true;
     function drawUpHelp() {
-      upHelp.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM) or PDF" + (fileMax ? ", up to " + fmtBytes(fileMax).replace(".0 ", " ") : "") + "." + (dataOn ? " CSV or JSON data files (UTF-8), up to 10 MB." : "");
+      upHelp.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM), PDF or other files" + (fileMax ? ", up to " + fmtBytes(fileMax).replace(".0 ", " ") : "") + ". Other file types are kept as downloads (not previewed)." + (dataOn ? " CSV or JSON data files (UTF-8), up to 10 MB." : "");
     }
     drawUpHelp();
     dataFilesEnabled(pid).then(function (on) { if (on === false) { dataOn = false; drawUpHelp(); } });
-    var upWs = projectAccess[pid] && projectAccess[pid].workspace_id;
-    if (upWs) api("GET", "/api/workspaces/" + enc(upWs) + "/usage", undefined, { noAuthRedirect: true })
-      .then(function (u) { fileMax = u && u.file_bytes && u.file_bytes.limit; drawUpHelp(); }, function () {});
+    // The project's workspace may not be known yet (a direct link or reload opens this view first): wait for it.
+    ensureProjectAccess(pid).then(function (acc) {
+      var upWs = acc && acc.workspace_id;
+      if (upWs) return api("GET", "/api/workspaces/" + enc(upWs) + "/usage", undefined, { noAuthRedirect: true })
+        .then(function (u) { fileMax = u && u.file_bytes && u.file_bytes.limit; drawUpHelp(); });
+    }).catch(function () {});
     var upload = h("div", { class: "card", hidden: true }, upHelp, uploadForm(pid, null, function () { load(true); }, "all", fid));
     var keepBtn = h("button", { type: "button", class: "ghost", title: "Save every document and file in this project on this device, and keep them up to date" }, icon("offline"), "Keep offline");
     OFF.get("projects", pid).then(function (p) { if (p) { keepBtn.classList.add("on"); keepBtn.lastChild.textContent = "Kept offline"; } }).catch(function () {});
     keepBtn.addEventListener("click", async function () {
+      // Asked before the button is disabled, so Cancel and Escape can return focus to it.
+      if (keepBtn.classList.contains("on") && !await inlineConfirm(keepBtn, keepBtn, "Stop keeping this project offline?", "Saved copies stay on this device until removed or expired (Settings → Offline).", "Stop keeping offline")) return;
       keepBtn.disabled = true;
       try {
         if (keepBtn.classList.contains("on")) {
-          if (confirm("Stop keeping this project offline? Saved copies stay on this device until removed or expired (Settings → Offline).")) {
-            await OFF.del("projects", pid); keepBtn.classList.remove("on"); keepBtn.lastChild.textContent = "Keep offline"; showMsg(msg, "No longer kept offline.", true);
-          }
+          await OFF.del("projects", pid); keepBtn.classList.remove("on"); keepBtn.lastChild.textContent = "Keep offline"; showMsg(msg, "No longer kept offline.", true);
         } else {
           showMsg(msg, "Saving this project for offline use…", true);
           await OFF.put("projects", { pid: pid, title: projectTitles[pid] || pid, added_at: Date.now(), last_used: Date.now() });
@@ -3324,7 +3352,8 @@ async function viewTokens() {
           h("small", { class: "muted", text: "Created " + fmtDate(g.created_at) + (g.status === "active" ? " · expires " + fmtDate(g.expires_at) : "") })),
         statusBadge(g.status));
       if (g.status === "active") li.append(h("button", { type: "button", class: "danger", onclick: async function (e) {
-        if (!confirm("Revoke \"" + g.label + "\"? Anything using it loses access immediately.")) return;
+        var b = e.currentTarget;
+        if (!await inlineConfirm(b, b, "Revoke \u201C" + g.label + "\u201D?", "Anything using it loses access immediately.", "Revoke")) return;
         e.target.disabled = true;
         try { await api("PATCH", "/api/projects/" + enc(g.project_id) + "/grants/" + enc(g.id), { revoke: true }); toast("Revoked " + g.label); load(); }
         catch (err) { showErr(msg, err); e.target.disabled = false; }
@@ -3605,7 +3634,8 @@ async function viewApiKeys() {
                 h("button", { type: "button", class: "secondary", onclick: function () { editHost.hidden = true; } }, "Cancel")));
           } }, "Projects"),
           h("button", { type: "button", class: "danger", onclick: async function (e) {
-            if (!confirm("Revoke \"" + k.label + "\"? Anything using it loses access immediately.")) return;
+            var b = e.currentTarget;
+            if (!await inlineConfirm(b, b.closest(".row") || b, "Revoke \u201C" + k.label + "\u201D?", "Anything using it loses access immediately.", "Revoke")) return;
             e.target.disabled = true;
             try { await api("POST", "/api/api-keys/" + enc(k.id) + "/revoke", {}); toast("Revoked " + k.label); load(); }
             catch (err) { showErr(msg, err); e.target.disabled = false; }
@@ -3732,8 +3762,9 @@ async function viewArtifact(pid, aid, initialTab) {
       h("button", { type: "button", onclick: function () {
         patchMeta({ ...(fDescription ? { template_description: fDescription.value } : {}), title: fTitle.value.trim(), folder: fFolder.value.trim(), tags: fTags.value.split(",").map(function (s) { return s.trim(); }).filter(Boolean) }, "Details saved.");
       } }, "Save details"),
-      h("button", { type: "button", class: "danger", onclick: async function () {
-        if (!confirm("Move \"" + A.meta.title + "\" to trash? History is kept and it can be restored.")) return;
+      h("button", { type: "button", class: "danger", onclick: async function (e) {
+        var b = e.currentTarget;
+        if (!await inlineConfirm(b, b.closest(".row") || b, "Move \u201C" + A.meta.title + "\u201D to trash?", "History is kept and it can be restored.", "Move to trash")) return;
         if (A.flush) await A.flush();
         var r = await patchMeta({ trashed: true }, "Moved to trash.");
         if (r) location.hash = "#/p/" + enc(pid) + "/trash";

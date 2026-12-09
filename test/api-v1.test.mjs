@@ -375,11 +375,13 @@ test("browser: create multi-project key (shown once), expiry visible, replace + 
     await page.screenshot({ path: "tmp/test-evidence/ui-api-keys-replaced.png", fullPage: true });
     assert.equal((await call("GET", "/v1/projects", { token: secret })).status, 200);
     // Revoke the old one through the UI.
-    page.once("dialog", (d) => d.accept());
     await page.evaluate(() => {
       const li = [...document.querySelectorAll("li")].find((l) => l.innerText.includes("Muse (browser)") && l.innerText.includes("expires in 7 days") && !l.innerText.includes("replacement key"));
       [...li.querySelectorAll("button")].find((b) => b.textContent === "Revoke").click();
     });
+    // Revoking asks in the page (not a native dialog).
+    await page.waitForSelector(".inline-confirm button.confirm-go");
+    await page.click(".inline-confirm button.confirm-go");
     await page.waitForFunction(() => document.querySelector(".toast") && document.querySelector(".toast").innerText.includes("Revoked"));
     assert.equal((await call("GET", "/v1/projects", { token: secret })).status, 401);
     assert.equal((await call("GET", "/v1/projects", { token: second })).status, 200);

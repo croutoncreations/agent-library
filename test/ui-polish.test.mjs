@@ -316,11 +316,13 @@ test("browser: account menu -> Connected apps and Agent tokens (advanced); revok
   await Promise.all([page.waitForFunction(() => location.hash === "#/settings/tokens"), page.evaluate(() => [...document.querySelectorAll(".menu a")].find((a) => a.textContent.includes("Agent tokens")).click())]);
   await page.waitForFunction(() => document.body.innerText.includes("agent-reader"));
   await page.screenshot({ path: "tmp/test-evidence/ui-tokens.png", fullPage: true });
-  page.once("dialog", (d) => d.accept());
   await page.evaluate(() => {
     const li = [...document.querySelectorAll(".list li")].find((l) => l.innerText.includes("agent-reader"));
     li.querySelector("button.danger").click();
   });
+  // Revoking asks in the page (not a native dialog).
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  await page.click(".inline-confirm button.confirm-go");
   await page.waitForFunction(() => document.querySelector(".toast") && document.querySelector(".toast").textContent.includes("Revoked agent-reader"));
   const r = await h.req("GET", "/api/access");
   assert.equal(r.body.grants.find((g) => g.label === "agent-reader").status, "revoked");

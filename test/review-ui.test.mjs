@@ -50,8 +50,11 @@ test("Chrome: Home hides Needs review when empty and shows it when an edit waits
     await page.click('.rv-docmode input[value="required"]');
     assert.equal(await page.evaluate(() => /Edits by apps and agents wait for approval/.test(document.querySelector(".rv-docmode").textContent)), true);
     assert.equal((await owner.req("GET", base + "/artifacts/" + doc)).body.artifact.review, undefined, "choosing alone saves nothing");
-    let asked = ""; page.once("dialog", (d) => { asked = d.message(); d.accept(); });
+    // Saving asks in the page (an in-page confirmation, not a native dialog) and says what it means first.
     await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((b) => b.textContent === "Save review setting").click());
+    await page.waitForSelector(".rv-docmode .inline-confirm button.confirm-go");
+    const asked = await page.$eval(".rv-docmode .inline-confirm", (b) => b.textContent);
+    await page.click(".rv-docmode .inline-confirm button.confirm-go");
     // Intermittent on CI (the PUT answers 200, yet neither the message nor the chip appears): on a timeout, record what the
     // page shows and any page errors instead of only "30000ms exceeded", so the cause can be found.
     await page.waitForFunction(() => /Review is now required/i.test(document.querySelector(".rv-docmode")?.textContent || "") || /Review required/.test(document.querySelector(".rv-chip")?.textContent || ""))
@@ -190,9 +193,10 @@ test("Chrome: Home hides Needs review when empty and shows it when an edit waits
     assert.equal(await clear(), true, "decision bar clears the tab bar on a phone");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, "review screen fits a phone");
     await shot(page, "proposal-mobile");
-    page.once("dialog", (d) => d.accept());
     await page.type('[aria-label="Review note"]', "Not this");
     await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((b) => b.textContent.trim() === "Reject").click());
+    await page.waitForSelector(".rv-decide .inline-confirm button.confirm-go");
+    await page.evaluate(() => document.querySelector(".rv-decide .inline-confirm button.confirm-go").click());
     await page.waitForFunction(() => location.hash.endsWith("/review"));
     assert.equal((await agent.call("read_proposal", { project_id: P, proposal_id: s3.data.proposal_id })).data.review.note, "Not this");
     // Project Review tab: empty state and the default for new documents.
