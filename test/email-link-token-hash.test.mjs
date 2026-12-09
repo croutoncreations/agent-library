@@ -392,3 +392,19 @@ test("a signed-in person's new sign-in attempt whose provider callback carries a
   assert.equal(r.status, 401);
   assert.match(await r.text(), /This sign-in link has expired/);
 });
+
+test("consent page: a used or foreign sign-in link gets the same true page (no 'not started in this browser'), and no signed-in shortcut", async () => {
+  const t = setup();
+  const state = await t.consentLink("cxtwice@example.test");
+  const link = `/callback?state=${state}&token_hash=pkce_cxtwiceexampletest`;
+  assert.equal((await t.mcp(link)).status, 200);
+  for (const jar of ["same", "other"]) {
+    if (jar === "other") t.mjar.clear();
+    const r = await t.mcp(link);
+    assert.equal(r.status, 400, jar);
+    const html = (await r.text()).replace(/&#39;/g, "'");
+    assert.doesNotMatch(html, /not started in this browser|different browser session/, jar);
+    assert.match(html, /different browser, may have expired, or was already used/, jar);
+  }
+  assert.equal(t.calls.length, 1);
+});
