@@ -564,7 +564,11 @@ function unsavedDraftBox(text, onDiscard) {
     h("p", { class: "muted small", text: "You now have view-only access. Copy your text to keep it." }), area,
     h("div", { class: "row" },
       h("button", { type: "button", onclick: function () { copyText(text, msg); } }, "Copy text"),
-      h("button", { type: "button", class: "secondary", onclick: function () { if (confirm("Discard your unsaved text?")) { onDiscard(); box.remove(); } } }, "Discard")), msg);
+      h("button", { type: "button", class: "secondary", onclick: async function (e) {
+        var b = e.currentTarget;
+        if (!await inlineConfirm(b, b.closest(".row") || b, "Discard your unsaved text?", "It is removed from this browser and can't be recovered. Copy it first to keep it.", "Discard text")) return;
+        onDiscard(); box.remove();
+      } }, "Discard")), msg);
   return box;
 }
 // For people with view-only access: remove write controls (marked data-write) and say why, once per view.
@@ -1080,11 +1084,14 @@ async function viewWorkspace(id) {
         sel.addEventListener("change", function () { save.hidden = sel.value === m.role; });
         save.addEventListener("click", async function () {
           var next = sel.value;
-          var q = next === "owner" ? "Make " + m.label + " an owner? Owners can rename or delete the workspace and remove other owners, including you."
-            : next === "admin" ? "Make " + m.label + " an admin? Admins can manage members, projects and every agent connection in this workspace."
-            : m.me ? "Change your own role to " + ROLE_LABEL[next] + "? You may lose access to settings here."
-            : ROLE_RANK_UI[next] < ROLE_RANK_UI[m.role] ? "Change " + m.label + " to " + ROLE_LABEL[next] + "? Agents they connected lose the extra access on their next request." : null;
-          if (q && !confirm(q)) return;
+          // [title, explanation, confirm label] for the changes that ask first; others save at once.
+          var q = next === "owner" ? ["Make " + m.label + " an owner?", "Owners can rename or delete the workspace and remove other owners, including you.", "Make owner"]
+            : next === "admin" ? ["Make " + m.label + " an admin?", "Admins can manage members, projects and every agent connection in this workspace.", "Make admin"]
+            : m.me ? ["Change your own role to " + ROLE_LABEL[next] + "?", "You may lose access to settings here.", "Change my role"]
+            : ROLE_RANK_UI[next] < ROLE_RANK_UI[m.role] ? ["Change " + m.label + " to " + ROLE_LABEL[next] + "?", "Agents they connected lose the extra access on their next request.", "Change to " + ROLE_LABEL[next]] : null;
+          if (q && !await inlineConfirm(save, controls, q[0], q[1], q[2])) return;
+          // The role may have been changed while the confirmation was open: save only what was confirmed.
+          if (sel.value !== next) return;
           save.disabled = true; sel.disabled = true;
           try { await api("PATCH", "/api/workspaces/" + enc(id) + "/members/" + enc(m.principal_id), { role: next }); toast(m.label + " is now " + ROLE_LABEL[next]); focusAfter = "li.member[data-pid='" + m.principal_id + "'] select"; load(); }
           catch (err) { sectionErr(memMsg, err); sel.value = m.role; save.hidden = true; save.disabled = false; sel.disabled = false; }
@@ -1092,8 +1099,10 @@ async function viewWorkspace(id) {
         controls.append(sel, save);
       } else controls.append(h("span", { class: "badge" + (m.role === "owner" ? " accent" : ""), text: ROLE_LABEL[m.role], title: lastOwner && !ws.personal ? "A workspace needs at least one owner. Make someone else an owner first." : null }));
       if (!ws.personal && !lastOwner && (m.me || canManage)) controls.append(h("button", { type: "button", class: "danger secondary", onclick: async function (e) {
-        var q = m.me ? "Leave " + ws.name + "? You and the agents you connected lose access to its projects right away." : "Remove " + m.label + " from " + ws.name + "? They and the agents they connected lose access to its projects right away.";
-        if (!confirm(q)) return;
+        var b = e.currentTarget;
+        var asked = m.me ? inlineConfirm(b, controls, "Leave " + ws.name + "?", "You and the agents you connected lose access to its projects right away.", "Leave workspace")
+          : inlineConfirm(b, controls, "Remove " + m.label + " from " + ws.name + "?", "They and the agents they connected lose access to its projects right away.", "Remove member");
+        if (!await asked) return;
         e.target.disabled = true;
         try {
           await api("DELETE", "/api/workspaces/" + enc(id) + "/members/" + enc(m.principal_id));
@@ -1267,7 +1276,9 @@ function handleForm(ws, onDone) {
     h("form", { class: "card", "aria-label": "Workspace address", onsubmit: async function (e) {
       e.preventDefault();
       var v = input.value.trim().toLowerCase(); if (!v || v === ws.handle) return;
-      if (!confirm("Change the address to /" + v + "? Existing links that start with /" + ws.handle + "/ will stop working. Nobody loses access, and connected agents and apps keep working.")) return;
+      if (!await inlineConfirm(btn, btn.closest(".row") || btn, "Change the address to /" + v + "?", "Existing links that start with /" + ws.handle + "/ will stop working. Nobody loses access, and connected agents and apps keep working.", "Change address")) return;
+      // The address may have been edited while the confirmation was open: change only to the one it named.
+      if (input.value.trim().toLowerCase() !== v) return;
       btn.disabled = true;
       try { var r = await api("PATCH", "/api/workspaces/" + enc(ws.id), { handle: v }); toast("Address changed to /" + r.handle); projectPaths = {}; onDone(); }
       catch (err) { addrError(input, msg, err); btn.disabled = false; }
@@ -1290,7 +1301,9 @@ function toggleProjectSettings(pid, opener) {
     var b = {}, t = title.value.trim(), s = sl.value.trim().toLowerCase();
     if (t && t !== projectTitles[pid]) b.title = t;
     if (s && s !== slug) {
-      if (!confirm("Change the address to /" + handle + "/" + s + "? Existing links to /" + path + " will stop working. Nobody loses access, and connected agents and apps keep working.")) return;
+      if (!await inlineConfirm(save, save.closest(".row") || save, "Change the address to /" + handle + "/" + s + "?", "Existing links to /" + path + " will stop working. Nobody loses access, and connected agents and apps keep working.", "Change address")) return;
+      // Title or address edited while the confirmation was open: save only what it was asked about.
+      if (sl.value.trim().toLowerCase() !== s || title.value.trim() !== t) return;
       b.slug = s;
     }
     if (!Object.keys(b).length) { close(); return; }
@@ -1763,11 +1776,14 @@ async function viewProjectReview(pid) {
     } }, "Save");
     // Applies exactly what the page shows (saving it first), and says what it will change before it does.
     var applyBtn = h("button", { type: "button", class: "secondary", onclick: async function () {
-      var target = picked(), docs = s.documents || {}, others = RV_MODES_UI.filter(function (m) { return m !== target; })
+      var target = picked(), seenKinds = JSON.stringify(chosen()), docs = s.documents || {}, others = RV_MODES_UI.filter(function (m) { return m !== target; })
         .map(function (m) { return docs[m] ? (chosen() ? "documents" : plural(docs[m], "document")) + " currently " + (m === "off" ? "without review" : m === "required" ? "requiring review" : "with optional review") : null; }).filter(Boolean);
       if (!others.length) { showMsg(smsg, "Every document already uses this setting.", true); return; }
       var what = target === "off" ? "Turn review off for " : "Set review to " + RV_MODE_LABELS[target].split(" (")[0].toLowerCase() + " for ";
-      if (!confirm(what + others.join(" and ") + " (" + kindNames() + ")?" + (target === "required" ? " Their current versions count as reviewed." : "") + (target === "off" && docs.required ? " Agent edits will go live without approval." : "") + " Edits already waiting stay pending.")) return;
+      if (!await inlineConfirm(applyBtn, applyBtn.closest(".row") || applyBtn, what + others.join(" and ") + " (" + kindNames() + ")?",
+        ((target === "required" ? "Their current versions count as reviewed. " : "") + (target === "off" && docs.required ? "Agent edits will go live without approval. " : "") + "Edits already waiting stay pending."), "Save and apply")) return;
+      // The choice or the types may have changed while the confirmation was open: apply only what it named.
+      if (picked() !== target || JSON.stringify(chosen()) !== seenKinds) return;
       applyBtn.disabled = true;
       try {
         if (!await persist()) return;
@@ -2309,11 +2325,15 @@ function fdPanel(pid, fid, msg, onChange) {
         } }, h("label", null, "Move into", sel), btn, h("button", { type: "button", class: "secondary", onclick: closeForm }, "Cancel")));
         form.hidden = false; sel.focus();
       }) }, "Move"),
-      h("button", { type: "button", class: "danger", onclick: act(async function () {
-        if (!cur || !confirm("Delete the empty folder \u201C" + cur.path + "\u201D?")) return;
+      h("button", { type: "button", class: "danger", onclick: act(async function (e) {
+        if (!cur) return;
+        // The box goes under the toolbar (on a phone the menu holding this button has just closed, so focus goes back
+        // to the menu button). The folder it names is the one deleted.
+        var b = e.currentTarget, f = cur;
+        if (!await inlineConfirm(b.offsetParent ? b : menuBtn, bar, "Delete the empty folder \u201C" + f.path + "\u201D?", "Trashed documents in it move to the project root, so restoring them still works.", "Delete folder")) return;
         try {
           await api("DELETE", "/api/projects/" + enc(pid) + "/folders/" + enc(fid), undefined, { key: uuid() });
-          fdInvalidate(pid); toast("Deleted folder " + cur.path); location.hash = fdHref(pid, cur.parent_id);
+          fdInvalidate(pid); toast("Deleted folder " + f.path); location.hash = fdHref(pid, f.parent_id);
         } catch (err) { showErr(msg, err); }
       }) }, "Delete folder"));
   }
@@ -3244,10 +3264,13 @@ async function viewApps() {
         unseen.length ? h("p", { class: "small muted", text: unseen.length + " project(s) you can't open here are removed when you save." }) : null,
         h("div", { class: "row" }, h("span", { class: "spacer" }),
           h("button", { type: "button", onclick: async function (ev) {
-            var next = sp.value();
+            var b = ev.currentTarget, row = b.closest(".row") || b;
+            var next = sp.value(), seen = JSON.stringify(next);
             var gained = next.filter(function (n) { var cur = c.projects.find(function (x) { return x.id === n.project_id; }); return !cur || (cur.access === "read" && n.access === "read_write"); });
-            if (gained.length && !confirm("Give \"" + c.display_name + "\" new access to " + gained.length + " project(s)? The app can use it immediately.")) return;
-            if (!next.length && c.projects.length && !confirm("Stop sharing every project with \"" + c.display_name + "\"? It stays connected, with no projects, until you share some or disconnect it.")) return;
+            if (gained.length && !await inlineConfirm(b, row, "Give \u201C" + c.display_name + "\u201D new access to " + gained.length + " project(s)?", "The app can use it immediately.", "Give access")) return;
+            if (!next.length && c.projects.length && !await inlineConfirm(b, row, "Stop sharing every project with \u201C" + c.display_name + "\u201D?", "It stays connected, with no projects, until you share some or disconnect it.", "Stop sharing")) return;
+            // The projects may have been changed while the confirmation was open: save only what it named.
+            if (JSON.stringify(sp.value()) !== seen) return;
             ev.target.disabled = true;
             try { await api("PUT", "/api/connections/" + enc(c.id) + "/projects", { projects: next }); toast("Projects updated"); load(); }
             catch (err) { showErr(msg, err); ev.target.disabled = false; }
@@ -3272,7 +3295,8 @@ async function viewApps() {
     } }, "Rename");
     // Disconnect is separate from Edit projects: it ends the app's connection entirely (the app has to connect again).
     var disconnect = h("button", { type: "button", class: "danger", onclick: async function (e) {
-      if (!confirm("Disconnect " + c.display_name + "? It loses access to " + (c.projects.length ? c.projects.length + " project(s)" : "your library") + " immediately and has to connect again to be used.")) return;
+      var b = e.currentTarget;
+      if (!await inlineConfirm(b, b.closest(".conn-head") || b, "Disconnect " + c.display_name + "?", "It loses access to " + (c.projects.length ? c.projects.length + " project(s)" : "your library") + " immediately and has to connect again to be used.", "Disconnect")) return;
       e.target.disabled = true;
       try { await api("POST", "/api/connections/" + enc(c.id) + "/revoke", {}); toast("Disconnected " + c.display_name); load(); }
       catch (err) { showErr(msg, err); e.target.disabled = false; }
@@ -3349,7 +3373,10 @@ function viewPublishingApps() {
   function sharingToggle(c,p){
     var box=h("input",{type:"checkbox",checked:!!p.shared_edit,"aria-label":"Let people and agents edit "+c.display_name+"'s files"});
     box.onchange=async function(){var want=box.checked;
-      if(want&&!confirm("Let people and agents with edit access to "+(projectTitles[p.project_id]||"this project")+" change, rename and trash "+c.display_name+"'s files? Their edits are saved directly, even where the project requires review. "+c.display_name+" will see their changes and may overwrite them."))return void(box.checked=false);
+      // Turning it on asks in the page first; the box stays unticked until confirmed.
+      if(want){box.checked=false;
+        if(!await inlineConfirm(box,box.closest("label")||box,"Let people and agents with edit access to "+(projectTitles[p.project_id]||"this project")+" change, rename and trash "+c.display_name+"'s files?","Their edits are saved directly, even where the project requires review. "+c.display_name+" will see their changes and may overwrite them.","Allow shared editing"))return;
+        box.checked=true;}
       box.disabled=true;
       try{var r=await api("PUT","/api/publishers/"+enc(p.publisher_id)+"/sharing",{shared_edit:want});p.shared_edit=r.shared_edit;box.checked=r.shared_edit;toast(r.shared_edit?"People and agents can now edit "+c.display_name+"'s files":"Only "+c.display_name+" can change its files now");}
       catch(err){box.checked=!want;showMsg(msg,"Couldn't change editing for "+c.display_name+": "+err.message);}
@@ -3689,10 +3716,13 @@ async function viewApiKeys() {
             editHost.replaceChildren(h("p", { class: "small", text: "Choose which projects this key can use. Adding projects gives the app new access immediately." }), sp.el,
               h("div", { class: "row" }, h("span", { class: "spacer" }),
                 h("button", { type: "button", onclick: async function (ev) {
-                  var next = sp.value();
+                  var b = ev.currentTarget;
+                  var next = sp.value(), seen = JSON.stringify(next);
                   if (!next.length) { showErr(msg, { message: "Pick at least one project, or revoke the key instead." }); return; }
                   var added = next.filter(function (n) { var c = k.projects.find(function (x) { return x.project_id === n.project_id; }); return !c || (c.access === "read" && n.access === "read_write"); });
-                  if (added.length && !confirm("Give \"" + k.label + "\" new access to " + added.length + " project(s)? The app can use it immediately.")) return;
+                  if (added.length && !await inlineConfirm(b, b.closest(".row") || b, "Give \u201C" + k.label + "\u201D new access to " + added.length + " project(s)?", "The app can use it immediately.", "Give access")) return;
+                  // The projects may have been changed while the confirmation was open: save only what it named.
+                  if (JSON.stringify(sp.value()) !== seen) return;
                   ev.target.disabled = true;
                   try { await api("PUT", "/api/api-keys/" + enc(k.id) + "/scope", { projects: next, confirm_new_access: added.length > 0 }); toast("Access updated"); load(); }
                   catch (err) { showErr(msg, err); ev.target.disabled = false; }
@@ -5200,18 +5230,25 @@ function renderMarkdownEditor(A, data, ui) {
       h("div", { class: "cols" }, h("div", null, h("label", { for: "conflict-mine", class: "col-label" }, h("strong", { text: "Your text (editable, kept in this browser)" })), mine), h("div", null, h("label", { for: "conflict-theirs", class: "col-label" }, latestHdr), theirs)),
       h("div", { class: "row" },
         h("button", { type: "button", class: "secondary", onclick: function () { mine.select(); copyText(mine.value, cmsg); } }, "Copy my text"),
-        h("button", { type: "button", class: "secondary", onclick: function () {
+        h("button", { type: "button", class: "secondary", onclick: async function (e) {
           if (D.conflict.latest === null) return;
-          if (!confirm("Discard your text and load the latest server revision?")) return;
-          exitConflict(D.conflict.latest, D.conflict.latestRev);
+          // Loads the revision the box named, even if the latest text is fetched again while it is open.
+          var b = e.currentTarget, conflict = D.conflict, latest = conflict.latest, latestRev = conflict.latestRev;
+          if (!await inlineConfirm(b, b.closest(".row") || b, "Discard your text and load the latest server revision?", "Your text in this browser is replaced by rev " + latestRev + " from the server.", "Discard mine and load latest")) return;
+          if (D.conflict !== conflict) return;
+          exitConflict(latest, latestRev);
         } }, "Load latest (discard mine)"),
         h("button", { type: "button", onclick: async function (e) {
+          var b = e.currentTarget, conflict = D.conflict;
           if (D.conflict.latest === null) { await fetchLatest(); }
-          if (!confirm("Save your text as a new revision on top of rev " + D.conflict.latestRev + "?")) return;
+          // The revision the box names is the one sent: if the server moved on, the save is refused (409) as before.
+          var seenRev = D.conflict.latestRev;
+          if (!await inlineConfirm(b, b.closest(".row") || b, "Save your text as a new revision on top of rev " + seenRev + "?", "Rev " + seenRev + " stays in History; your text becomes the latest version.", "Save mine over rev " + seenRev)) return;
+          if (D.conflict !== conflict) return;
           e.target.disabled = true;
           var body = mine.value;
           try {
-            var r = await api("PUT", A.base, { expected_revision: D.conflict.latestRev, body: body }, { key: uuid() });
+            var r = await api("PUT", A.base, { expected_revision: seenRev, body: body }, { key: uuid() });
             exitConflict(body, r.revision);
           } catch (err) {
             if (err.status === 409) { showMsg(cmsg, "The server changed again; latest text reloaded. Review and retry."); await fetchLatest(); }
@@ -5704,7 +5741,7 @@ async function viewDevice() {
     refreshBtn.disabled = false; draw();
   });
   wipeBtn.addEventListener("click", async function () {
-    if (!confirm("Remove every offline copy from this device?")) return;
+    if (!await inlineConfirm(wipeBtn, wipeBtn.closest(".row") || wipeBtn, "Remove every offline copy from this device?", "Projects kept offline stop being kept here too. Nothing is removed from the library.", "Remove all from this device")) return;
     await OFF.clear(); showMsg(msg, "Removed everything from this device.", true); draw();
   });
   shell(S.offline ? [{ t: "Offline", href: "#/" }, { t: "This device" }] : [{ t: "Settings", href: "#/settings/account" }, { t: "Offline on this device" }],
