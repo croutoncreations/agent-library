@@ -1973,15 +1973,17 @@ function rvDocumentUi(A, pid, aid, details, reload) {
   var radios = rvModeRadios("rv-mode-" + aid, cur, function () { sync(); });
   var rmsg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
   var save = h("button", { type: "button", hidden: true, onclick: async function () {
-    var want = picked();
+    // The version the confirmation names is the one sent: if the document moves on while the box is open, the server
+    // refuses (409) instead of recording a review of a version nobody was shown.
+    var want = picked(), seenRev = A.rev;
     var row = save.closest(".row") || save;
-    if (want === "required" && !await inlineConfirm(save, row, "Require review?", "Version " + A.rev + " counts as reviewed; later edits by apps and agents wait for approval.", "Require review")) return;
+    if (want === "required" && !await inlineConfirm(save, row, "Require review?", "Version " + seenRev + " counts as reviewed; later edits by apps and agents wait for approval.", "Require review")) return;
     if (cur === "required" && want !== "required" && !await inlineConfirm(save, row, "Stop requiring review?", "Edits by apps and agents will go live without approval; edits already waiting stay pending.", "Stop requiring review")) return;
     // The choice may have changed while the confirmation was open: save only what was confirmed.
     if (picked() !== want) return;
     save.disabled = true;
     try {
-      var r = await api("PUT", A.base + "/review-mode", { mode: want, expected_revision: A.rev });
+      var r = await api("PUT", A.base + "/review-mode", { mode: want, expected_revision: seenRev });
       A.meta.review = r.review_mode === "off" && !(rv && rv.pending_proposals) ? undefined : { mode: r.review_mode, reviewed_revision: r.reviewed_revision, pending_proposals: rv ? rv.pending_proposals : 0 };
       rv = A.meta.review || null; cur = r.review_mode; sync(); out.redraw();
       showMsg(rmsg, "Review is now " + RV_MODE_LABELS[r.review_mode].split(" (")[0].toLowerCase() + "." + (r.review_mode === "off" && rv && rv.pending_proposals ? " Edits already waiting stay pending until you review them." : ""), true);

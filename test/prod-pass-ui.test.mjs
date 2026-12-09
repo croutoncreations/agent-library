@@ -436,3 +436,32 @@ test("status pages: space under the centered action (Page not found, and a sign-
     }
   } finally { await p2.close(); await page.setViewport(DESKTOP); }
 });
+
+// Opens a document with Details open and its review Save confirmation open for `mode` (the box names the version).
+async function openReviewConfirm(id, mode) {
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".rv-docmode:not([hidden])");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  await page.click(`.rv-docmode input[value="${mode}"]`);
+  await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting").click());
+  await page.waitForSelector(".rv-docmode .inline-confirm button.confirm-go");
+}
+// Another writer saves the next version; the page picks it up through its own refresh (window focus).
+async function anotherWriterSaves(id, rev, body) {
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}`, { expected_revision: rev, body })).status, 200);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction((n) => document.querySelector(".status")?.textContent === `Saved - rev ${n}`, {}, rev + 1);
+}
+
+test("Require review confirmed after the document changed underneath vouches for nothing: 'document changed', mode unchanged", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Underneath review", body: "one" })).body.artifact_id;
+  await openReviewConfirm(id, "required");
+  assert.match(await page.$eval(".rv-docmode .inline-confirm", (b) => b.textContent), /Version 1 counts as reviewed/);
+  await anotherWriterSaves(id, 1, "one\ntwo");
+  assert.equal(await page.evaluate(() => !!document.querySelector(".rv-docmode .inline-confirm")), true, "the box is still open");
+  await page.click(".rv-docmode .inline-confirm button.confirm-go");
+  await page.waitForFunction(() => /The document changed \(now v2\)/.test(document.querySelector(".rv-docmode .msg")?.textContent || ""));
+  const a = (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact;
+  assert.equal(a.review, undefined, "review stays off; no version was marked reviewed");
+});
