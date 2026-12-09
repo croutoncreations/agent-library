@@ -1069,7 +1069,12 @@ test("Save and apply review to existing documents asks in the page and applies o
   await confirmsInPage(() => { document.querySelector(".rv-settings input[value=required]").click(); return [...document.querySelectorAll(".rv-settings button")].find((x) => x.textContent === "Save and apply to existing documents"); }, {
     focusBack: true, title: "Set review to required for 1 document currently without review (all types)?", text: "Their current versions count as reviewed. Edits already waiting stay pending.", go: "Save and apply",
     unchanged: async () => assert.deepEqual(await state(), { def: "off", doc: "off" }),
-    performed: async () => { await page.waitForFunction(() => document.querySelector(".rv-settings .msg")?.textContent === "Updated 1 document."); assert.deepEqual(await state(), { def: "required", doc: "required" }); },
+    performed: async () => {
+      await page.waitForFunction(() => document.querySelector(".rv-settings .msg")?.textContent === "Updated 1 document.");
+      // Finished: the button is enabled again once the settings have been read back.
+      await page.waitForFunction(() => [...document.querySelectorAll(".rv-settings button")].some((x) => x.textContent === "Save and apply to existing documents" && !x.disabled));
+      assert.deepEqual(await state(), { def: "required", doc: "required" });
+    },
   });
 });
 
@@ -1171,7 +1176,11 @@ test("Publishing app: letting people and agents edit its files asks in the page"
     title: "Let people and agents with edit access to Prod pass change, rename and trash Share app's files?",
     text: "Their edits are saved directly, even where the project requires review. Share app will see their changes and may overwrite them.", go: "Allow shared editing",
     unchanged: async () => { assert.equal(await shared(), false); assert.equal(await page.$eval(box, (x) => x.checked), false, "the switch stays off"); },
-    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "People and agents can now edit Share app's files"); assert.equal(await shared(), true); assert.equal(await page.$eval(box, (x) => x.checked), true); },
+    performed: async () => {
+      await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "People and agents can now edit Share app's files");
+      await page.waitForFunction((b) => !document.querySelector(b).disabled, {}, box);
+      assert.equal(await shared(), true); assert.equal(await page.$eval(box, (x) => x.checked), true);
+    },
   });
 });
 
