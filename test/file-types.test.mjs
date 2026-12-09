@@ -130,6 +130,11 @@ test("project list: specific labels and thumbnails for the image and video", { s
 test("Home: type filter and type sort, saved across reloads", { skip: !haveChrome && "Chrome not installed" }, async () => {
   await page.goto(ORIGIN + "/#/");
   await page.waitForFunction(() => document.querySelectorAll(".home-list li.link").length === 4);
+  // Home draws the cached list at once, then refreshes it in place (Refresh stays disabled meanwhile) and loads
+  // favorites; each of those finishing redraws the rows and the empty state, rebuilding its button. Wait for both:
+  // Refresh enabled again (list load done) and no request in flight (the favorites GET has answered too).
+  await page.waitForFunction(() => document.querySelector("main button.ghost")?.textContent === "Refresh" && !document.querySelector("main button.ghost").disabled);
+  await page.waitForNetworkIdle({ idleTime: 100 });
   const typeSel = 'select[aria-label="Filter by type"]', sortSel = 'select[aria-label="Sort documents"]';
   await page.select(typeSel, "image");
   await page.waitForFunction(() => document.querySelectorAll(".home-list li.link").length === 1);
