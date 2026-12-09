@@ -145,6 +145,30 @@ test("a write after the app session ended is renewed and retried once with the n
   assert.equal(await page.evaluate(() => window.__sameDocument), true);
 });
 
+test("a write sent while a renewal is still reading the new CSRF token waits for it (no 403 csrf)", { skip }, async () => {
+  await openHome();
+  await page.evaluate(() => { location.hash = "#/projects"; });
+  // Wait for the list load itself to finish (doneLoading drops aria-busy), not the optimistic New project button.
+  await page.waitForFunction(() => { const l = document.querySelector('ul[aria-label="Projects"]'); return l && !l.hasAttribute("aria-busy"); });
+  const before = d1("SELECT COUNT(*) AS n FROM projects")[0].n;
+  endAppSessions(); // d1 blocks Node: both calls stay outside the delay window
+  // Forced order: the reload's 401 starts a renewal; access-login sets the new cookie at once; /api/me (which gives the
+  // new CSRF token) is held, and the write is submitted in that window.
+  accessState.delayMs = { "/api/me": 1500 };
+  try {
+    const renewed = page.waitForResponse((r) => new URL(r.url()).pathname === "/auth/access-login" && r.request().method() === "POST" && r.status() === 200);
+    await page.evaluate(() => { location.hash = "#/projects?reload=1"; });
+    await renewed;
+    await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => /New project/.test(b.textContent)).click());
+    await page.type('input[placeholder="Project name"]', "Write during renewal");
+    await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Create project").click());
+    await page.waitForFunction(() => /Write during renewal|CSRF/.test(document.body.innerText), { timeout: 10000 });
+  } finally { accessState.delayMs = {}; }
+  assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /CSRF/, "the write was not sent with the old token");
+  assert.equal(d1("SELECT COUNT(*) AS n FROM projects")[0].n, before + 1, "created exactly once");
+  assert.equal(await page.evaluate(() => window.__sameDocument), true);
+});
+
 test("Access itself expired: the app reloads into Access sign-in instead of a dead login form", { skip }, async () => {
   await openHome();
   await page.evaluate(() => sessionStorage.removeItem("al:signin-reload"));
