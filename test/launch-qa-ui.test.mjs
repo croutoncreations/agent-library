@@ -184,6 +184,22 @@ test("an open restore confirmation (details and version) survives a background r
   assert.equal((await owner.req("GET", docUrl(id))).body.body, "one\ntwo");
 });
 
+test("History shown twice in quick succession (first list still loading) ends with the list drawn", { skip }, async () => {
+  const id = await threeVersions("Twice");
+  const historyGet = (r) => r.method() === "GET" && new URL(r.url()).pathname === docUrl(id) + "/history" && !new URL(r.url()).search;
+  await page.goto(`${APP}/#/p/lqa`); await page.waitForSelector("main h1");
+  const held = await holdRequests(historyGet);
+  try {
+    await page.goto(`${APP}/#/p/lqa/a/${id}?tab=history`);
+    for (let i = 0; i < 200 && !held.held.length; i++) await sleep(25);
+    assert.equal(held.held.length, 1, "the first History load is in flight");
+    await tab("History"); // a second load is asked for while the first runs
+    await held.release();
+  } finally { await held.stop(); }
+  await page.waitForSelector('.vh-list .vh-row[data-rev="3"]', { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector(".vh-list").getAttribute("aria-busy") !== "true");
+});
+
 test("a restore confirmed while History is still loading shows the restored version once that load ends (stale list answered last)", { skip }, async () => {
   const id = await threeVersions("Mid-load");
   const mv = (await owner.req("GET", docUrl(id))).body.artifact.meta_version;
@@ -201,6 +217,13 @@ test("a restore confirmed while History is still loading shows the restored vers
   const confirm = async () => { await page.waitForSelector(".inline-confirm button.confirm-go"); await page.evaluate(() => document.querySelector(".inline-confirm button.confirm-go").click()); };
   // A fresh document view each time (going to the same URL again would only be a same-document fragment change).
   const openFresh = async () => { await page.goto(`${APP}/#/p/lqa`); await page.waitForSelector("main h1"); await page.goto(`${APP}/#/p/lqa/a/${id}?v=2`); };
+  // What a person sees after a version restore: the restored version open as current, focused (as after any restore),
+  // and no "doesn't exist" alert.
+  const showsRestored = async (n) => {
+    await page.waitForFunction((n) => { const h = document.querySelector(".vh-detail h2"); return h && h.textContent === "Version " + n + " (current)" && document.activeElement === h; }, { timeout: 10000 }, n);
+    assert.equal(await page.$(".vh-detail .msg.error"), null, "no error in the version panel");
+    assert.doesNotMatch(await page.$eval(".vh-detail", (d) => d.textContent), /doesn't exist/);
+  };
   const clickRestoreVersion = () => page.evaluate(() => [...document.querySelectorAll(".vh-detail button")].find((b) => b.textContent === "Restore this version").click());
 
   // 1-2. History shown again (a second load) while the person restores details, then a version: that load's list
@@ -223,6 +246,7 @@ test("a restore confirmed while History is still loading shows the restored vers
       await held.respondWith(before);
     } finally { await held.stop(); }
     await page.waitForSelector(want, { timeout: 10000 });
+    if (kind === "version") await showsRestored(before.revisions[0].rev + 1);
   }
   // 3. The first load after opening the document: the list is drawn and version 2 opened, but the load still waits
   // for version 2's comparison; a restore confirmed then must still show up.
@@ -239,6 +263,7 @@ test("a restore confirmed while History is still loading shows the restored vers
       await held.release();
     } finally { await held.stop(); }
     await page.waitForSelector(`.vh-row[data-rev="${before.revisions[0].rev + 1}"]`, { timeout: 10000 });
+    await showsRestored(before.revisions[0].rev + 1);
   }
   const end = await latest();
   assert.equal(end.meta_versions[0].title, "Mid-load");

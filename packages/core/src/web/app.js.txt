@@ -4025,6 +4025,10 @@ async function viewArtifact(pid, aid, initialTab) {
         while (!again && openRev && cursor && !revs.some(function (x) { return x.rev === openRev; }) && openRev < revs[revs.length - 1].rev) await fetchPage(true);
         // A confirmation opened while this was loading: draw once it's answered (the deferred load fetches again).
         if (!again && root.querySelector(".inline-confirm")) { loadDeferred = true; return; }
+        // A full reload was asked for meanwhile (e.g. a restore landed): this answer may predate it, so leave drawing
+        // and opening to that reload, which runs next (below, after finally) with fresh data. Not a return: a return
+        // here would skip that tail.
+        if (again || !loadDeferred) {
         // A focused restore button (e.g. after Cancel) is rebuilt by the redraw: focus its new copy, not <body>.
         var f = document.activeElement, metaRow = f && root.contains(f) && f.closest("[data-meta]");
         var refocus = !f || !root.contains(f) ? null : metaRow ? '[data-meta="' + metaRow.dataset.meta + '"] .vh-side button' : detail.contains(f) && f.textContent === "Restore this version" ? "restore" : null;
@@ -4034,6 +4038,7 @@ async function viewArtifact(pid, aid, initialTab) {
         if (refocus && (!document.activeElement || document.activeElement === document.body)) {
           var nb = refocus === "restore" ? [].filter.call(detail.querySelectorAll("button"), function (b) { return b.textContent === "Restore this version"; })[0] : list.querySelector(refocus);
           if (nb) nb.focus({ preventScroll: true });
+        }
         }
       } catch (err) { list.removeAttribute("aria-busy"); showErr(msg, err); }
       finally { loading = false; more.disabled = false; }
@@ -4117,6 +4122,8 @@ async function viewArtifact(pid, aid, initialTab) {
       // Any other version is one pick away.
       if (diffable) await showDiff(against || n, n, body);
       else claim(body).replaceChildren(mediaFor(v.mime, base + "/content?rev=" + n, A.meta.title));
+      // Superseded while its comparison loaded (another version opened, e.g. by a restore): leave focus to that one.
+      if (openRev !== n) return;
       // A restore confirmation opened before the diff arrived keeps focus (and the page stays put).
       if ((!quiet || VH.focusOnOpen) && !detail.querySelector(".inline-confirm")) { title.focus({ preventScroll: true }); title.scrollIntoView({ block: "start", behavior: "smooth" }); }
       VH.focusOnOpen = false;
