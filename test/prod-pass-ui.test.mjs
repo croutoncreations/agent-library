@@ -465,3 +465,23 @@ test("Require review confirmed after the document changed underneath vouches for
   const a = (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact;
   assert.equal(a.review, undefined, "review stays off; no version was marked reviewed");
 });
+
+test("Move to trash confirmed after the details changed elsewhere is refused with 'changed elsewhere'; not trashed", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Trash underneath", body: "x" })).body.artifact_id;
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".preview");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  await page.evaluate(() => [...document.querySelectorAll(".below button")].find((x) => x.textContent === "Move to trash").click());
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  const mv = (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact.meta_version;
+  assert.equal((await owner.req("PATCH", `/api/projects/ppq/artifacts/${id}`, { expected_meta_version: mv, title: "Renamed elsewhere" })).status, 200);
+  // The page picks up the rename through its own refresh while the box stays open.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => document.querySelector(".titlebar h1")?.textContent === "Renamed elsewhere");
+  await page.click(".inline-confirm button.confirm-go");
+  await page.waitForFunction(() => [...document.querySelectorAll(".below .msg")].some((m) => /Details were changed elsewhere/.test(m.textContent)));
+  const a = await owner.req("GET", `/api/projects/ppq/artifacts/${id}`);
+  assert.equal(a.status, 200, "not trashed");
+  assert.equal(a.body.artifact.trashed, false);
+});

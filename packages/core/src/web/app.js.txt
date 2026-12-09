@@ -3746,9 +3746,10 @@ async function viewArtifact(pid, aid, initialTab) {
     setCrumbs(projCrumbs(pid, [{ t: A.meta.title }])); fdArtifactCrumbs(pid, A.meta);
   }
   async function reloadMeta() { try { var r = await api("GET", base); A.meta = r.artifact; fillMeta(); if (A.rvRedraw) A.rvRedraw(); if (A.refreshUpdated) A.refreshUpdated(); } catch (e) {} }
-  async function patchMeta(fields, okText) {
+  // expectedMeta: the details version the person confirmed against (default: the one shown now).
+  async function patchMeta(fields, okText, expectedMeta) {
     try {
-      var r = await api("PATCH", base, Object.assign({ expected_meta_version: A.meta.meta_version }, fields), { key: uuid() });
+      var r = await api("PATCH", base, Object.assign({ expected_meta_version: expectedMeta != null ? expectedMeta : A.meta.meta_version }, fields), { key: uuid() });
       if (fDescription) A.meta.template_description = r.template_description;
       A.meta.meta_version = r.meta_version; A.meta.title = r.title; A.meta.folder = r.folder; A.meta.tags = r.tags; A.meta.trashed = r.trashed;
       fillMeta(); if (A.refreshUpdated) A.refreshUpdated(); showMsg(metaMsg, okText, true); return r;
@@ -3765,10 +3766,11 @@ async function viewArtifact(pid, aid, initialTab) {
         patchMeta({ ...(fDescription ? { template_description: fDescription.value } : {}), title: fTitle.value.trim(), folder: fFolder.value.trim(), tags: fTags.value.split(",").map(function (s) { return s.trim(); }).filter(Boolean) }, "Details saved.");
       } }, "Save details"),
       h("button", { type: "button", class: "danger", onclick: async function (e) {
-        var b = e.currentTarget;
+        var b = e.currentTarget, seenMeta = A.meta.meta_version;
         if (!await inlineConfirm(b, b.closest(".row") || b, "Move \u201C" + A.meta.title + "\u201D to trash?", "History is kept and it can be restored.", "Move to trash")) return;
         if (A.flush) await A.flush();
-        var r = await patchMeta({ trashed: true }, "Moved to trash.");
+        // Details renamed or moved while the box was open: the 409 explains, instead of trashing what wasn't named.
+        var r = await patchMeta({ trashed: true }, "Moved to trash.", seenMeta);
         if (r) location.hash = "#/p/" + enc(pid) + "/trash";
       } }, "Move to trash")),
     h("p", { class: "muted small", text: "ID " + aid + " - " + A.meta.kind }), metaMsg);
