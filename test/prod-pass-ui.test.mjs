@@ -953,29 +953,39 @@ test("Discard unsaved text (view-only draft) asks in the page", { skip }, async 
   } finally { await bp.browserContext().close(); }
 });
 
-test("Member role changes (make admin, demote) ask in the page and save only the role the box named", { skip }, async () => {
+test("Member role changes (make admin, make owner, demote) ask in the page and save only the role the box named", { skip }, async () => {
   const ws = await sharedWorkspace();
   const carol = await teamMember("carol", "viewer");
   await page.setViewport(DESKTOP);
   await page.goto("about:blank"); await page.goto(`${APP}/#/workspaces/${ws}`);
-  await page.waitForSelector("select[aria-label='Role for Carol']");
   const sel = "select[aria-label='Role for Carol']";
+  await page.waitForSelector(sel);
   // The box names "admin"; choosing Owner while it is open and confirming saves nothing.
   await setValue(page, sel, "admin");
   await page.evaluate(() => [...document.querySelector("select[aria-label='Role for Carol']").closest("li").querySelectorAll("button")].find((x) => x.textContent === "Save role").click());
   await confirmAfterChangeSendsNothing(page, () => setValue(page, sel, "owner"), /\/members\//);
   assert.equal(await memberRole(carol.id), "viewer");
-  await confirmsInPage(() => { const s = document.querySelector("select[aria-label='Role for Carol']"); s.value = "admin"; s.dispatchEvent(new Event("change")); return [...s.closest("li").querySelectorAll("button")].find((x) => x.textContent === "Save role"); }, {
-    title: "Make Carol an admin?", text: "Admins can manage members, projects and every agent connection in this workspace.", go: "Make admin",
-    unchanged: async () => assert.equal(await memberRole(carol.id), "viewer"),
-    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "Carol is now Admin"); assert.equal(await memberRole(carol.id), "admin"); },
-  });
-  await page.waitForSelector(sel);
-  await confirmsInPage(() => { const s = document.querySelector("select[aria-label='Role for Carol']"); s.value = "member"; s.dispatchEvent(new Event("change")); return [...s.closest("li").querySelectorAll("button")].find((x) => x.textContent === "Save role"); }, {
-    title: "Change Carol to Member?", text: "Agents they connected lose the extra access on their next request.", go: "Change to Member",
-    unchanged: async () => assert.equal(await memberRole(carol.id), "admin"),
-    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "Carol is now Member"); assert.equal(await memberRole(carol.id), "member"); },
-  });
+  // Picks `role` in Carol's select and returns her Save role button.
+  const pick = (role) => () => { const s = document.querySelector("select[aria-label='Role for Carol']"); s.value = role; s.dispatchEvent(new Event("change")); return [...s.closest("li").querySelectorAll("button")].find((x) => x.textContent === "Save role"); };
+  // The list is redrawn after a save: the new select is enabled with the saved role (the old one stays disabled).
+  const redrawnWith = (role) => page.waitForFunction((r) => { const s = document.querySelector("select[aria-label='Role for Carol']"); return s && !s.disabled && s.value === r; }, {}, role);
+  const steps = [
+    ["viewer", "admin", "Make Carol an admin?", "Admins can manage members, projects and every agent connection in this workspace.", "Make admin", "Admin"],
+    ["admin", "owner", "Make Carol an owner?", "Owners can rename or delete the workspace and remove other owners, including you.", "Make owner", "Owner"],
+    ["owner", "member", "Change Carol to Member?", "Agents they connected lose the extra access on their next request.", "Change to Member", "Member"],
+  ];
+  for (const [from, to, title, text, go, label] of steps) {
+    await redrawnWith(from);
+    await confirmsInPage(pick(to), {
+      title, text, go,
+      unchanged: async () => assert.equal(await memberRole(carol.id), from),
+      performed: async () => {
+        await page.waitForFunction((t) => document.querySelector(".toast")?.textContent === t, {}, `Carol is now ${label}`);
+        await redrawnWith(to);
+        assert.equal(await memberRole(carol.id), to);
+      },
+    });
+  }
 });
 
 test("Remove a member and Leave a workspace ask in the page", { skip }, async () => {
@@ -1093,9 +1103,14 @@ test("Reader app: new access, stopping all sharing and Disconnect ask in the pag
   await confirmsInPage(() => { const c = document.querySelector('article.conn[aria-label="Confirm agent"]'), s = c.querySelector('select[aria-label="Access to Prod pass"]'); s.value = "read_write"; s.dispatchEvent(new Event("change")); return [...c.querySelectorAll("button")].find((b) => b.textContent === "Save projects"); }, {
     title: "Give \u201CConfirm agent\u201D new access to 1 project(s)?", text: "The app can use it immediately.", go: "Give access",
     unchanged: async () => assert.deepEqual(await access(), [["ppq", "read"]]),
-    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "Projects updated"); assert.deepEqual(await access(), [["ppq", "read+write"]]); },
+    performed: async () => {
+      await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "Projects updated");
+      // The list is redrawn from the server: the new card's saved access shows read & edit (the old card showed read).
+      await page.waitForFunction((c) => [...(document.querySelector(c)?.querySelectorAll(".conn-access li span") || [])].some((x) => x.textContent === "read & edit"), {}, card);
+      assert.deepEqual(await access(), [["ppq", "read+write"]]);
+    },
   });
-  await page.waitForSelector(card); await edit();
+  await edit();
   await confirmsInPage(() => { const c = document.querySelector('article.conn[aria-label="Confirm agent"]'); c.querySelectorAll(".scope-row select").forEach((s) => { s.value = ""; s.dispatchEvent(new Event("change")); }); return [...c.querySelectorAll("button")].find((b) => b.textContent === "Save projects"); }, {
     title: "Stop sharing every project with \u201CConfirm agent\u201D?", text: "It stays connected, with no projects, until you share some or disconnect it.", go: "Stop sharing",
     unchanged: async () => assert.deepEqual(await access(), [["ppq", "read+write"]]),
