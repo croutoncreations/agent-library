@@ -448,7 +448,8 @@ function pageHead(title, opts) {
 // Purposeful empty/error state with a supported next step.
 // In-page confirmation (instead of window.confirm), like the inline danger-zone confirms: a labelled group placed
 // after `after`, focus on the confirm button, Escape or Cancel closes it and returns focus to `opener`. Resolves true
-// only when confirmed. Opening another one closes the previous (resolving it false). opts.tapRect: where the tap that
+// only when confirmed (focus then goes back to `opener` unless the caller moves it). Opening another one closes the
+// previous (resolving it false). opts.tapRect: where the tap that
 // asked landed, when that isn't the opener's place (an item in a menu that closed before asking); the second-tap guard
 // then keeps the confirm button off that place instead.
 var inlineConfirmSeq = 0, inlineConfirmOpen = null;
@@ -469,6 +470,9 @@ function inlineConfirm(opener, after, title, text, goLabel, opts) {
       if (!ok) after.dispatchEvent(new CustomEvent("inlineconfirmclosed", { bubbles: true }));
       var k = S.cleanups.indexOf(onLeave); if (k >= 0) S.cleanups.splice(k, 1);
       if (!ok && !quiet && opener && opener.isConnected) opener.focus();
+      // Confirmed: removing the box dropped focus to the page. Put it back on the opener (as the browser's confirm box
+      // did), queued before the caller resumes, so a caller that redraws and focuses something else still wins.
+      if (ok) queueMicrotask(function () { var a = document.activeElement; if (opener && opener.isConnected && (!a || a === document.body)) opener.focus(); });
       resolve(ok);
     }
     function onLeave() { done(false, true); }
