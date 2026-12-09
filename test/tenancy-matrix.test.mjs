@@ -88,7 +88,7 @@ const mcpCall = async (m, name, args) => { try { const r = await m.call(name, ar
 const oc = async (agent, name, args) => { const r = await agent.call(name, args); return { status: toolStatus(r), text: JSON.stringify(r.data ?? {}) }; };
 
 // Real Chrome: open Settings -> Publishing apps as `who`, find the card for another person's app, tick its sharing switch
-// (accepting the confirmation) and wait for the server's answer.
+// (confirming in the page) and wait for the server's answer.
 const CHROME = process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const PUPPETEER = `${process.env.HOME}/.npm-packages/lib/node_modules/puppeteer`;
 const haveChrome = existsSync(CHROME) && existsSync(PUPPETEER);
@@ -98,13 +98,14 @@ async function settingsSwitch(who, publisherId, appName) {
     const p = await browser.newPage();
     const [cn, cv] = who.cookie.split("=");
     await p.setCookie({ name: cn, value: cv, url: h.appUi });
-    p.on("dialog", (d) => d.accept());
     await p.goto(`${h.appUi}/#/settings/publishing`);
     const sel = `input[aria-label="Let people and agents edit ${appName}'s files"]`;
     await p.waitForSelector(sel, { timeout: 15000 });
     assert.match(await p.evaluate(() => document.body.innerText), /Other apps publishing into your projects/i);
     const done = p.waitForResponse((r) => r.url().endsWith(`/api/publishers/${publisherId}/sharing`) && r.request().method() === "PUT");
     await p.click(sel);
+    // Turning it on asks in the page.
+    await p.waitForSelector(".inline-confirm button.confirm-go"); await p.click(".inline-confirm button.confirm-go");
     assert.equal((await done).status(), 200);
   } finally { await browser.close(); }
 }

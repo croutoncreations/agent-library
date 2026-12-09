@@ -155,8 +155,10 @@ test("a demoted viewer's unsaved draft is never saved; it stays readable with Co
   assert.deepEqual(restoreVisible, [], "no visible Restore buttons for a viewer");
   await bob.evaluate(() => [...document.querySelectorAll("[role=tab]")].find((x) => x.textContent.trim() === "Preview").click());
   // Discard clears the local draft.
-  bob.once("dialog", (d) => d.accept());
   await (await bob.$("xpath/.//button[normalize-space()='Discard']")).click();
+  // Discard asks in the page.
+  await bob.waitForSelector(".unsaved-draft .inline-confirm button.confirm-go"); await bob.click(".unsaved-draft .inline-confirm button.confirm-go");
+  await bob.waitForFunction(() => !document.querySelector(".unsaved-draft"));
   const left = await bob.evaluate((ids) => Object.keys(localStorage).filter((k) => k.endsWith(`${ids.pid}:${ids.aid}`)).length, ids);
   assert.equal(left, 0);
   // Discard sticks: leaving the document and coming back shows no draft box.
@@ -191,8 +193,10 @@ test("demoted while typing: the refused save switches to view-only, keeps the te
   await waitText(bob, /weren't saved/);
   assert.match(await bob.$eval(".unsaved-draft textarea", (t) => t.value), /plus typed words/);
   assert.equal(await bob.$(".ed-host"), null, "the editor is gone");
-  bob.once("dialog", (d) => d.accept());
   await (await bob.$("xpath/.//button[normalize-space()='Discard']")).click();
+  // Discard asks in the page.
+  await bob.waitForSelector(".unsaved-draft .inline-confirm button.confirm-go"); await bob.click(".unsaved-draft .inline-confirm button.confirm-go");
+  await bob.waitForFunction(() => !document.querySelector(".unsaved-draft"));
   // Leaving and coming back: the discarded text doesn't return.
   await bob.goto(`${APP}/#/projects`); await waitText(bob, /Lab notes/);
   await bob.goto(`${APP}/#/p/${ids.pid}/a/${ids.aid}`); await waitText(bob, /view-only access/);

@@ -414,6 +414,8 @@ test("Chrome: refresh, conflict reload, History restore and reload use each kind
       await page.waitForSelector(".conflict:not([hidden])");
       await page.waitForFunction(() => document.querySelector("#conflict-theirs")?.value.startsWith("<h1>") || document.querySelector("#conflict-theirs")?.value.startsWith("# Refresh"));
       await page.$$eval(".conflict button", es => es.find(e => e.textContent === "Load latest (discard mine)").click());
+      // It asks in the page first.
+      await page.waitForSelector(".conflict .inline-confirm button.confirm-go"); await page.click(".conflict .inline-confirm button.confirm-go");
       await saved(3); await page.setRequestInterception(false); page.off("request", intercept);
       await tab(view);
       await page.waitForFunction(html => document.querySelector(html ? ".render-notice" : ".preview-note")?.hidden, {}, html);
