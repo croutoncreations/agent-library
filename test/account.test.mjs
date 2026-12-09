@@ -102,17 +102,28 @@ test("browser: Settings opens on Account: details, usage against the plan, plans
       assert.match(info, /Alice/); assert.match(info, /alice@example\.test/); assert.match(info, /Member since/);
       // Personal workspace: projects 1 / 3, no members row, the shared-workspaces count from the personal plan.
       const plan = await text(page, "section[aria-labelledby=acct-plan-h]");
-      assert.match(plan, /Free plan/); assert.match(plan, /Projects\s+1 \/ 3/); assert.match(plan, /Shared workspaces you own\s+1 \/ 1\s+Limit reached/); assert.doesNotMatch(plan, /Room to add more/);
-      assert.doesNotMatch(plan, /Members/);
+      assert.match(plan, /Free plan/); assert.match(plan, /Projects\s+1 \/ 3/); assert.match(plan, /Your account\s+Shared workspaces\s+1 \/ 1\s+Limit reached/);
+      assert.match(plan, /Usage in your personal workspace/); assert.equal(await page.$eval(".acct-yours [role=meter]", (m) => document.getElementById(m.getAttribute("aria-labelledby")).getAttribute("aria-label")), "Shared workspaces you own"); assert.match(plan, /Members and invitations belong to shared workspaces/);
+      // No usage label wraps: every meter head is one line (the long label is shortened, full text for screen readers).
+      assert.deepEqual(await page.$$eval(".acct-meter-head > span", (xs) => xs.filter((x) => x.getBoundingClientRect().height > 24).map((x) => x.textContent)), []); assert.doesNotMatch(plan, /Room to add more/);
+      assert.equal(await page.$$eval(".acct-meter-head > span", (xs) => xs.some((x) => /Members|invitations/.test(x.textContent))), false, "no member meters on Personal");
       assert.match(plan, /files up to 2\.9 KB and 50 documents and files per project/);
       assert.equal(await page.$eval(".acct-meter [role=meter]", (m) => m.getAttribute("aria-valuetext")), await page.$eval(".acct-meter strong", (e) => e.textContent.replace(" / ", " of ")));
+      // Compare plans starts collapsed; its summary names the plans; opening it shows the table.
+      assert.equal(await page.$eval("#acct-compare", (d) => d.open), false);
+      assert.equal(await page.$eval("#acct-compare table", (t) => t.checkVisibility()), false, "table hidden while collapsed");
+      assert.match(await text(page, "#acct-compare summary"), /Compare plans\s+Free, Pro \(\$8 \/ month\)/);
+      await page.click("#acct-compare summary");
+      assert.equal(await page.$eval("#acct-compare table", (t) => t.checkVisibility()), true, "shown once opened");
       const cmp = await text(page, "section[aria-labelledby=acct-compare-h]");
       assert.match(cmp, /\$8 \/ month/); assert.match(cmp, /Largest file\s+2\.9 KB\s+90\.0 MB/); assert.match(cmp, /API key lifetime\s+Up to 90 days\s+Any, including never/);
       assert.equal(await page.$eval("thead th.current", (e) => e.innerText.includes("Current") && e.innerText.includes("Free")), true);
+      await page.screenshot({ path: `tmp/test-evidence/${name}-personal.png`, fullPage: true });
       // Workspace switcher: the team's usage shows members.
       await page.select("#acct-ws", team);
       await page.waitForFunction(() => /Members\s+2 \/ 2/.test(document.querySelector("section[aria-labelledby=acct-plan-h]")?.innerText ?? ""));
       assert.equal(await page.evaluate(() => document.activeElement?.id), "acct-ws", "focus stays on the picker after switching");
+      assert.doesNotMatch(await page.evaluate(() => document.querySelector("main").innerText), /\bnull\b|undefined/, "no stray null or undefined text");
       assert.match(await page.evaluate(() => location.hash), /^#\/settings\/account\?ws=wsp_/);
       await new Promise((r) => setTimeout(r, 300));
       await page.screenshot({ path: `tmp/test-evidence/${name}.png`, fullPage: true });
@@ -136,6 +147,7 @@ test("browser: a paid workspace shows its renewal and Manage billing; a member s
     assert.match(plan, /Renews on January 15, 2030/); assert.match(plan, /Members\s+2 \/ 5/);
     assert.equal(await page.$$eval("button", (bs) => bs.filter((b) => b.textContent === "Manage billing").length), 1);
     assert.equal(await page.$$eval("button", (bs) => bs.filter((b) => /Upgrade/.test(b.textContent)).length), 0, "already subscribed");
+    await page.click("#acct-compare summary");
     assert.equal(await page.$eval("thead th.current", (e) => e.innerText.includes("Pro")), true);
     await page.screenshot({ path: "tmp/test-evidence/account-pro.png", fullPage: true });
     await page.close();
@@ -209,6 +221,63 @@ test("browser: a plan with no limits (not in PLAN_LIMITS) still shows the plan c
     await page.close();
   });
   sql(`UPDATE workspaces SET plan = 'free' WHERE id = '${team}'`);
+});
+
+test("browser: the upgrade confirmation shows once after paying, then the Account page takes over", async (t) => {
+  sql(`UPDATE workspaces SET plan = 'pro' WHERE id = '${team}'`);
+  await withBrowser(t, async (browser) => {
+    for (const [w, name] of [[1280, "account-upgraded"], [390, "account-upgraded-mobile"]]) {
+      const page = await signedIn(browser, "alice", w, "#/");
+      await page.evaluate(() => localStorage.removeItem("al:upgraded-seen"));
+      await page.evaluate((ws) => { location.hash = "#/settings/upgraded?ws=" + ws + "&session=cs_test_" + "a".repeat(12); }, team);
+      await page.waitForSelector("#upg-h");
+      const card = await text(page, "section[aria-labelledby=upg-h]");
+      assert.match(card, /You're on Pro!/); assert.match(card, /Synthetic Team now has Pro's higher limits\.\s+Renews on January 15, 2030\./);
+      // The new plan's limits (not usage), each with the Free number it replaces.
+      assert.match(card, /Your new limits/i);
+      assert.match(card, /976\.6 KB\s+of storage\s+up from 4\.9 KB/); assert.match(card, /50\s+projects\s+up from 3/); assert.match(card, /5\s+members\s+up from 2/);
+      assert.match(card, /90\.0 MB\s+largest file\s+up from 2\.9 KB/); assert.match(card, /2×\s+agent request rate/);
+      assert.equal(await page.$eval(".upg-when", (e) => e.offsetTop > e.previousElementSibling.offsetTop), true, "renewal on its own line");
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "upg-h", "focus on the heading");
+      assert.match(await page.evaluate(() => location.hash), /^#\/settings\/account\?ws=wsp_/, "its history entry is now the Account page");
+      await new Promise((r) => setTimeout(r, 300));
+      await page.screenshot({ path: `tmp/test-evidence/${name}.png`, fullPage: true });
+      if (w === 1280) {
+        // "Go to Account" opens Account even though the address already reads Account (no hashchange).
+        await page.click(".upg-actions a.btn:not(.secondary)");
+        await page.waitForSelector("#acct-plan-h");
+        assert.equal(await page.$("#upg-h"), null);
+      }
+      // Same return link again (Back, reload, a second tab): straight to Account, no second celebration.
+      await page.evaluate((ws) => { location.hash = "#/settings/upgraded?ws=" + ws + "&session=cs_test_" + "a".repeat(12); }, team);
+      await page.waitForFunction(() => location.hash.startsWith("#/settings/account"));
+      await page.waitForSelector("#acct-plan-h");
+      assert.equal(await page.$("#upg-h"), null);
+      await page.close();
+    }
+  });
+  // Not paid yet (the provider's confirmation hasn't arrived): says it's confirming, never claims the upgrade.
+  sql(`UPDATE workspaces SET plan = 'free' WHERE id = '${team}'`);
+  await withBrowser(t, async (browser) => {
+    const page = await signedIn(browser, "alice", 1280, "#/");
+    await page.evaluate((ws) => { localStorage.removeItem("al:upgraded-seen"); location.hash = "#/settings/upgraded?ws=" + ws + "&session=cs_test_" + "b".repeat(12); }, team);
+    await page.waitForSelector("#upg-h", { timeout: 40000 });
+    const card = await text(page, "section[aria-labelledby=upg-h]");
+    assert.match(card, /We're confirming your payment/); assert.doesNotMatch(card, /You're on/);
+    await page.screenshot({ path: "tmp/test-evidence/account-upgraded-pending.png", fullPage: true });
+    await page.close();
+  });
+  // Leaving while it waits: the stale view never rewrites the new page's address or marks the checkout seen.
+  await withBrowser(t, async (browser) => {
+    const page = await signedIn(browser, "alice", 1280, "#/");
+    await page.evaluate((ws) => { localStorage.removeItem("al:upgraded-seen"); location.hash = "#/settings/upgraded?ws=" + ws + "&session=cs_test_" + "c".repeat(12); }, team);
+    await new Promise((r) => setTimeout(r, 800));
+    await page.evaluate(() => { location.hash = "#/workspaces"; });
+    await new Promise((r) => setTimeout(r, 22000));
+    assert.equal(await page.evaluate(() => location.hash), "#/workspaces", "address left alone");
+    assert.equal(await page.evaluate(() => localStorage.getItem("al:upgraded-seen")), null, "not marked seen");
+    await page.close();
+  });
 });
 
 test("browser: the account menu links to Account and plan; Offline on this device is the other Settings tab", async (t) => {
