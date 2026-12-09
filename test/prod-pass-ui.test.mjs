@@ -116,6 +116,7 @@ test("upload help is true: other file types are kept as downloads; the picker do
   const raw = await owner.req("GET", `/api/projects/ppq/artifacts/${up.id}/content`, undefined, { binary: true });
   assert.equal(raw.status, 200);
   assert.equal(raw.headers.get("content-type"), "application/octet-stream", "kept as a download");
+  assert.match(raw.headers.get("content-disposition") ?? "", /^attachment/, "served as an attachment");
 });
 
 test("an unknown in-app address shows 'Page not found' with a link Home; no sidebar item is current; every known route still opens", { skip }, async () => {
@@ -229,9 +230,9 @@ test("phone (390x844, touch): text is at least 12px and the star, checkboxes and
     assert.ok(crumbs.length >= 1 && crumbs.every(([, w, hgt]) => w >= 44 && hgt >= 44), JSON.stringify(crumbs));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
   } finally {
-    assert.equal((await owner.req("POST", `/api/api-keys/${key.body.id}/revoke`, {})).status, 200);
     await page.setViewport(DESKTOP);
   }
+  assert.equal((await owner.req("POST", `/api/api-keys/${key.body.id}/revoke`, {})).status, 200);
 });
 
 // In-page confirmation contract for one action (inlineConfirm): opening it fires no native dialog; the box names the
