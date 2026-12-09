@@ -415,9 +415,11 @@ test("holding Enter or Space on Move to trash or History's Restore opens the con
 
 // Confirming with Enter held: the key's repeats must not press the button that asked (focus goes back to it after
 // confirming). Puppeteer sends a keyboard.down of a key already down as a repeat (autoRepeat), as a held key does.
-// Whether a project is kept offline in this browser, read from the app's IndexedDB store.
+// Whether a project is kept offline in this browser, read from the app's IndexedDB store. Opening it first creates the
+// stores the way the app does, so the app's database is never left without them.
 const keptOffline = (pid) => page.evaluate((p) => new Promise((res, rej) => {
   const r = indexedDB.open("al-offline", 1);
+  r.onupgradeneeded = () => { const d = r.result; d.createObjectStore("items", { keyPath: "key" }); d.createObjectStore("projects", { keyPath: "pid" }); d.createObjectStore("meta", { keyPath: "k" }); };
   r.onsuccess = () => { const g = r.result.transaction("projects").objectStore("projects").get(p); g.onsuccess = () => { r.result.close(); res(!!g.result); }; g.onerror = () => rej(g.error); };
   r.onerror = () => rej(r.error);
 }), pid);
