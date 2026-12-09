@@ -78,18 +78,29 @@ const CHROME = process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Conte
 const PUPPETEER = `${process.env.HOME}/.npm-packages/lib/node_modules/puppeteer`;
 const haveChrome = existsSync(CHROME) && existsSync(PUPPETEER);
 
-test("browser: the feature probe is 404 with the flag off, and Upload file's help no longer offers CSV or JSON", { skip: !haveChrome && "Chrome not installed" }, async () => {
+test("browser: the feature probe is 404 with the flag off; Upload file's help says CSV and JSON aren't enabled, and a .csv is refused with that", { skip: !haveChrome && "Chrome not installed" }, async () => {
   assert.equal((await owner.req("GET", "/api/projects/off-test/artifacts?kind=csv")).status, 404, "kind filter is App Connect only");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = join(tmpdir(), "al-acoff-upload"); mkdirSync(dir, { recursive: true });
+  const csv = join(dir, "cities.csv"); writeFileSync(csv, "city,temp\nOslo,4\n");
   const browser = await createRequire(import.meta.url)(PUPPETEER).launch({ executablePath: CHROME, headless: true, args: ["--no-first-run"] });
   try {
     const page = await browser.newPage();
     const [cn, cv] = owner.cookie.split("="); await page.setCookie({ name: cn, value: cv, url: APP });
     await page.goto(`${APP}/#/p/off-test`); await page.waitForSelector(".list li");
     await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Upload file").click());
-    // New uploads have no type filter (any file is accepted; other types are kept as downloads): wait for the help text.
-    await page.waitForFunction(() => { const i = document.querySelector('input[type=file][aria-label="File to upload"]'); return i && i.accept === "" && !/CSV|JSON/.test(i.closest(".card").querySelector("p").textContent); }, { polling: 100, timeout: 10000 });
+    // New uploads have no type filter; the help names the exception once the feature probe has answered.
+    await page.waitForFunction(() => /CSV and JSON/.test(document.querySelector('input[type=file][aria-label="File to upload"]')?.closest(".card").querySelector("p").textContent || ""), { polling: 100, timeout: 10000 });
     const help = await page.evaluate(() => document.querySelector('input[type=file][aria-label="File to upload"]').closest(".card").querySelector("p").textContent);
-    assert.doesNotMatch(help, /CSV|JSON/);
+    assert.match(help, /Other file types are kept as downloads \(not previewed\), except CSV and JSON files, which aren't enabled on this installation\./);
+    assert.doesNotMatch(help, /data files \(UTF-8\)/);
+    const input = await page.$('input[type=file][aria-label="File to upload"]');
+    assert.equal(await input.evaluate((i) => i.accept), "");
+    await input.uploadFile(csv);
+    await page.evaluate(() => document.querySelector('input[type=file][aria-label="File to upload"]').closest("form").querySelector("button[type=submit]").click());
+    await page.waitForFunction(() => /CSV and JSON files aren't enabled on this installation/.test(document.querySelector('input[type=file][aria-label="File to upload"]').closest("form").nextElementSibling.textContent), { polling: 100, timeout: 10000 });
   } finally { await browser.close(); }
 });
 
