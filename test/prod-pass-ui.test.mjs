@@ -890,23 +890,28 @@ test("a 'Page not found' address is never saved as the place to resume: a bare l
 // ---- The prompts that used the browser's confirm() until now ask in the page (inlineConfirm) ----
 
 // Opening the box, then `change` edits what it named (a select, a field, a choice); confirming must then send no write
-// whose URL matches `writes`. As in "review Save saves only what was confirmed": the write would start in the confirm
-// click's chain of microtasks, so one macrotask later every request it caused has started.
+// whose URL matches `writes`, and the page says why (in the view's own message line). Writes are recorded from before
+// the confirm click; the check runs once the box is gone and the message shows (the refusal is decided in the click's
+// chain of microtasks, before any write would start), and page errors fail it (a handler that throws sends nothing too).
+const CHANGED_WHILE_ASKING = "That changed while the question was open; nothing was saved.";
 async function confirmAfterChangeSendsNothing(pg, change, writes) {
+  const errorsBefore = pageErrors.length;
   await pg.waitForSelector(".inline-confirm button.confirm-go");
   await change();
   assert.ok(await pg.$(".inline-confirm button.confirm-go"), "the box is still open after the change");
-  const sent = await pg.evaluate(async (src) => {
-    const re = new RegExp(src), sent = [], f = window.fetch;
-    window.fetch = function (u, o) { const m = (o && o.method) || "GET"; if (m !== "GET" && re.test(String(u))) sent.push(m + " " + u); return f.apply(this, arguments); };
-    try {
-      document.querySelector(".inline-confirm button.confirm-go").click();
-      await new Promise((r) => setTimeout(r, 0));
-    } finally { window.fetch = f; }
-    return sent;
+  await pg.evaluate((src) => {
+    const re = new RegExp(src), f = window.fetch;
+    window.__writes = [];
+    window.__restoreFetch = () => { window.fetch = f; };
+    window.fetch = function (u, o) { const m = (o && o.method) || "GET"; if (m !== "GET" && re.test(String(u))) window.__writes.push(m + " " + u); return f.apply(this, arguments); };
+    document.querySelector(".inline-confirm button.confirm-go").click();
   }, writes.source);
-  assert.equal(await pg.$(".inline-confirm"), null, "the box closed");
-  assert.deepEqual(sent, [], "nothing was sent for a choice the box didn't name");
+  try {
+    await pg.waitForFunction((t) => !document.querySelector(".inline-confirm") && [...document.querySelectorAll(".msg")].some((m) => m.textContent === t), {}, CHANGED_WHILE_ASKING);
+  } finally { await pg.evaluate(() => window.__restoreFetch()); }
+  assert.equal(await pg.evaluate((t) => [...document.querySelectorAll(".msg")].find((m) => m.textContent === t).getAttribute("role"), CHANGED_WHILE_ASKING), "status", "announced politely");
+  assert.deepEqual(await pg.evaluate(() => window.__writes), [], "nothing was sent for a choice the box didn't name");
+  assert.deepEqual(pageErrors.slice(errorsBefore), [], "no page errors");
 }
 // Sets a form control in the page as a person would (value, then the event the app listens to).
 const setValue = (pg, sel, value, event = "change") => pg.evaluate((s, v, e) => { const x = document.querySelector(s); x.value = v; x.dispatchEvent(new Event(e, { bubbles: true })); }, sel, value, event);
