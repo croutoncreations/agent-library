@@ -448,9 +448,11 @@ function pageHead(title, opts) {
 // Purposeful empty/error state with a supported next step.
 // In-page confirmation (instead of window.confirm), like the inline danger-zone confirms: a labelled group placed
 // after `after`, focus on the confirm button, Escape or Cancel closes it and returns focus to `opener`. Resolves true
-// only when confirmed. Opening another one closes the previous (resolving it false).
+// only when confirmed. Opening another one closes the previous (resolving it false). opts.tapRect: where the tap that
+// asked landed, when that isn't the opener's place (an item in a menu that closed before asking); the second-tap guard
+// then keeps the confirm button off that place instead.
 var inlineConfirmSeq = 0, inlineConfirmOpen = null;
-function inlineConfirm(opener, after, title, text, goLabel) {
+function inlineConfirm(opener, after, title, text, goLabel, opts) {
   if (inlineConfirmOpen) inlineConfirmOpen(false, true);
   return new Promise(function (resolve) {
     var id = "inline-confirm-" + (++inlineConfirmSeq);
@@ -481,7 +483,7 @@ function inlineConfirm(opener, after, title, text, goLabel) {
     });
     go.addEventListener("click", function () { done(true); });
     cancel.addEventListener("click", function () { done(false); });
-    var was = opener && opener.isConnected ? opener.getBoundingClientRect() : null;
+    var was = opts && opts.tapRect ? opts.tapRect : opener && opener.isConnected ? opener.getBoundingClientRect() : null;
     after.after(box);
     go.focus();
     // A second tap where the opener was must not confirm. A box that grows a card stuck to the bottom of the screen
@@ -2279,7 +2281,8 @@ function fdPanel(pid, fid, msg, onChange) {
   function openMenu() { bar.classList.add("open"); menuBtn.setAttribute("aria-expanded", "true"); document.addEventListener("click", onDoc); document.addEventListener("keydown", onKey); var f = items()[0]; if (f) f.focus(); }
   function closeMenu() { bar.classList.remove("open"); menuBtn.setAttribute("aria-expanded", "false"); document.removeEventListener("click", onDoc); document.removeEventListener("keydown", onKey); }
   // Every action closes the narrow-screen menu first.
-  function act(fn) { return function (e) { closeMenu(); return fn(e); }; }
+  // The tapped item's place is kept (e.tapRect) before the menu closes: a confirmation it opens keeps clear of it.
+  function act(fn) { return function (e) { e.tapRect = e.currentTarget.getBoundingClientRect(); closeMenu(); return fn(e); }; }
   function closeForm() { form.hidden = true; form.replaceChildren(); }
   function nameForm(title, initial, submitText, onSubmit) {
     closeForm();
@@ -2330,7 +2333,7 @@ function fdPanel(pid, fid, msg, onChange) {
         // The box goes under the toolbar (on a phone the menu holding this button has just closed, so focus goes back
         // to the menu button). The folder it names is the one deleted.
         var b = e.currentTarget, f = cur;
-        if (!await inlineConfirm(b.offsetParent ? b : menuBtn, bar, "Delete the empty folder \u201C" + f.path + "\u201D?", "Trashed documents in it move to the project root, so restoring them still works.", "Delete folder")) return;
+        if (!await inlineConfirm(b.offsetParent ? b : menuBtn, bar, "Delete the empty folder \u201C" + f.path + "\u201D?", "Trashed documents in it move to the project root, so restoring them still works.", "Delete folder", { tapRect: e.tapRect })) return;
         try {
           await api("DELETE", "/api/projects/" + enc(pid) + "/folders/" + enc(fid), undefined, { key: uuid() });
           fdInvalidate(pid); toast("Deleted folder " + f.path); location.hash = fdHref(pid, f.parent_id);
