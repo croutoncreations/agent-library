@@ -33,7 +33,7 @@ The protection exists so the app stays the source of truth for its own data. If 
    - `state` and a PKCE S256 `code_challenge`.
 
    You sign in and pick the project and destination (a new folder, an existing folder or the project root). If the app connected before, you can resume its earlier publisher. The page lists who can already read that project, so you know who will see the app's files. The app can suggest a destination (see [Suggested destination](#suggested-destination)), but you can always change it.
-3. **Token exchange.** The app calls `POST https://MCP_HOST/oauth/token` with the code and `code_verifier`, and gets back an access token (15 minutes) and a refresh token. Dynamic client registration can never obtain `agentlib:publish`. Only owner-registered apps can.
+3. **Token exchange.** The app calls `POST https://MCP_HOST/oauth/token` with the code and `code_verifier`, and gets back an access token (15 minutes) and a refresh token. Save the new refresh token from every renewal: the previous one works again only briefly after a lost response, and reusing it after the new one was used signs the publisher out until you reconnect and keep publishing to it ([Refresh tokens](agent-setup.md#refresh-tokens)). Dynamic client registration can never obtain `agentlib:publish`. Only owner-registered apps can.
 4. **The app uses `/v1/publisher/*`** with `Authorization: Bearer <access token>`.
 
 ## Suggested destination
