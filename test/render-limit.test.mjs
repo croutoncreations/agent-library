@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { request } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { startServer, LOCAL_CONFIG, ROOT, sha256 } from "./helpers.mjs";
+import { startServer, waitInFrame, LOCAL_CONFIG, ROOT, sha256 } from "./helpers.mjs";
 import { SERVER_PORTS } from "./ports.mjs";
 import { MARKDOWN_PREVIEW_MAX_BYTES, HTML_RENDER_MAX_BYTES, TEXT_MAX_BYTES } from "../packages/core/src/text-limits.js";
 import { runInNewContext } from "node:vm";
@@ -332,7 +332,7 @@ test("Chrome: saved editor changes cross the render limit in both directions wit
     const saved = async rev => page.waitForFunction(rev => document.querySelector(".status")?.textContent === `Saved - rev ${rev}`, {}, rev);
     const loadedPage = async () => {
       const frame = await page.waitForFrame(f => f.url().startsWith(`http://${CONTENT}/c/`));
-      await frame.waitForFunction(() => document.querySelector("h1")?.textContent === "Crossing HTML");
+      await waitInFrame(frame, () => document.querySelector("h1")?.textContent === "Crossing HTML"); // the frame runs no scripts; see waitInFrame
     };
     for (const kind of ["markdown", "html"]) {
       const MAX = kind === "html" ? HTML_MAX : MARKDOWN_PREVIEW_MAX_BYTES;

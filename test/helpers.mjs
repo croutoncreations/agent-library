@@ -160,6 +160,25 @@ export async function grant(h, pid, label, can_write = true) {
   return r.body; // {grant_id, token, ...} — token never logged
 }
 
+/**
+ * Wait until fn (run inside a Puppeteer frame) returns a truthy value, polling from Node. Use this, not
+ * frame.waitForFunction/waitForSelector, for the rendered-HTML frame (iframe.htmlview): its sandbox disables scripts, and
+ * in such a frame timers and animation frames never fire, so Puppeteer's in-frame polling checks once and then hangs.
+ * Polling from Node is the only way to wait there; it is not a retry around an assertion. A check that lands while the
+ * frame is navigating (e.g. from about:blank to its src) loses its context; that counts as "not yet", like Puppeteer's own wait.
+ */
+export async function waitInFrame(frame, fn, { timeout = 30_000, interval = 50, args = [] } = {}) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    let value;
+    try { value = await frame.evaluate(fn, ...args); }
+    catch (e) { if (!/Execution context was destroyed|Cannot find context/.test(e.message)) throw e; }
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`waitInFrame: timed out after ${timeout} ms waiting for ${fn.toString()} in ${frame.url()}`);
+    await sleep(interval);
+  }
+}
+
 /** Release all functions at the same instant (barrier), return their settled results in order. */
 export async function barrier(fns) {
   let release;
