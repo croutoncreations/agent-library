@@ -22,8 +22,8 @@ const ga=once(mod,'async function singleUseGate(req, env) {'),gb=once(mod,'async
 if(sha(mod.slice(ga,gb))!=='285f93b8558002199dfe0bc6160d05cfccb464dad14cfab2212a2ae856d69e3d')throw Error('Single-use gate changed; review before re-pinning');
 const gate=readFileSync('src/oauth-renewal/single-use-gate.js','utf8').trimEnd()+'\n';
 mod=mod.slice(0,ga)+gate+mod.slice(gb);
-replace('const res = gated instanceof Response ? gated : await as.fetch(gated, env, ctx);',
- 'const res = gated instanceof Response ? gated : await as.fetch(gated.request ?? gated, { ...env, __oauthRefreshClaimBusy: gated.refreshBusy === true }, ctx);');
+replace('const gated = await singleUseGate(req, env);\n        const res = gated instanceof Response ? gated : await as.fetch(gated, env, ctx);',
+ 'const gated = await singleUseGate(req, env, as);\n        const res = gated instanceof Response ? gated : await recordRefreshRotation(env, gated, () => as.fetch(gated.request ?? gated, { ...env, __oauthRefreshClaimBusy: gated.refreshBusy === true }, ctx));');
 replace('at, nowMs() + CONNECTION_TTL_MS),','at, CONNECTION_EXPIRES_AT),');
 replace('CONNECTION_TTL_MS, cache,','CONNECTION_EXPIRES_AT, cache,');
 replace('    CONNECTION_TTL_MS = 30 * 24 * 36e5;','    CONNECTION_EXPIRES_AT = Date.UTC(9999, 0, 1);');

@@ -1,7 +1,8 @@
 // Exercise the actual deployed bundle and OAuth provider with synthetic storage; no accounts or network.
 import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,rmSync,readdirSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -17,30 +18,56 @@ class KV {
  async delete(k){this.rows.delete(k);}
  async list({prefix='' }={}){return {keys:[...this.rows.keys()].filter(k=>k.startsWith(prefix)).map(name=>({name})),list_complete:true};}
 }
+// D1 stand-in over node:sqlite with the real migrations. batch() is one transaction, like D1.
+function d1(sqlite,hook){
+ const exec=(q,p,mode)=>{hook(q);const st=sqlite.prepare(q);if(mode==='run'&&!/\bRETURNING\b/i.test(q)&&!/^\s*SELECT/i.test(q)){const r=st.run(...p);return {results:[],meta:{changes:Number(r.changes)}};}const rows=st.all(...p);return {results:rows,meta:{changes:rows.length}};};
+ const stmt=(q,p=[])=>({bind:(...b)=>stmt(q,b),q,p,
+  async first(col){const r=exec(q,p,'all').results[0]??null;return col&&r?r[col]:r;},
+  async run(){return exec(q,p,'run');},async all(){return exec(q,p,'all');}});
+ return {prepare:q=>stmt(q),async batch(list){sqlite.exec('BEGIN');try{const out=list.map(s=>exec(s.q,s.p,'run'));sqlite.exec('COMMIT');return out;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
+}
 async function fixture({publisher=false}={}){
  const origin='https://library-'+crypto.randomUUID()+'.example.test',resource=origin+'/mcp',redirect='http://127.0.0.1/callback';
- const connection={id:'oac_synthetic12345',owner_principal_id:'human',revoked_at:null,expires_at:Date.now()+30*86400000};
+ const sqlite=new DatabaseSync(':memory:');
+ for(const f of readdirSync(new URL('../migrations/',import.meta.url)).sort())sqlite.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ const now=new Date().toISOString();
+ sqlite.exec(`INSERT INTO principals VALUES ('human','human','i','s1','Owner','${now}'), ('agt_pub','agent','i','s2','Publisher','${now}');
+  INSERT INTO projects VALUES ('project','human','Synthetic','${now}');
+  INSERT INTO oauth_connections (id, owner_principal_id, project_id, client_id, client_name, redirect_uri, resource, can_read, can_write, created_at, expires_at) VALUES ('oac_synthetic12345','human','project','c','C','r','res',1,0,'${now}',${Date.now()+30*86400000});
+  INSERT INTO oauth_connection_projects VALUES ('oac_synthetic12345','project',0);
+  INSERT INTO review_grants (path_kind, path_id, project_id, created_at) VALUES ('oauth','oac_synthetic12345','project','${now}');
+  INSERT INTO app_clients (id, owner_principal_id, client_id, display_name, redirect_uris, origins, created_at) VALUES ('apc_synthetic','human','placeholder','Synthetic app','[]','[]','${now}');
+  INSERT INTO publishers (id, owner_principal_id, principal_id, app_client_id, display_name, project_id, created_at) VALUES ('pub_synthetic12345','human','agt_pub','apc_synthetic','Synthetic','project','${now}');`);
  let fail,revokedDuringRenewal=false;
- const claims=new Map();
- const DB={prepare(q){return {bind(...p){return {async first(){
-  if(q.includes('rate_counters'))return 1;
-  if(q.includes('UPDATE oauth_code_redemptions')){const old=claims.get(p[1]);if(old===undefined||old>p[2])return null;claims.set(p[1],p[0]);return {code_hash:p[1]};}
-  const stage=q.startsWith('UPDATE')?'renew':'read';if(fail===stage)throw Error('synthetic database outage');
-  if(q.startsWith('UPDATE')){if(revokedDuringRenewal)connection.revoked_at=1;if(connection.revoked_at!==null||connection.expires_at<=p[2])return null;connection.expires_at=p[0];return {id:connection.id};}
-  if(q.includes('FROM publishers'))return {id:'pub_synthetic12345',revoked_at:connection.revoked_at,token_epoch:1};
-  return {...connection};
- },async run(){
-  if(q.startsWith('INSERT INTO oauth_code_redemptions')){if(claims.has(p[0]))return {meta:{changes:0}};claims.set(p[0],p[1]);return {meta:{changes:1}};}
-  return {meta:{changes:0}};
- },async all(){if(fail==='projects')throw Error('synthetic database outage');return {results:[{id:'project',can_write:0}]};}};}};}};
- const env={DB,OAUTH_KV:new KV()},as=servers(origin).as,api=as.getOAuthApi(env);
+ const hook=q=>{
+  const stage=/^UPDATE oauth_connections SET expires_at/.test(q)?'renew':/FROM oauth_connections WHERE id|FROM publishers pb JOIN/.test(q)?'read':/FROM oauth_connection_projects cp JOIN projects/.test(q)?'projects':null;
+  if(stage&&fail===stage)throw Error('synthetic database outage');
+  if(stage==='renew'&&revokedDuringRenewal)sqlite.exec("UPDATE oauth_connections SET revoked_at = 1");
+ };
+ const row=q=>sqlite.prepare(q).get();
+ const DB=d1(sqlite,hook);
+ const env={DB,OAUTH_KV:new KV(),APP_CONNECT_ENABLED:publisher?'1':undefined},as=servers(origin,publisher).as,api=as.getOAuthApi(env);
  const client=await api.createClient({clientName:'Synthetic client',redirectUris:[redirect],tokenEndpointAuthMethod:'none'});
+ sqlite.prepare("UPDATE app_clients SET client_id = ?").run(client.clientId);
  const verifier='v'.repeat(64),challenge=createHash('sha256').update(verifier).digest('base64url');
- const complete=await api.completeAuthorization({request:{clientId:client.clientId,redirectUri:redirect,responseType:'code',resource,scope:['agentlib:read','offline_access'],codeChallenge:challenge,codeChallengeMethod:'S256',state:'synthetic'},userId:connection.id,metadata:{},scope:['agentlib:read','offline_access'],props:publisher?{publisher_id:'pub_synthetic12345',epoch:1}:{connection_id:connection.id}});
- const send=async fields=>{const response=await handleOAuthHost(new Request(origin+'/oauth/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:client.clientId,resource,...fields})}),env,{},new URL(origin).host);return {status:response.status,body:await response.json(),retryAfter:response.headers.get('retry-after')};};
- const issued=await send({grant_type:'authorization_code',code:new URL(complete.redirectTo).searchParams.get('code'),code_verifier:verifier,redirect_uri:redirect});
- assert.equal(issued.status,200,JSON.stringify(issued.body));
- return {env,connection,issued,as,client,send,claims,expireClaims:()=>{for(const [key,value] of claims)claims.set(key,value-300001);},setFailure:v=>{fail=v;},raceRevocation:()=>{revokedDuringRenewal=true;},refresh:token=>send({grant_type:'refresh_token',refresh_token:token??issued.body.refresh_token})};
+ const authorize=async epoch=>{
+  const scope=publisher?['agentlib:publish','offline_access']:['agentlib:read','offline_access'],res=publisher?origin+'/v1':resource;
+  const complete=await api.completeAuthorization({request:{clientId:client.clientId,redirectUri:redirect,responseType:'code',resource:res,scope,codeChallenge:challenge,codeChallengeMethod:'S256',state:'synthetic'},userId:publisher?`pub_synthetic12345.e${epoch}`:'oac_synthetic12345',metadata:{},scope,props:publisher?{publisher_id:'pub_synthetic12345',epoch}:{connection_id:'oac_synthetic12345'},revokeExistingGrants:false});
+  const r=await send({grant_type:'authorization_code',code:new URL(complete.redirectTo).searchParams.get('code'),code_verifier:verifier,redirect_uri:redirect},res);
+  assert.equal(r.status,200,JSON.stringify(r.body));return r;
+ };
+ const send=async(fields,res=publisher?origin+'/v1':resource)=>{const response=await handleOAuthHost(new Request(origin+'/oauth/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:client.clientId,resource:res,...fields})}),env,{},new URL(origin).host);return {status:response.status,body:await response.json(),retryAfter:response.headers.get('retry-after')};};
+ const issued=await authorize(1);
+ const connection={get revoked_at(){return row("SELECT revoked_at FROM oauth_connections").revoked_at;},set revoked_at(v){sqlite.prepare("UPDATE oauth_connections SET revoked_at = ?").run(v);sqlite.prepare("UPDATE publishers SET revoked_at = ?").run(v);},
+  get expires_at(){return row("SELECT expires_at FROM oauth_connections").expires_at;},set expires_at(v){sqlite.prepare("UPDATE oauth_connections SET expires_at = ?").run(v);}};
+ const audits=action=>sqlite.prepare("SELECT * FROM audits WHERE action = ? ORDER BY seq").all(action);
+ const grants=()=>[...env.OAUTH_KV.rows.keys()].filter(k=>k.startsWith('grant:'));
+ return {env,sqlite,connection,issued,as,client,send,audits,grants,authorize,row,
+  publisherRow:()=>row("SELECT token_epoch, revoked_at FROM publishers"),
+  expireClaims:()=>sqlite.exec("UPDATE oauth_code_redemptions SET redeemed_at = redeemed_at - 300001"),
+  clearClaims:()=>sqlite.exec("DELETE FROM oauth_code_redemptions"),
+  ageRotation:ms=>sqlite.prepare("UPDATE oauth_refresh_rotations SET rotated_at = rotated_at - ?").run(ms),
+  setFailure:v=>{fail=v;},raceRevocation:()=>{revokedDuringRenewal=true;},refresh:token=>send({grant_type:'refresh_token',refresh_token:token??issued.body.refresh_token})};
 }
 for(const stage of ['read','projects','renew'])test('temporary '+stage+' failure preserves the grant and original refresh token',async()=>{
  const f=await fixture();f.setFailure(stage);
@@ -74,7 +101,7 @@ test('publisher refresh survives a database outage but confirmed revocation stil
 test('cleanup of 31-day redemption history never permits replay of a previous refresh token',async()=>{
  const f=await fixture(),old=f.issued.body.refresh_token;const renewed=await f.refresh();assert.equal(renewed.status,200);
  const now=Date.now,at=now();try{
-  Date.now=()=>at+45*86400000;f.claims.clear();
+  Date.now=()=>at+45*86400000;f.clearClaims();
   const replay=await f.refresh(old);assert.equal(replay.status,400);assert.equal(replay.body.error,'invalid_grant');
   assert.equal((await f.refresh(renewed.body.refresh_token)).status,200,'the current token still renews');
  }finally{Date.now=now;}
