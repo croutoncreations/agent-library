@@ -248,8 +248,13 @@ test("Chrome: Home hides Needs review when empty and shows it when an edit waits
     const d1 = await newDoc("Default review");
     assert.deepEqual(d1.shown, { value: "required", label: "Required (project default)" });
     assert.equal(d1.review.mode, "required", "project default applied");
-    const d2 = await newDoc("Chosen review", "advisory");
+    // The mode set after creating states the mode the new document had (expected_mode), like the Details save.
+    const modePuts = [];
+    const seenPut = (r) => { if (r.method() === "PUT" && /\/review-mode$/.test(new URL(r.url()).pathname)) modePuts.push(JSON.parse(r.postData())); };
+    page.on("request", seenPut);
+    const d2 = await newDoc("Chosen review", "advisory").finally(() => page.off("request", seenPut));
     assert.equal(d2.review.mode, "advisory", "the choice on the form wins");
+    assert.deepEqual(modePuts.map((x) => [x.mode, x.expected_mode]), [["advisory", "required"]]);
     const d3 = await newDoc("No review", "off");
     assert.equal(d3.review, undefined, "off: no review state");
     // Connections: Can review toggle (workspace admins, per project).

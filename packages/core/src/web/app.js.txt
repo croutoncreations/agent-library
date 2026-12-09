@@ -2121,7 +2121,7 @@ function rvNewDocReview(pid, kindOf) {
       var want = sel.value, a = "/api/projects/" + enc(pid) + "/artifacts/" + enc(aid);
       try {
         var cur = ((await api("GET", a)).artifact.review || {}).mode || "off";
-        if (cur !== want) await api("PUT", a + "/review-mode", { mode: want, expected_revision: rev || 1 });
+        if (cur !== want) await api("PUT", a + "/review-mode", { mode: want, expected_revision: rev || 1, expected_mode: cur });
       } catch (err) { toast(err.status === 409 ? "Created. The document changed right away, so review wasn't set: set it from Details." : "Created. Review couldn't be set: " + err.message); }
     } };
 }
