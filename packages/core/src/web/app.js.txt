@@ -1815,6 +1815,8 @@ async function viewProposal(pid, prp) {
     var reject = h("button", { type: "button", class: "danger", onclick: function () { send("reject", false); } }, "Reject");
     var editArea = h("div", { class: "rv-edit", hidden: true });
     function openEditor() {
+      // An open "Reject this proposal?" box belongs to the decision being replaced by the editor: close it.
+      if (inlineConfirmOpen && decideCard.querySelector(".inline-confirm")) inlineConfirmOpen(false, true);
       editArea.hidden = false; editBtn.hidden = true; approve.hidden = true;
       var parts = [h("p", { class: "muted small", text: "Your version is published instead of the proposed one; you'll be shown as its author, with " + p.who + " credited." })];
       if (p.kind !== "binary" && bodyText !== null) {

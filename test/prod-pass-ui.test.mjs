@@ -485,3 +485,73 @@ test("Move to trash confirmed after the details changed elsewhere is refused wit
   assert.equal(a.status, 200, "not trashed");
   assert.equal(a.body.artifact.trashed, false);
 });
+
+// A document that requires review and an agent's pending edit of it; returns the proposal id.
+let reviewAgent = null;
+async function pendingProposal(title) {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title, body: "one\n" })).body.artifact_id;
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}/review-mode`, { mode: "required", expected_revision: 1 })).status, 200);
+  reviewAgent ??= await h.connectMcpAgent({ ppq: "write" }, { clientName: "Guard agent" });
+  const s = await reviewAgent.call("save_markdown", { project_id: "ppq", artifact_id: id, expected_revision: 1, body: "one\ntwo\n", change_note: "More", idempotency_key: "pg-" + id });
+  assert.equal(s.data.status, "pending_review", JSON.stringify(s.data));
+  return s.data.proposal_id;
+}
+
+test("Reject's confirmation closes when 'Edit and approve…' opens the editor", { skip }, async () => {
+  const prp = await pendingProposal("Editor closes reject");
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/review/${prp}`);
+  await page.waitForSelector(".rv-decide");
+  await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject").click());
+  await page.waitForSelector(".rv-decide .inline-confirm");
+  await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Edit and approve…").click());
+  await page.waitForSelector(".rv-edit:not([hidden])");
+  assert.equal(await page.$(".inline-confirm"), null, "no Reject box beside the editor");
+  assert.equal((await owner.req("GET", `/api/projects/ppq/proposals/${prp}`)).body.proposal.status, "pending");
+});
+
+test("a Reject confirmed while Approve is already being sent sends nothing more (one decision)", { skip }, async () => {
+  const prp = await pendingProposal("One decision");
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/review/${prp}`);
+  await page.waitForSelector(".rv-decide");
+  const sent = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const on = async (r) => {
+    if (r.isInterceptResolutionHandled()) return;
+    if (r.method() === "POST" && new URL(r.url()).pathname.endsWith(`/proposals/${prp}/review`)) { sent.push(JSON.parse(r.postData()).decision); await gate; }
+    r.continue();
+  };
+  await page.setRequestInterception(true); page.on("request", on);
+  try {
+    await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject").click());
+    await page.waitForSelector(".rv-decide .inline-confirm button.confirm-go");
+    // Approve is sent (and held) while the Reject box is open; then Reject is confirmed.
+    await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Approve").click());
+    await page.waitForFunction(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Approve").disabled);
+    while (!sent.length) await new Promise((r) => setTimeout(r, 25));
+    await page.evaluate(() => document.querySelector(".rv-decide .inline-confirm button.confirm-go").click());
+    release();
+    await page.waitForFunction(() => !/\/review\/prp_/.test(location.hash));
+  } finally { release(); page.off("request", on); await page.setRequestInterception(false); }
+  assert.deepEqual(sent, ["approve"], "only the Approve was sent");
+  assert.equal((await owner.req("GET", `/api/projects/ppq/proposals/${prp}`)).body.proposal.status, "approved");
+});
+
+test("review Save saves only what was confirmed: changing the choice while the box is open saves nothing", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Choice changed", body: "one" })).body.artifact_id;
+  await openReviewConfirm(id, "required");
+  await page.click('.rv-docmode input[value="advisory"]');
+  assert.equal(await page.evaluate(() => !!document.querySelector(".rv-docmode .inline-confirm")), true, "the box is still open");
+  const puts = [];
+  const watch = (r) => { if (r.method() === "PUT" && new URL(r.url()).pathname.endsWith("/review-mode")) puts.push(r.url()); };
+  page.on("request", watch);
+  try {
+    await page.click(".rv-docmode .inline-confirm button.confirm-go");
+    await page.waitForFunction(() => !document.querySelector(".rv-docmode .inline-confirm"));
+    await page.waitForNetworkIdle({ idleTime: 300 });
+  } finally { page.off("request", watch); }
+  assert.deepEqual(puts, [], "nothing saved");
+  assert.equal((await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact.review, undefined);
+});
