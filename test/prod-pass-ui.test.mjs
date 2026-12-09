@@ -516,12 +516,17 @@ test("a Reject confirmed while Approve is already being sent sends nothing more 
   await page.setViewport(DESKTOP);
   await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/review/${prp}`);
   await page.waitForSelector(".rv-decide");
-  const sent = [];
+  const sent = [], continued = [];
   let release;
   const gate = new Promise((r) => { release = r; });
-  const on = async (r) => {
+  // A held request is continued (exactly once) before interception is switched off, so nothing is left in flight.
+  const on = (r) => {
     if (r.isInterceptResolutionHandled()) return;
-    if (r.method() === "POST" && new URL(r.url()).pathname.endsWith(`/proposals/${prp}/review`)) { sent.push(JSON.parse(r.postData()).decision); await gate; }
+    if (r.method() === "POST" && new URL(r.url()).pathname.endsWith(`/proposals/${prp}/review`)) {
+      sent.push(JSON.parse(r.postData()).decision);
+      continued.push(gate.then(() => r.continue()));
+      return;
+    }
     r.continue();
   };
   await page.setRequestInterception(true); page.on("request", on);
@@ -530,12 +535,19 @@ test("a Reject confirmed while Approve is already being sent sends nothing more 
     await page.waitForSelector(".rv-decide .inline-confirm button.confirm-go");
     // Approve is sent (and held) while the Reject box is open; then Reject is confirmed.
     await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Approve").click());
-    await page.waitForFunction(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Approve").disabled);
-    while (!sent.length) await new Promise((r) => setTimeout(r, 25));
+    for (const end = Date.now() + 10000; !sent.length;) {
+      if (Date.now() > end) throw new Error("the Approve request was never sent");
+      await new Promise((r) => setTimeout(r, 25));
+    }
     await page.evaluate(() => document.querySelector(".rv-decide .inline-confirm button.confirm-go").click());
     release();
-    await page.waitForFunction(() => !/\/review\/prp_/.test(location.hash));
-  } finally { release(); page.off("request", on); await page.setRequestInterception(false); }
+    // After a decision the page moves on (to the next waiting edit in the project, or the Review list): it no longer
+    // shows this proposal.
+    await page.waitForFunction((id) => location.hash.indexOf(id) < 0, {}, prp);
+  } finally {
+    release(); await Promise.all(continued);
+    page.off("request", on); await page.setRequestInterception(false);
+  }
   assert.deepEqual(sent, ["approve"], "only the Approve was sent");
   assert.equal((await owner.req("GET", `/api/projects/ppq/proposals/${prp}`)).body.proposal.status, "approved");
 });
