@@ -116,6 +116,7 @@ test("upload help is true: other file types are kept as downloads; the picker do
   const raw = await owner.req("GET", `/api/projects/ppq/artifacts/${up.id}/content`, undefined, { binary: true });
   assert.equal(raw.status, 200);
   assert.equal(raw.headers.get("content-type"), "application/octet-stream", "kept as a download");
+  assert.match(raw.headers.get("content-disposition") ?? "", /^attachment/, "served as an attachment");
 });
 
 test("an unknown in-app address shows 'Page not found' with a link Home; no sidebar item is current; every known route still opens", { skip }, async () => {
@@ -163,7 +164,7 @@ async function sharedWorkspace() {
   return (WS = r.body.id);
 }
 
-test("an invitation that wasn't emailed says so without implying a fault (daily limit or not sent), still as a warning alert", { skip }, async () => {
+test("an invitation that couldn't be emailed says so, naming a per-address daily limit only as a possibility, still as a warning alert", { skip }, async () => {
   const ws = await sharedWorkspace();
   await page.setViewport(DESKTOP);
   await page.goto(`${APP}/#/workspaces/${ws}`);
@@ -182,7 +183,7 @@ test("an invitation that wasn't emailed says so without implying a fault (daily 
     await page.evaluate(() => document.querySelector("form.invite-form button[type=submit]").click());
     await page.waitForSelector(".callout.warn[role=alert]");
     const text = await page.$eval(".callout.warn[role=alert]", (e) => e.textContent);
-    assert.equal(text, "This invitation wasn't emailed (there's a daily limit on invitation emails, or the email couldn't be sent). Copy the link below and send it yourself.");
+    assert.equal(text, "This invitation couldn't be emailed (some services limit how many invitations go to one address per day). Copy the link below and send it yourself.");
     assert.doesNotMatch(await page.evaluate(() => document.querySelector("main").innerText), /We couldn't email/);
   } finally { page.off("request", answer); await page.setRequestInterception(false); }
 });
@@ -229,9 +230,9 @@ test("phone (390x844, touch): text is at least 12px and the star, checkboxes and
     assert.ok(crumbs.length >= 1 && crumbs.every(([, w, hgt]) => w >= 44 && hgt >= 44), JSON.stringify(crumbs));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
   } finally {
-    assert.equal((await owner.req("POST", `/api/api-keys/${key.body.id}/revoke`, {})).status, 200);
     await page.setViewport(DESKTOP);
   }
+  assert.equal((await owner.req("POST", `/api/api-keys/${key.body.id}/revoke`, {})).status, 200);
 });
 
 // In-page confirmation contract for one action (inlineConfirm): opening it fires no native dialog; the box names the
@@ -435,4 +436,138 @@ test("status pages: space under the centered action (Page not found, and a sign-
       assert.ok(sticky.gap <= 1, `${vp.width}: the sticky bar is ${sticky.gap}px above the card's bottom`);
     }
   } finally { await p2.close(); await page.setViewport(DESKTOP); }
+});
+
+// Opens a document with Details open and its review Save confirmation open for `mode` (the box names the version).
+async function openReviewConfirm(id, mode) {
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".rv-docmode:not([hidden])");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  await page.click(`.rv-docmode input[value="${mode}"]`);
+  await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting").click());
+  await page.waitForSelector(".rv-docmode .inline-confirm button.confirm-go");
+}
+// Another writer saves the next version; the page picks it up through its own refresh (window focus).
+async function anotherWriterSaves(id, rev, body) {
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}`, { expected_revision: rev, body })).status, 200);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction((n) => document.querySelector(".status")?.textContent === `Saved - rev ${n}`, {}, rev + 1);
+}
+
+test("Require review confirmed after the document changed underneath vouches for nothing: 'document changed', mode unchanged", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Underneath review", body: "one" })).body.artifact_id;
+  await openReviewConfirm(id, "required");
+  assert.match(await page.$eval(".rv-docmode .inline-confirm", (b) => b.textContent), /Version 1 counts as reviewed/);
+  await anotherWriterSaves(id, 1, "one\ntwo");
+  assert.equal(await page.evaluate(() => !!document.querySelector(".rv-docmode .inline-confirm")), true, "the box is still open");
+  await page.click(".rv-docmode .inline-confirm button.confirm-go");
+  await page.waitForFunction(() => /The document changed \(now v2\)/.test(document.querySelector(".rv-docmode .msg")?.textContent || ""));
+  const a = (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact;
+  assert.equal(a.review, undefined, "review stays off; no version was marked reviewed");
+});
+
+test("Move to trash confirmed after the details changed elsewhere is refused with 'changed elsewhere'; not trashed", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Trash underneath", body: "x" })).body.artifact_id;
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".preview");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  await page.evaluate(() => [...document.querySelectorAll(".below button")].find((x) => x.textContent === "Move to trash").click());
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  const mv = (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact.meta_version;
+  assert.equal((await owner.req("PATCH", `/api/projects/ppq/artifacts/${id}`, { expected_meta_version: mv, title: "Renamed elsewhere" })).status, 200);
+  // The page picks up the rename through its own refresh while the box stays open.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => document.querySelector(".titlebar h1")?.textContent === "Renamed elsewhere");
+  await page.click(".inline-confirm button.confirm-go");
+  await page.waitForFunction(() => [...document.querySelectorAll(".below .msg")].some((m) => /Details were changed elsewhere/.test(m.textContent)));
+  const a = await owner.req("GET", `/api/projects/ppq/artifacts/${id}`);
+  assert.equal(a.status, 200, "not trashed");
+  assert.equal(a.body.artifact.trashed, false);
+});
+
+// A document that requires review and an agent's pending edit of it; returns the proposal id.
+let reviewAgent = null;
+async function pendingProposal(title) {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title, body: "one\n" })).body.artifact_id;
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}/review-mode`, { mode: "required", expected_revision: 1 })).status, 200);
+  reviewAgent ??= await h.connectMcpAgent({ ppq: "write" }, { clientName: "Guard agent" });
+  const s = await reviewAgent.call("save_markdown", { project_id: "ppq", artifact_id: id, expected_revision: 1, body: "one\ntwo\n", change_note: "More", idempotency_key: "pg-" + id });
+  assert.equal(s.data.status, "pending_review", JSON.stringify(s.data));
+  return s.data.proposal_id;
+}
+
+test("Reject's confirmation closes when 'Edit and approve…' opens the editor", { skip }, async () => {
+  const prp = await pendingProposal("Editor closes reject");
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/review/${prp}`);
+  await page.waitForSelector(".rv-decide");
+  await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject").click());
+  await page.waitForSelector(".rv-decide .inline-confirm");
+  await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Edit and approve…").click());
+  await page.waitForSelector(".rv-edit:not([hidden])");
+  assert.equal(await page.$(".inline-confirm"), null, "no Reject box beside the editor");
+  assert.equal((await owner.req("GET", `/api/projects/ppq/proposals/${prp}`)).body.proposal.status, "pending");
+});
+
+test("a Reject confirmed while Approve is already being sent sends nothing more (one decision)", { skip }, async () => {
+  const prp = await pendingProposal("One decision");
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/review/${prp}`);
+  await page.waitForSelector(".rv-decide");
+  const sent = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const on = async (r) => {
+    if (r.isInterceptResolutionHandled()) return;
+    if (r.method() === "POST" && new URL(r.url()).pathname.endsWith(`/proposals/${prp}/review`)) { sent.push(JSON.parse(r.postData()).decision); await gate; }
+    r.continue();
+  };
+  await page.setRequestInterception(true); page.on("request", on);
+  try {
+    await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject").click());
+    await page.waitForSelector(".rv-decide .inline-confirm button.confirm-go");
+    // Approve is sent (and held) while the Reject box is open; then Reject is confirmed.
+    await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Approve").click());
+    await page.waitForFunction(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Approve").disabled);
+    while (!sent.length) await new Promise((r) => setTimeout(r, 25));
+    await page.evaluate(() => document.querySelector(".rv-decide .inline-confirm button.confirm-go").click());
+    release();
+    await page.waitForFunction(() => !/\/review\/prp_/.test(location.hash));
+  } finally { release(); page.off("request", on); await page.setRequestInterception(false); }
+  assert.deepEqual(sent, ["approve"], "only the Approve was sent");
+  assert.equal((await owner.req("GET", `/api/projects/ppq/proposals/${prp}`)).body.proposal.status, "approved");
+});
+
+test("review Save saves only what was confirmed: changing the choice while the box is open saves nothing", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Choice changed", body: "one" })).body.artifact_id;
+  await openReviewConfirm(id, "required");
+  await page.click('.rv-docmode input[value="advisory"]');
+  assert.equal(await page.evaluate(() => !!document.querySelector(".rv-docmode .inline-confirm")), true, "the box is still open");
+  const puts = [];
+  const watch = (r) => { if (r.method() === "PUT" && new URL(r.url()).pathname.endsWith("/review-mode")) puts.push(r.url()); };
+  page.on("request", watch);
+  try {
+    await page.click(".rv-docmode .inline-confirm button.confirm-go");
+    await page.waitForFunction(() => !document.querySelector(".rv-docmode .inline-confirm"));
+    await page.waitForNetworkIdle({ idleTime: 300 });
+  } finally { page.off("request", watch); }
+  assert.deepEqual(puts, [], "nothing saved");
+  assert.equal((await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact.review, undefined);
+});
+
+test("a 'Page not found' address is never saved as the place to resume: a bare launch returns to the last real page", { skip }, async () => {
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/projects`);
+  await page.waitForFunction(() => document.querySelector("#nav a[aria-current=page]")?.dataset.nav === "projects");
+  // The resume point is saved when the page is hidden (pagehide/visibilitychange); fire that as the browser would.
+  const saved = () => page.evaluate(() => { window.dispatchEvent(new Event("pagehide")); const k = Object.keys(localStorage).find((x) => x.startsWith("al:resume:")); return k && JSON.parse(localStorage.getItem(k)).hash; });
+  assert.equal(await saved(), "#/projects");
+  await page.goto(`${APP}/#/no-such-page`);
+  await page.waitForFunction(() => document.querySelector("main .state h3")?.textContent === "Page not found");
+  assert.equal(await saved(), "#/projects", "the mistyped address isn't saved");
+  // A bare launch (installed app start URL) reopens the last real page.
+  await page.goto("about:blank"); await page.goto(`${APP}/`);
+  await page.waitForFunction(() => location.hash === "#/projects" && document.querySelector("#nav a[aria-current=page]")?.dataset.nav === "projects");
 });

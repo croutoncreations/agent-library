@@ -1296,14 +1296,14 @@ function projectDeleteZone(pid, msg) {
 // Shown once after creating an invitation. Like secretBox: copy can fail (plain HTTP, denied permission).
 function inviteLinkBox(box, r, onDone) {
   // Hosted emails the link; the page says whether that worked, and always offers the link too. email_failed carries no
-  // reason (the hosted service also stops emailing after a daily number of invitations to one address), so the
-  // message doesn't claim a fault.
+  // reason: the mail hook failed, or (hosted only) the service stopped emailing one address for the day. The message
+  // must be true on every installation, so the limit is only a possibility.
   var until = new Date(r.expires_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   var rules = "It works once, only for someone signed in as " + r.email + ", until " + until + ". You won't see it again.";
   var first = r.emailed ? "We've emailed this invitation to " + r.email + ". You can also send the link yourself."
     : r.email_failed ? "" : "Send this link to " + r.email + ".";
   var note = h("span", { class: "muted small", id: "invite-link-note" }, first, first ? h("br") : null, rules);
-  var failed = r.email_failed ? h("div", { class: "callout warn", role: "alert", style: "margin:8px 0" }, icon("alert"), h("div", { text: "This invitation wasn't emailed (there's a daily limit on invitation emails, or the email couldn't be sent). Copy the link below and send it yourself." })) : null;
+  var failed = r.email_failed ? h("div", { class: "callout warn", role: "alert", style: "margin:8px 0" }, icon("alert"), h("div", { text: "This invitation couldn't be emailed (some services limit how many invitations go to one address per day). Copy the link below and send it yourself." })) : null;
   var link = h("input", { class: "token", type: "text", readOnly: true, value: r.accept_url, "aria-label": "Invitation link", "aria-describedby": "invite-link-note" });
   box.replaceChildren(h("p", null, h("strong", { text: "Invitation for " + r.email + " (" + ROLE_LABEL[r.role] + ")" }), h("br"), failed, note), link,
     h("div", { class: "row" }, h("button", { type: "button", onclick: function () {
@@ -1815,6 +1815,8 @@ async function viewProposal(pid, prp) {
     var reject = h("button", { type: "button", class: "danger", onclick: function () { send("reject", false); } }, "Reject");
     var editArea = h("div", { class: "rv-edit", hidden: true });
     function openEditor() {
+      // An open "Reject this proposal?" box belongs to the decision being replaced by the editor: close it.
+      if (inlineConfirmOpen && decideCard.querySelector(".inline-confirm")) inlineConfirmOpen(false, true);
       editArea.hidden = false; editBtn.hidden = true; approve.hidden = true;
       var parts = [h("p", { class: "muted small", text: "Your version is published instead of the proposed one; you'll be shown as its author, with " + p.who + " credited." })];
       if (p.kind !== "binary" && bodyText !== null) {
@@ -1973,15 +1975,17 @@ function rvDocumentUi(A, pid, aid, details, reload) {
   var radios = rvModeRadios("rv-mode-" + aid, cur, function () { sync(); });
   var rmsg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
   var save = h("button", { type: "button", hidden: true, onclick: async function () {
-    var want = picked();
+    // The version the confirmation names is the one sent: if the document moves on while the box is open, the server
+    // refuses (409) instead of recording a review of a version nobody was shown.
+    var want = picked(), seenRev = A.rev;
     var row = save.closest(".row") || save;
-    if (want === "required" && !await inlineConfirm(save, row, "Require review?", "Version " + A.rev + " counts as reviewed; later edits by apps and agents wait for approval.", "Require review")) return;
+    if (want === "required" && !await inlineConfirm(save, row, "Require review?", "Version " + seenRev + " counts as reviewed; later edits by apps and agents wait for approval.", "Require review")) return;
     if (cur === "required" && want !== "required" && !await inlineConfirm(save, row, "Stop requiring review?", "Edits by apps and agents will go live without approval; edits already waiting stay pending.", "Stop requiring review")) return;
     // The choice may have changed while the confirmation was open: save only what was confirmed.
     if (picked() !== want) return;
     save.disabled = true;
     try {
-      var r = await api("PUT", A.base + "/review-mode", { mode: want, expected_revision: A.rev });
+      var r = await api("PUT", A.base + "/review-mode", { mode: want, expected_revision: seenRev });
       A.meta.review = r.review_mode === "off" && !(rv && rv.pending_proposals) ? undefined : { mode: r.review_mode, reviewed_revision: r.reviewed_revision, pending_proposals: rv ? rv.pending_proposals : 0 };
       rv = A.meta.review || null; cur = r.review_mode; sync(); out.redraw();
       showMsg(rmsg, "Review is now " + RV_MODE_LABELS[r.review_mode].split(" (")[0].toLowerCase() + "." + (r.review_mode === "off" && rv && rv.pending_proposals ? " Edits already waiting stay pending until you review them." : ""), true);
@@ -3019,7 +3023,7 @@ async function viewList(pid, trash, fid) {
     // The file size limit is the workspace plan's (usage endpoint: file_bytes); without it, no number.
     var upHelp = h("p", { class: "muted small" }), fileMax = null, dataOn = true;
     function drawUpHelp() {
-      upHelp.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM), PDF or other files" + (fileMax ? ", up to " + fmtBytes(fileMax).replace(".0 ", " ") : "") + ". Other file types are kept as downloads (not previewed)." + (dataOn ? " CSV or JSON data files (UTF-8), up to 10 MB." : "");
+      upHelp.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM), PDF or other files" + (fileMax ? ", up to " + fmtBytes(fileMax).replace(".0 ", " ") : "") + ". Other file types are kept as downloads (not previewed)" + (dataOn ? ". CSV or JSON data files (UTF-8), up to 10 MB." : ", except CSV and JSON files, which aren't enabled on this installation.");
     }
     drawUpHelp();
     dataFilesEnabled(pid).then(function (on) { if (on === false) { dataOn = false; drawUpHelp(); } });
@@ -3744,9 +3748,10 @@ async function viewArtifact(pid, aid, initialTab) {
     setCrumbs(projCrumbs(pid, [{ t: A.meta.title }])); fdArtifactCrumbs(pid, A.meta);
   }
   async function reloadMeta() { try { var r = await api("GET", base); A.meta = r.artifact; fillMeta(); if (A.rvRedraw) A.rvRedraw(); if (A.refreshUpdated) A.refreshUpdated(); } catch (e) {} }
-  async function patchMeta(fields, okText) {
+  // expectedMeta: the details version the person confirmed against (default: the one shown now).
+  async function patchMeta(fields, okText, expectedMeta) {
     try {
-      var r = await api("PATCH", base, Object.assign({ expected_meta_version: A.meta.meta_version }, fields), { key: uuid() });
+      var r = await api("PATCH", base, Object.assign({ expected_meta_version: expectedMeta != null ? expectedMeta : A.meta.meta_version }, fields), { key: uuid() });
       if (fDescription) A.meta.template_description = r.template_description;
       A.meta.meta_version = r.meta_version; A.meta.title = r.title; A.meta.folder = r.folder; A.meta.tags = r.tags; A.meta.trashed = r.trashed;
       fillMeta(); if (A.refreshUpdated) A.refreshUpdated(); showMsg(metaMsg, okText, true); return r;
@@ -3763,10 +3768,11 @@ async function viewArtifact(pid, aid, initialTab) {
         patchMeta({ ...(fDescription ? { template_description: fDescription.value } : {}), title: fTitle.value.trim(), folder: fFolder.value.trim(), tags: fTags.value.split(",").map(function (s) { return s.trim(); }).filter(Boolean) }, "Details saved.");
       } }, "Save details"),
       h("button", { type: "button", class: "danger", onclick: async function (e) {
-        var b = e.currentTarget;
+        var b = e.currentTarget, seenMeta = A.meta.meta_version;
         if (!await inlineConfirm(b, b.closest(".row") || b, "Move \u201C" + A.meta.title + "\u201D to trash?", "History is kept and it can be restored.", "Move to trash")) return;
         if (A.flush) await A.flush();
-        var r = await patchMeta({ trashed: true }, "Moved to trash.");
+        // Details renamed or moved while the box was open: the 409 explains, instead of trashing what wasn't named.
+        var r = await patchMeta({ trashed: true }, "Moved to trash.", seenMeta);
         if (r) location.hash = "#/p/" + enc(pid) + "/trash";
       } }, "Move to trash")),
     h("p", { class: "muted small", text: "ID " + aid + " - " + A.meta.kind }), metaMsg);
@@ -5867,8 +5873,8 @@ var resumePending = null; // state to apply once the restored view has rendered
 function resumeKey() { return RESUME_KEY + ":" + (S.me ? S.me.id : "offline"); }
 function resumeSave() {
   try {
-    // Invitation tokens are never written to storage.
-    if (/^#\/invite\//.test(location.hash)) return;
+    // Invitation tokens are never written to storage, and a mistyped address never becomes the place to return to.
+    if (/^#\/invite\//.test(location.hash) || routeNotFound) return;
     var st = { at: Date.now(), hash: location.hash || "#/", y: Math.round(window.scrollY) };
     var ta = activeEditor();
     if (ta) {
