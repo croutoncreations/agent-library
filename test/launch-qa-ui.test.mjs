@@ -200,6 +200,33 @@ test("History shown twice in quick succession (first list still loading) ends wi
   await page.waitForFunction(() => document.querySelector(".vh-list").getAttribute("aria-busy") !== "true");
 });
 
+test("History shown twice quickly, the second list request failing: the error shows above the list the first request loaded (not an empty list)", { skip }, async () => {
+  const id = await threeVersions("Twice failing");
+  const historyGet = (r) => r.method() === "GET" && new URL(r.url()).pathname === docUrl(id) + "/history" && !new URL(r.url()).search;
+  await page.goto(`${APP}/#/p/lqa`); await page.waitForSelector("main h1");
+  // The first list request is held; once it is let through, the next one is answered with a server error.
+  const held = []; let mode = "hold";
+  const on = (r) => {
+    if (r.isInterceptResolutionHandled()) return;
+    if (!historyGet(r)) return r.continue();
+    if (mode === "hold") return held.push(r);
+    if (mode === "fail") { mode = "pass"; return r.respond({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "internal", message: "Synthetic failure" } }) }); }
+    r.continue();
+  };
+  await page.setRequestInterception(true); page.on("request", on);
+  try {
+    await page.goto(`${APP}/#/p/lqa/a/${id}?tab=history`);
+    for (let i = 0; i < 200 && !held.length; i++) await sleep(25);
+    assert.equal(held.length, 1, "the first History load is in flight");
+    await tab("History"); // a second load is asked for while the first runs
+    mode = "fail"; held.splice(0).forEach((r) => r.continue());
+    await page.waitForFunction(() => /Synthetic failure/.test(document.querySelector(".vh .msg")?.textContent || ""), { timeout: 10000 });
+  } finally { page.off("request", on); await page.setRequestInterception(false); }
+  assert.equal(mode, "pass", "the second request was the one that failed");
+  const shown = await page.evaluate(() => ({ rows: [...document.querySelectorAll(".vh-list .vh-row[data-rev]")].map((r) => r.dataset.rev), skeleton: !!document.querySelector(".vh-list .skel") }));
+  assert.deepEqual(shown, { rows: ["3", "2", "1"], skeleton: false }, "the loaded versions are listed under the error");
+});
+
 test("a restore confirmed while History is still loading shows the restored version once that load ends (stale list answered last)", { skip }, async () => {
   const id = await threeVersions("Mid-load");
   const mv = (await owner.req("GET", docUrl(id))).body.artifact.meta_version;

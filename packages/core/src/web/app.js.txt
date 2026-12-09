@@ -3947,6 +3947,8 @@ async function viewArtifact(pid, aid, initialTab) {
     root.append(msg, list, h("div", { class: "row vh-more" }, more), detail);
     var moreMeta = h("button", { type: "button", class: "secondary", hidden: true }, "Show older details");
     var revs = [], metas = [], cursor = null, metaCursor = null, loading = false, openRev = null, burstSeq = 0;
+    // listDrawn: draw() has run; listLoaded: a first page has arrived (a superseded load keeps it without drawing it).
+    var listDrawn = false, listLoaded = false;
     var BURST_MS = 10 * 60 * 1000;
     function ago(s) {
       var t = Date.parse(s); if (isNaN(t)) return "";
@@ -4010,6 +4012,7 @@ async function viewArtifact(pid, aid, initialTab) {
     // An open restore confirmation that a redraw is about to remove is answered "cancel" (so nothing waits on it).
     function dropConfirm() { if (inlineConfirmOpen && root.querySelector(".inline-confirm")) inlineConfirmOpen(false, true); }
     function draw() {
+      listDrawn = true;
       dropConfirm();
       list.replaceChildren(); list.removeAttribute("aria-busy");
       rvPendingRows(A, pid, function () { rvLoadPending(A, pid, aid).then(function () { if (root.querySelector(".inline-confirm")) { loadDeferred = true; return; } draw(); var f = list.querySelector(".rv-load-err button, .rv-pending a.vh-open"); if (f) f.focus(); }); }).forEach(function (li) { list.append(li); });
@@ -4051,7 +4054,7 @@ async function viewArtifact(pid, aid, initialTab) {
     }
     async function fetchPage(again) {
       var r = await api("GET", base + "/history" + (again && cursor ? "?cursor=" + enc(cursor) : ""));
-      if (again) revs = revs.concat(r.revisions); else { revs = r.revisions; metas = r.meta_versions || []; metaCursor = r.meta_next_cursor || null; }
+      if (again) revs = revs.concat(r.revisions); else { revs = r.revisions; metas = r.meta_versions || []; metaCursor = r.meta_next_cursor || null; listLoaded = true; }
       cursor = r.next_cursor; more.hidden = !cursor;
     }
     moreMeta.onclick = async function () {
@@ -4101,7 +4104,11 @@ async function viewArtifact(pid, aid, initialTab) {
           if (nb) nb.focus({ preventScroll: true });
         }
         }
-      } catch (err) { list.removeAttribute("aria-busy"); showErr(msg, err); }
+      } catch (err) {
+        list.removeAttribute("aria-busy"); showErr(msg, err);
+        // An earlier load got the list but left drawing to this one (superseded): show what it got under the error.
+        if (listLoaded && !listDrawn && !root.querySelector(".inline-confirm")) draw();
+      }
       finally { loading = false; more.disabled = false; }
       if (loadDeferred && !root.querySelector(".inline-confirm")) return load();
       settleWaiters();
