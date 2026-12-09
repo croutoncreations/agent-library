@@ -1879,7 +1879,17 @@ async function viewProposal(pid, prp) {
     function closeEditor() { editArea.hidden = true; editBtn.hidden = false; approve.hidden = false; reject.hidden = false; decideCard.classList.remove("editing"); editBtn.focus(); }
     async function send(decision, edited) {
       if (busy) return;
-      if (decision === "reject" && !await inlineConfirm(reject, reject.closest(".row") || reject, "Reject this proposal?", note.value.trim() ? p.who + " will see your note." : "You can add a note for " + p.who + " first.", "Reject")) return;
+      if (decision === "reject") {
+        // The note sent is read when Reject is confirmed, so the sentence about it follows the note while the box is open.
+        var noteText = function () { return note.value.trim() ? p.who + " will see your note." : "You can add a note for " + p.who + " first."; };
+        var asked = inlineConfirm(reject, reject.closest(".row") || reject, "Reject this proposal?", noteText(), "Reject");
+        var desc = decideCard.querySelector(".inline-confirm [id$='-d']");
+        var onNote = function () { if (desc) desc.textContent = noteText(); };
+        note.addEventListener("input", onNote);
+        var confirmed = await asked;
+        note.removeEventListener("input", onNote);
+        if (!confirmed) return;
+      }
       if (busy) return;
       var req = { decision: decision, note: note.value.trim() || undefined };
       if (edited) {

@@ -640,6 +640,34 @@ test("Reject's confirmation closes when 'Edit and approve…' opens the editor",
   assert.equal((await owner.req("GET", `/api/projects/ppq/proposals/${prp}`)).body.proposal.status, "pending");
 });
 
+test("Reject's sentence about the note follows the note while the box is open (true when confirmed)", { skip }, async () => {
+  const prp = await pendingProposal("Note follows");
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/review/${prp}`);
+  await page.waitForSelector(".rv-decide");
+  await page.evaluate(() => [...document.querySelectorAll(".rv-decide button")].find((x) => x.textContent.trim() === "Reject").click());
+  await page.waitForSelector(".rv-decide .inline-confirm button.confirm-go");
+  const desc = () => page.$eval(".rv-decide .inline-confirm", (b) => document.getElementById(b.getAttribute("aria-describedby")).textContent);
+  assert.equal(await desc(), "You can add a note for Guard agent first.");
+  await page.type('.rv-decide input[aria-label="Review note"]', "Synthetic reason");
+  assert.equal(await desc(), "Guard agent will see your note.");
+  await page.$eval('.rv-decide input[aria-label="Review note"]', (i) => { i.select(); });
+  await page.keyboard.press("Backspace");
+  assert.equal(await desc(), "You can add a note for Guard agent first.");
+  await page.type('.rv-decide input[aria-label="Review note"]', "Kept note");
+  assert.equal(await desc(), "Guard agent will see your note.");
+  // The decision request as sent (observed, not intercepted).
+  const sent = [];
+  const seen = (r) => { if (r.method() === "POST" && new URL(r.url()).pathname.endsWith(`/proposals/${prp}/review`)) sent.push(JSON.parse(r.postData())); };
+  page.on("request", seen);
+  try {
+    await page.click(".rv-decide .inline-confirm button.confirm-go");
+    await page.waitForFunction((id) => location.hash.indexOf(id) < 0, {}, prp);
+  } finally { page.off("request", seen); }
+  assert.equal((await owner.req("GET", `/api/projects/ppq/proposals/${prp}`)).body.proposal.status, "rejected");
+  assert.deepEqual(sent.map((x) => [x.decision, x.note]), [["reject", "Kept note"]], "the note that was described is the one sent");
+});
+
 test("a Reject confirmed while Approve is already being sent sends nothing more (one decision)", { skip }, async () => {
   const prp = await pendingProposal("One decision");
   await page.setViewport(DESKTOP);
