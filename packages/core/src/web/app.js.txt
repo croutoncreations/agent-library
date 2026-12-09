@@ -227,6 +227,9 @@ ApiError.prototype = Object.create(Error.prototype);
 
 async function api(method, path, body, opt) {
   opt = opt || {};
+  // A renewal sets the new session cookie before it has the new CSRF token: wait for it, so this request is not sent
+  // with the new cookie and the old token (403 csrf). The renewal's own requests pass noAuthRedirect.
+  if (renewing && !opt.noAuthRedirect) await renewing;
   var headers = Object.assign({}, opt.headers || {});
   if (body !== undefined && !opt.raw) headers["content-type"] = "application/json";
   if (method !== "GET" && method !== "HEAD" && S.csrf) headers["x-csrf-token"] = S.csrf;

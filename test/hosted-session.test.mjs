@@ -134,13 +134,40 @@ test("app session ended, Access still signed in: requests renew it in place (no 
 test("a write after the app session ended is renewed and retried once with the new CSRF token", { skip }, async () => {
   await openHome();
   await page.evaluate(() => { location.hash = "#/projects"; });
-  await page.waitForFunction(() => /New project/.test(document.body.innerText));
+  // Wait for the page's own reads to finish, not the New project button it draws first: a read still on its way
+  // through the Access stand-in (this process, which endAppSessions blocks) would arrive after the session ended, get
+  // 401 and start a renewal before the write below, which is the next test's case, not this one's.
+  await page.waitForFunction(() => { const l = document.querySelector('ul[aria-label="Projects"]'); return l && !l.hasAttribute("aria-busy") && /New project/.test(document.body.innerText); });
   endAppSessions();
   const before = d1("SELECT COUNT(*) AS n FROM projects")[0].n;
   await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => /New project/.test(b.textContent)).click());
   await page.type('input[placeholder="Project name"]', "Renewed write");
   await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Create project").click());
   await page.waitForFunction(() => /Renewed write/.test(document.body.innerText));
+  assert.equal(d1("SELECT COUNT(*) AS n FROM projects")[0].n, before + 1, "created exactly once");
+  assert.equal(await page.evaluate(() => window.__sameDocument), true);
+});
+
+test("a write sent while a renewal is still reading the new CSRF token waits for it (no 403 csrf)", { skip }, async () => {
+  await openHome();
+  await page.evaluate(() => { location.hash = "#/projects"; });
+  // Wait for the list load itself to finish (doneLoading drops aria-busy), not the optimistic New project button.
+  await page.waitForFunction(() => { const l = document.querySelector('ul[aria-label="Projects"]'); return l && !l.hasAttribute("aria-busy"); });
+  const before = d1("SELECT COUNT(*) AS n FROM projects")[0].n;
+  endAppSessions(); // d1 blocks Node: both calls stay outside the delay window
+  // Forced order: the reload's 401 starts a renewal; access-login sets the new cookie at once; /api/me (which gives the
+  // new CSRF token) is held, and the write is submitted in that window.
+  accessState.delayMs = { "/api/me": 1500 };
+  try {
+    const renewed = page.waitForResponse((r) => new URL(r.url()).pathname === "/auth/access-login" && r.request().method() === "POST" && r.status() === 200);
+    await page.evaluate(() => { location.hash = "#/projects?reload=1"; });
+    await renewed;
+    await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => /New project/.test(b.textContent)).click());
+    await page.type('input[placeholder="Project name"]', "Write during renewal");
+    await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Create project").click());
+    await page.waitForFunction(() => /Write during renewal|CSRF/.test(document.body.innerText), { timeout: 10000 });
+  } finally { accessState.delayMs = {}; }
+  assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /CSRF/, "the write was not sent with the old token");
   assert.equal(d1("SELECT COUNT(*) AS n FROM projects")[0].n, before + 1, "created exactly once");
   assert.equal(await page.evaluate(() => window.__sameDocument), true);
 });
