@@ -2000,13 +2000,22 @@ function rvDocumentUi(A, pid, aid, details, reload) {
     if (picked() !== want) return;
     save.disabled = true;
     try {
-      var r = await api("PUT", A.base + "/review-mode", { mode: want, expected_revision: seenRev });
+      // expected_mode: the mode this page showed (and chose the confirmation by); changed elsewhere, the server refuses.
+      var r = await api("PUT", A.base + "/review-mode", { mode: want, expected_revision: seenRev, expected_mode: cur });
       A.meta.review = r.review_mode === "off" && !(rv && rv.pending_proposals) ? undefined : { mode: r.review_mode, reviewed_revision: r.reviewed_revision, pending_proposals: rv ? rv.pending_proposals : 0 };
       rv = A.meta.review || null; cur = r.review_mode; sync(); out.redraw();
       showMsg(rmsg, "Review is now " + RV_MODE_LABELS[r.review_mode].split(" (")[0].toLowerCase() + "." + (r.review_mode === "off" && rv && rv.pending_proposals ? " Edits already waiting stay pending until you review them." : ""), true);
       if (reload) reload();
     } catch (err) {
-      if (err.status === 409) { showMsg(rmsg, "The document changed (now v" + (((err.data || {}).error || {}).current_revision || "?") + "). Reloaded; check it and try again."); if (reload) reload(); }
+      var e409 = (err.data || {}).error || {};
+      if (err.status === 409 && e409.code === "review_mode_changed") {
+        // Show the mode as it is now (radios and the confirmation that goes with it), not only the message.
+        if (reload) await reload();
+        rv = A.meta.review || null; cur = rv ? rv.mode : "off";
+        radios.forEach(function (l) { l.firstChild.checked = l.firstChild.value === cur; }); sync();
+        showMsg(rmsg, "Review was changed elsewhere (now " + RV_MODE_LABELS[cur].split(" (")[0].toLowerCase() + "). Check it and try again.");
+      }
+      else if (err.status === 409) { showMsg(rmsg, "The document changed (now v" + (e409.current_revision || "?") + "). Reloaded; check it and try again."); if (reload) reload(); }
       else showErr(rmsg, err);
     } finally { save.disabled = false; }
   } }, "Save review setting");

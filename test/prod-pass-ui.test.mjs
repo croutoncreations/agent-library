@@ -524,6 +524,26 @@ test("Require review confirmed after the document changed underneath vouches for
   assert.equal(a.review, undefined, "review stays off; no version was marked reviewed");
 });
 
+test("review Save on a page that still shows Off, after review was made required elsewhere, is refused: still required, the page shows Required", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Required elsewhere", body: "one" })).body.artifact_id;
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".rv-docmode:not([hidden])");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  // Made required elsewhere; this page still shows Off (same revision).
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}/review-mode`, { mode: "required", expected_revision: 1 })).status, 200);
+  await pickReviewMode("advisory");
+  await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting").click());
+  await page.waitForFunction(() => /Review was changed elsewhere \(now required\)/.test(document.querySelector(".rv-docmode .msg")?.textContent || ""));
+  assert.equal((await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body.artifact.review.mode, "required", "required review was not stopped");
+  assert.equal(await page.$eval(".rv-docmode input:checked", (r) => r.value), "required", "the page shows the mode as it is now");
+  // From here, leaving required asks first.
+  await pickReviewMode("off");
+  await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((x) => x.textContent === "Save review setting").click());
+  await page.waitForFunction(() => /Stop requiring review\?/.test(document.querySelector(".rv-docmode .inline-confirm")?.textContent || ""));
+  await page.keyboard.press("Escape");
+});
+
 test("Move to trash confirmed after the details changed elsewhere is refused with 'changed elsewhere'; not trashed", { skip }, async () => {
   const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Trash underneath", body: "x" })).body.artifact_id;
   await page.setViewport(DESKTOP);

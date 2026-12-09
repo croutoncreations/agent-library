@@ -102,7 +102,7 @@ So there is one deploy and no feature variable. The previous Worker keeps workin
 | Approve / approve with edits / reject | `review_proposal` | `POST …/proposals/:id/review` | `POST …/proposals/:id/review` |
 | Mark a version reviewed (advisory) | `review_revision` | `POST …/files/:f/revisions/:n/review` | `POST …/artifacts/:a/revisions/:n/review` |
 | Read the reviewed version | `read_artifact {reviewed: true}` | `GET …/files/:f?revision=reviewed` | `GET …/artifacts/:a?rev=reviewed` |
-| Document mode (admin) | — | — | `PUT …/artifacts/:a/review-mode` |
+| Document mode (admin) | — | — | `PUT …/artifacts/:a/review-mode {mode, expected_revision, expected_mode?}` (409 `review_mode_changed` if `expected_mode` is given and the mode differs) |
 | Project default (admin) | — | — | `GET/PUT …/review-settings`, `POST …/review-settings/apply {expected_default}` (409 `settings_changed` if the saved default differs) |
 | Can review (admin) | — | — | `GET/PUT /api/review-grants` |
 
