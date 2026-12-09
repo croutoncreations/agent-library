@@ -19,6 +19,9 @@ const PHONE_390 = { width: 390, height: 844, deviceScaleFactor: 3, isMobile: tru
 const PHONE_320 = { width: 320, height: 658, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 let h, owner, browser, page, APP, DOC;
 const nativeDialogs = [], pageErrors = [];
+// A native dialog is recorded (and dismissed) so a test can assert none fired; the editor's leave-page prompt
+// (beforeunload) is accepted and not recorded, so text one test leaves unsaved can't abort the next test's navigation.
+const onDialog = (d) => { if (d.type() === "beforeunload") { d.accept(); return; } nativeDialogs.push(d.message()); d.dismiss(); };
 
 before(async () => {
   h = await startAppConnectServer({ port: SERVER_PORTS["prod-pass-ui"] });
@@ -30,7 +33,7 @@ before(async () => {
   browser = await require(PUPPETEER).launch({ executablePath: CHROME, headless: true, args: ["--no-first-run"] });
   page = await browser.newPage();
   await page.setViewport(DESKTOP);
-  page.on("dialog", (d) => { nativeDialogs.push(d.message()); d.dismiss(); });
+  page.on("dialog", onDialog);
   page.on("pageerror", (e) => pageErrors.push(String(e)));
   const [cn, cv] = owner.cookie.split("=");
   await page.setCookie({ name: cn, value: cv, url: APP });
@@ -901,7 +904,7 @@ async function personPage(session) {
   const ctx = await browser.createBrowserContext();
   const p = await ctx.newPage();
   await p.setViewport(DESKTOP);
-  p.on("dialog", (d) => { nativeDialogs.push(d.message()); d.dismiss(); });
+  p.on("dialog", onDialog);
   p.on("pageerror", (e) => pageErrors.push(String(e)));
   const [cn, cv] = session.cookie.split("=");
   await p.setCookie({ name: cn, value: cv, url: APP });
@@ -1147,6 +1150,14 @@ async function openConflict(title) {
   const server = async () => (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body;
   return { id, server };
 }
+// Ends a conflict view (Load latest, confirmed) so no unsaved text is left in the page.
+async function resolveConflict(rev) {
+  // The server's text has loaded (its header names the revision), so Load latest loads that one.
+  await page.waitForFunction((n) => document.querySelector("label[for=conflict-theirs]")?.textContent === `Latest on server (rev ${n})`, {}, rev);
+  await page.evaluate(() => [...document.querySelectorAll(".conflict button")].find((b) => b.textContent === "Load latest (discard mine)").click());
+  await page.waitForSelector(".inline-confirm button.confirm-go"); await page.click(".inline-confirm button.confirm-go");
+  await page.waitForFunction((n) => document.querySelector(".status")?.textContent === `Saved - rev ${n}`, {}, rev);
+}
 
 test("Save conflict: Load latest (discard mine) asks in the page", { skip }, async () => {
   const { server } = await openConflict("Conflict load");
@@ -1176,6 +1187,7 @@ test("Save conflict: Save mine over latest asks in the page, naming the revision
   await page.waitForFunction(() => /The server changed again/.test(document.querySelector(".conflict .msg")?.textContent || ""));
   const s = await again.server();
   assert.equal(s.revision.rev, 3); assert.equal(s.body, "third writer", "nothing was saved over a revision the box didn't name");
+  await resolveConflict(3);
 });
 
 test("Remove every offline copy from this device asks in the page", { skip }, async () => {
