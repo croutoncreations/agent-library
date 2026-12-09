@@ -112,7 +112,7 @@ test("a new address's confirm-sign-up link (token_hash, no code) lands signed in
   const saved = new Map(t.jar); t.jar.clear();
   assert.equal((await t.go(`/auth/callback?state=${state}&token_hash=pkce_newbieexampletest`)).status, 400);
   for (const [k, v] of saved) t.jar.set(k, v);
-  assert.equal((await t.go(`/auth/callback?state=${state}&token_hash=pkce_newbieexampletest`)).headers.get("location"), `${APP}/`);
+  assert.equal((await t.go(`/auth/callback?state=${state}&token_hash=pkce_newbieexampletest`)).headers.get("location"), `${APP}/#/`);
   assert.equal(t.calls.length, 1);
 });
 
@@ -328,7 +328,7 @@ test("a used sign-in link opened again in a signed-in browser lands in the app, 
   for (const reopen of [link, `/auth/callback?state=${state}&token_hash=pkce_againspare`, `/auth/callback?state=${state}&code=code-again@example.test`]) {
     const r = await t.go(reopen);
     assert.equal(r.status, 302, reopen);
-    assert.equal(r.headers.get("location"), `${APP}/`, "the app root, nothing from the request");
+    assert.equal(r.headers.get("location"), `${APP}/#/`, "the default route, nothing from the request (a fixed fragment, so the URL's own isn't carried over)");
     assert.equal(r.headers.getSetCookie().some((c) => /al_session=/.test(c)), false, "no new session cookie");
   }
   assert.equal((await t.me())?.id, who.id, "still signed in as the same person");
@@ -376,7 +376,7 @@ test("someone else's used link opened in a signed-in browser lands in that brows
   const bobMe = await alice.me(), n = sessions(alice);
   const r = await alice.go(link);
   assert.equal(r.status, 302);
-  assert.equal(r.headers.get("location"), `${APP}/`);
+  assert.equal(r.headers.get("location"), `${APP}/#/`);
   assert.equal((await alice.me())?.id, bobMe.id, "still Bob");
   assert.equal(sessions(alice), n);
   for (const [k, v] of saved) assert.notEqual(alice.jar.get(k), v, "Alice's session cookie never reaches Bob's browser");

@@ -349,11 +349,12 @@ export async function signinCallback(req, env, url) {
   if (!tx || !bind || await sha256Hex(bind) !== tx.bind) {
     // No transaction for this browser: the link was used (a second tab, the email clicked again, a double click whose
     // first answer never arrived), expired, or belongs to another browser. A browser signed in to the app goes into the
-    // app as itself: nothing is verified, spent or created, and the destination is fixed (nothing from the request).
+    // app as itself: nothing is verified, spent or created, and the destination is fixed: the default route
+    // #/, whose explicit fragment also stops a browser carrying over the callback URL's own fragment.
     // Reached only when the session cookie was sent: it's SameSite=Strict, so a click from webmail (cross-site) gets
     // the page below, whose link to the app root is same-site and lands a signed-in person in the app.
     if (await signedInPerson(req, env, url))
-      return new Response(null, { status: 302, headers: { location: `${url.origin}/`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+      return new Response(null, { status: 302, headers: { location: `${url.origin}/#/`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
     return page(400, "This sign-in link can't be used here", "It may have been opened in a different browser, may have expired, or was already used. If you're already signed in, go to your library; if not, ask for a new link from the sign-in page.", url,
       { actions: [{ href: "/", label: "Go to Agent Library", primary: true }] });
   }

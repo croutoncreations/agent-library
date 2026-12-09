@@ -140,7 +140,7 @@ test("the callback only completes in the browser that started it, once", async (
   // is signed in now, so the replay just goes into the app (fixed root, no new session); signed out it is refused.
   assert.equal((await starter.go(back)).status, 302);
   const again = await starter.go(back);
-  assert.equal(again.status, 302); assert.equal(again.headers.get("location"), `${APP}/`);
+  assert.equal(again.status, 302); assert.equal(again.headers.get("location"), `${APP}/#/`);
   assert.equal(again.headers.getSetCookie().some((c) => c.startsWith("al_session=")), false);
   next = { sub: "u-ada", email: "ada@example.test", email_verified: true, reusableCode: true };
   const s2 = browser();
