@@ -253,7 +253,7 @@ test("touch, 390/600/760 wide: a document 8 folders deep keeps its breadcrumb cl
       await page.setViewport({ ...PHONE_390, width });
       await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${r.body.artifact_id}`);
       // The folder path is filled in once the folders load.
-      await page.waitForFunction(() => document.querySelectorAll("#crumbs a").length >= 9 && document.querySelector("#crumbs [aria-current=page]")?.textContent === "Deep document");
+      await page.waitForFunction(() => document.querySelectorAll("#crumbs a").length >= 9 && document.querySelector("#crumbs a")?.textContent === "Prod pass" && document.querySelector("#crumbs [aria-current=page]")?.textContent === "Deep document");
       const m = await page.evaluate(() => {
         const c = document.getElementById("crumbs"), cr = c.getBoundingClientRect(), acct = document.querySelector(".acct").getBoundingClientRect();
         const cur = c.querySelector("[aria-current=page]").getBoundingClientRect();
@@ -269,6 +269,21 @@ test("touch, 390/600/760 wide: a document 8 folders deep keeps its breadcrumb cl
       assert.ok(m.pageOverflow <= 0, `${width}: page overflows by ${m.pageOverflow}px`);
       assert.equal(m.intoAccount, false, `${width}: the breadcrumb runs into the account button`);
       assert.ok(m.currentVisible >= 40, `${width}: only ${m.currentVisible}px of the document's name is visible`);
+      // What is drawn, in order (each rendered crumb, separator and "…"): one separator between crumbs, never two.
+      const shown = await page.evaluate(() => [...document.getElementById("crumbs").children].filter((e) => e.getClientRects().length).map((e) => e.textContent.trim()));
+      assert.ok(!shown.some((t, i) => t === "/" && shown[i + 1] === "/"), `${width}: two separators in a row: ${JSON.stringify(shown)}`);
+      const want = width <= 480 ? "Prod pass / … / Level 8 folder / Deep document" : "Prod pass / … / Level 7 folder / Level 8 folder / Deep document";
+      assert.equal(shown.join(" "), want, `${width}: the breadcrumb reads as expected`);
+      // The "…" goes up to the nearest folder it hides.
+      const up = width <= 480 ? "Level 7 folder" : "Level 6 folder";
+      const gap = await page.evaluate(() => { const a = [...document.querySelectorAll("#crumbs a")].find((x) => x.getClientRects().length && x.textContent === "…"); return a && { label: a.getAttribute("aria-label"), w: a.getBoundingClientRect().width, h: a.getBoundingClientRect().height }; });
+      assert.ok(gap, `${width}: the "…" is a link`);
+      assert.equal(gap.label, `Up to ${up}`);
+      assert.ok(gap.w >= 44 && gap.h >= 44, `${width}: the "…" link is ${gap.w}x${gap.h}`);
+      if (width === 390) {
+        await page.evaluate(() => [...document.querySelectorAll("#crumbs a")].find((x) => x.getClientRects().length && x.textContent === "…").click());
+        await page.waitForFunction((t) => document.querySelector("#crumbs [aria-current=page]")?.textContent === t, {}, up);
+      }
     }
   } finally { await page.setViewport(DESKTOP); }
 });
@@ -344,6 +359,8 @@ async function heldKeyOnlyOpens(opener, key, writes, { unchanged, performed }) {
   } finally { page.off("request", seen); }
   assert.deepEqual(sent, [], `holding ${JSON.stringify(key)} confirmed the action`);
   await unchanged();
+  assert.ok(await page.$(".inline-confirm button.confirm-go"), `${JSON.stringify(key)}: the box is open`);
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector(".inline-confirm button.confirm-go")), true, "focus is on the confirm button");
   await page.keyboard.press("Enter");
   await performed();
 }
@@ -360,8 +377,6 @@ test("holding Enter or Space on Move to trash or History's Restore opens the con
       (r) => r.method() === "PATCH" && new URL(r.url()).pathname === `/api/projects/ppq/artifacts/${id}`, {
       unchanged: async () => assert.equal(await trashed(), false, "not trashed by the held key"),
       performed: async () => { await page.waitForFunction(() => /\/trash$/.test(location.hash)); assert.equal(await trashed(), true); },
-  assert.ok(await page.$(".inline-confirm button.confirm-go"), `${JSON.stringify(key)}: the box is open`);
-  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector(".inline-confirm button.confirm-go")), true, "focus is on the confirm button");
     });
     const v = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Held key restore", body: "one" })).body.artifact_id;
     assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${v}`, { expected_revision: 1, body: "one\ntwo" })).status, 200);

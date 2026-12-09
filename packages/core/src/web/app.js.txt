@@ -353,17 +353,22 @@ function setCrumbs(items) {
   if (items.length) { crumbsEl.removeAttribute("role"); crumbsEl.setAttribute("aria-label", "Breadcrumb"); }
   else { crumbsEl.setAttribute("role", "presentation"); crumbsEl.removeAttribute("aria-label"); }
   // A long path (a document deep in folders) keeps its first crumb, the last folder and the current page on a narrow
-  // screen (the folder before that too, from 481px); the ones between become "…" there (CSS: .crumb-mid, .crumb-near,
-  // .crumb-gap), so 44px touch links fit beside the account button.
+  // screen (the folder before that too, from 481px); the ones between fold into "…" there (CSS: .crumb-mid,
+  // .crumb-near, .crumb-gap), so 44px touch links fit beside the account button. Each crumb owns the separator before
+  // it, so hidden ones take theirs along. The "…" is a link up to the nearest folder it hides (one per width).
   var n = items.length, long = n > 4;
+  function gapLink(it, cls) {
+    return it && it.href ? h("a", { href: it.href, class: "crumb-gap " + cls, title: it.t, "aria-label": "Up to " + it.t, text: "…" }) : h("span", { class: "crumb-gap " + cls, "aria-hidden": "true", text: "…" });
+  }
   items.forEach(function (it, i) {
     var mid = long && i > 0 && i < n - 3, near = long && i > 0 && i === n - 3;
-    if (i) crumbsEl.append(h("span", { class: "sep" + (mid ? " crumb-mid" : near ? " crumb-near" : ""), "aria-hidden": "true", text: "/" }));
-    if (long && i === 1) crumbsEl.append(h("span", { class: "crumb-gap", "aria-hidden": "true", text: "…" }), h("span", { class: "sep crumb-gap", "aria-hidden": "true", text: "/" }));
+    if (long && i === 1) crumbsEl.append(h("span", { class: "sep crumb-gap", "aria-hidden": "true", text: "/" }), gapLink(items[n - 4], "gap-wide"), gapLink(items[n - 3], "gap-narrow"));
+    var hide = mid ? " crumb-mid" : near ? " crumb-near" : "";
+    if (i) crumbsEl.append(h("span", { class: "sep" + hide, "aria-hidden": "true", text: "/" }));
     var last = i === n - 1;
     // The current page is plain text (not a link); earlier crumbs stay navigable.
     var el = it.href && !last ? h("a", { href: it.href, text: it.t, title: it.t }) : h("span", { text: it.t, title: it.t, "aria-current": last ? "page" : null });
-    if (mid || near) el.classList.add(mid ? "crumb-mid" : "crumb-near");
+    if (hide) el.className = hide.trim();
     crumbsEl.append(el);
   });
 }
