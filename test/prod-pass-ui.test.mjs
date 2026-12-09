@@ -295,20 +295,30 @@ test("touch, 390/600/760 wide: a document 8 folders deep keeps its breadcrumb cl
 // action, focus moves to its confirm button; Cancel (and Escape) close it, return focus to the opener and change
 // nothing; confirming performs the action. opener: in-page function returning the button that asks. `on`: the page
 // (default: the owner's page).
-async function confirmsInPage(opener, { title, text, go, unchanged, performed, on = page }) {
+// focusBack: after confirming, focus is back on the opener (views that don't redraw).
+async function confirmsInPage(opener, { title, text, go, unchanged, performed, on = page, focusBack = false }) {
   const pg = on;
-  const before = nativeDialogs.length;
+  const before = nativeDialogs.length, errorsBefore = pageErrors.length;
   const open = async () => {
     const b = await pg.evaluateHandle(opener);
     assert.ok(await b.evaluate((x) => x instanceof HTMLElement), "the opener exists");
-    await b.evaluate((x) => { window.__opener = x; x.click(); });
+    // The opener's place when it was clicked: a second tap there must not reach the confirm button.
+    const was = await b.evaluate((x) => { window.__opener = x; const r = x.getBoundingClientRect().toJSON(); x.click(); return r; });
     await pg.waitForSelector(".inline-confirm button.confirm-go");
-    return pg.$eval(".inline-confirm", (box) => ({
+    const box = await pg.$eval(".inline-confirm", (box) => ({
       title: document.getElementById(box.getAttribute("aria-labelledby"))?.textContent,
       text: document.getElementById(box.getAttribute("aria-describedby"))?.textContent,
       buttons: [...box.querySelectorAll("button")].map((x) => x.textContent),
+      go: box.querySelector("button.confirm-go").textContent,
+      goRect: box.querySelector("button.confirm-go").getBoundingClientRect().toJSON(),
       focused: document.activeElement === box.querySelector("button.confirm-go"),
     }));
+    // The second-tap guard may put Cancel first, or move or stack the buttons: assert what they are, not their order.
+    assert.equal(box.go, go, "the confirm button names the action");
+    assert.equal(box.buttons.length, 2); assert.ok(box.buttons.includes("Cancel"), "there is a Cancel button");
+    const g = box.goRect, overlap = was.left < g.right && g.left < was.right && was.top < g.bottom && g.top < was.bottom;
+    assert.equal(overlap, false, `confirm ${JSON.stringify(g)} lies under the opener's place ${JSON.stringify(was)}`);
+    return box;
   };
   const closed = async () => {
     await pg.waitForFunction(() => !document.querySelector(".inline-confirm"));
@@ -317,7 +327,6 @@ async function confirmsInPage(opener, { title, text, go, unchanged, performed, o
   };
   const box = await open();
   assert.equal(box.title, title); assert.equal(box.text, text);
-  assert.deepEqual(box.buttons, [go, "Cancel"]);
   assert.equal(box.focused, true, "focus moves to the confirm button");
   await pg.evaluate(() => [...document.querySelectorAll(".inline-confirm button")].find((x) => x.textContent === "Cancel").click());
   await closed();
@@ -327,7 +336,9 @@ async function confirmsInPage(opener, { title, text, go, unchanged, performed, o
   await open();
   await pg.click(".inline-confirm button.confirm-go");
   await performed();
+  if (focusBack) assert.equal(await pg.evaluate(() => document.activeElement === window.__opener), true, "focus returns to the opener after confirming");
   assert.deepEqual(nativeDialogs.slice(before), [], "no native dialog");
+  assert.deepEqual(pageErrors.slice(errorsBefore), [], "no page errors");
 }
 
 test("Move to trash (document Details) asks in the page", { skip }, async () => {
