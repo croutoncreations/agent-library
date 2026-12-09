@@ -590,6 +590,9 @@ test("a 'Page not found' address is never saved as the place to resume: a bare l
   await page.setViewport(DESKTOP);
   await page.goto("about:blank"); await page.goto(`${APP}/#/projects`);
   await page.waitForFunction(() => document.querySelector("#nav a[aria-current=page]")?.dataset.nav === "projects");
+  // Start from no saved place: earlier tests leave resume records behind (one per signed-in user, plus one written
+  // before sign-in is known), and this test must read the one it causes, not whichever is listed first.
+  await page.evaluate(() => Object.keys(localStorage).filter((x) => x.startsWith("al:resume")).forEach((x) => localStorage.removeItem(x)));
   // The resume point is saved when the page is hidden (pagehide/visibilitychange); fire that as the browser would.
   const saved = () => page.evaluate(() => { window.dispatchEvent(new Event("pagehide")); const k = Object.keys(localStorage).find((x) => x.startsWith("al:resume:")); return k && JSON.parse(localStorage.getItem(k)).hash; });
   assert.equal(await saved(), "#/projects");
