@@ -304,7 +304,7 @@ add('v1','create: change_note',
  `        { kind: b.kind, title: b.title, body: b.body, content: b.content, folder: b.folder, folder_id: b.folder_id, schema: b.schema, change_note: b.change_note },`);
 add('v1','create (flag off): change_note',
  `createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body ?? "", folder: b.folder }, key,`,
- `createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body ?? "", folder: b.folder, change_note: b.change_note }, key,`);
+ `createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body ?? "", folder: b.folder, folder_id: b.folder_id, change_note: b.change_note }, key,`);
 add('v1','save: change_note',
  `{ expected_revision: b.expected_revision, body: b.body, content: b.content }, key) : await saveMarkdown(projectCtx(env, k, requestId, pid), pid, fid, { expected_revision: b.expected_revision, body: b.body }, key);`,
  `{ expected_revision: b.expected_revision, body: b.body, content: b.content, change_note: b.change_note }, key) : await saveMarkdown(projectCtx(env, k, requestId, pid), pid, fid, { expected_revision: b.expected_revision, body: b.body, change_note: b.change_note }, key);`);
