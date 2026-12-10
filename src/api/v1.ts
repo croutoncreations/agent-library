@@ -128,7 +128,7 @@ async function route(req: Request, env: Env, url: URL, requestId: string): Promi
       const b = await readJson(req);
       if (!svc.appConnectEnabled(env)) {
         if (b.kind !== undefined && b.kind !== "markdown") throw new HttpError(422, "unsupported_kind", "Only kind \"markdown\" is supported in this version");
-        const r = await svc.createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body ?? "", folder: b.folder }, key);
+        const r = await svc.createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body ?? "", folder: b.folder, folder_id: b.folder_id }, key);
         return json(withLinks(origin, pid, r).body, r.status);
       }
       const r = await svc.createFile(projectCtx(env, k, requestId, pid), pid,

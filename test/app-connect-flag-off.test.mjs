@@ -89,3 +89,16 @@ test("browser: the feature probe is 404 with the flag off, and Upload file offer
     assert.doesNotMatch(help, /CSV|JSON/);
   } finally { await browser.close(); }
 });
+
+test("/v1 POST files honours folder_id, as docs/folders.md says, with App Connect off", async () => {
+  const f = await v1("POST", "/projects/off-test/folders", { body: { path: "Reports/Q1" } });
+  assert.equal(f.status, 201, JSON.stringify(f.json));
+  const folderId = f.json.id ?? f.json.folder?.id;
+  assert.match(folderId, /^fld_/);
+  const c = await v1("POST", "/projects/off-test/files", { body: { title: "by id", body: "# x", folder_id: folderId } });
+  assert.equal(c.status, 201, JSON.stringify(c.json));
+  const g = await v1("GET", `/projects/off-test/files/${c.json.artifact_id ?? c.json.file?.id}`);
+  assert.equal(g.json.file.folder, "Reports/Q1");
+  const l = await v1("GET", `/projects/off-test/files?folder_id=${folderId}`);
+  assert.deepEqual(l.json.files.map((x) => x.title), ["by id"]);
+});
