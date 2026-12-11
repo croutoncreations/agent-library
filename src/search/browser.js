@@ -1,10 +1,28 @@
-function searchEntry() {
-  var link = h("a", { class: "btn", href: "#/search", hidden: true }, icon("search"), "Search library");
-  api("GET", "/api/search/status").then(function (r) { link.hidden = !r.ready; }).catch(function () {});
-  return link;
+var pendingSearch = "";
+function searchEntry(home) {
+  var link = h("a", { href: "#/search", hidden: true, "aria-label": "Search library" }, icon("search"), home ? null : "Search library");
+  var query = h("input", { type: "search", maxLength: 200, placeholder: "Search library", "aria-label": "Search all projects" });
+  var form = h("form", { class: "library-search", role: "search", hidden: true, onsubmit: function (e) {
+    e.preventDefault();
+    pendingSearch = query.value.trim();
+    location.hash = "#/search";
+  } }, link, query, h("kbd", { text: /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K" }));
+  if (home) link.addEventListener("click", function (e) {
+    if (query.value.trim() && !e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+  });
+  api("GET", "/api/search/status").then(function (r) { link.hidden = form.hidden = !r.ready; }).catch(function () {});
+  return home ? form : link;
 }
+document.addEventListener("keydown", function (e) {
+  if (!S.me || S.offline || e.defaultPrevented || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "k") return;
+  if (document.querySelector('dialog[open], [aria-modal="true"]') || e.target.closest('textarea, [contenteditable=true], input:not([type=search])')) return;
+  var input = document.querySelector(".library-search:not([hidden]) input, #global-search-query");
+  if (input) { e.preventDefault(); input.focus(); input.select(); }
+  else if (document.querySelector('.library-links a[href="#/search"]:not([hidden])')) { e.preventDefault(); location.hash = "#/search"; }
+});
 // ---------- global ranked search ----------
 async function viewSearch() {
+  var initial = pendingSearch; pendingSearch = "";
   var alive = true, seq = 0, cursor = null, active = null;
   S.cleanups.push(function () { alive = false; seq++; });
   shell([{t:"Home",href:"#/"},{t:"Search"}], h("p", {role:"status",text:"Checking search availability…"}));
@@ -61,12 +79,13 @@ async function viewSearch() {
       if (append) more.hidden = false;
     } finally { if (alive && my === seq) { submit.disabled = false; list.removeAttribute("aria-busy"); } }
   }
-  shell([{ t: "Home", href: "#/" }, { t: "Search" }], pageHead("Search library", { sub: "Find documents across your projects. Searches stored words in titles and text; all words must match. This does not interpret questions." }), form, status, list, more);
-  status.textContent = "Enter words to search all your projects.";
+  shell([{ t: "Home", href: "#/" }, { t: "Search" }], pageHead("Search library", { sub: "Search titles and text across projects. Results include all the words you enter." }), form, status, list, more);
+  query.focus();
+  if (initial) { query.value = initial; load(false); }
   try {
     var projects = await api("GET", "/api/projects");
     if (!alive) return;
     projects.projects.forEach(function (p) { project.append(h("option", { value: p.id, text: p.title })); });
   } catch (e) { if (alive) status.textContent = "Project filters couldn't load. Search all projects or refresh to retry."; }
-  if (alive) query.focus();
+
 }

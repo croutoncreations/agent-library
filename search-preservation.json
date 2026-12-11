@@ -1,11 +1,15 @@
 {
   "base_file_tools_fixes_sha256": "5c36db9b9fe76e73f4494973da593f7c1fd6be871483756d0ece736aa3fde5c8",
-  "integrated_sha256": "0ef4d01efe3b0ba08b5232c89c3205c83c3029de0764ac837a8a28df8e1be782",
+  "integrated_sha256": "afa8050943cfb6245dd274ae9265dfc08a228a096c817e3363b9a8b5d4121eb3",
   "sources_sha256": {
     "service.js": "c67d4ef992ffbb47bb87929e5f40f08adf658505e7f7623e034e1d9b4b33b605",
-    "browser.js": "869e1802b3027e8a7576439a3fc0a1dac905f9e189133f8cb8c57c4febe51ec7",
+    "browser.js": "6457fd5678b2d63971e8227e29cf1295c67bf97d881a9484fa73d77d28866bce",
     "browser.css": "51a7f30065004427fee3900ef08ab57a473eed2db4938c803a148057a1efde06",
     "generation-index.js": "c9d967d99906809f4aedc995ee5340aa47230979646be9082e9aaad9fc9d80b5"
+  },
+  "library_sha256": {
+    "js": "37366c79f62a89c7b0ec66ab5cfb909e56edde20fef780f154b15650a3b96817",
+    "css": "3e97c94b8ba794a5447c09a7a725079add08e3045aaf84ec2ee55379a2b7114b"
   },
   "patches": [
     {
@@ -65,8 +69,73 @@
     },
     {
       "module": "ui",
-      "name": "Home search entry",
-      "find_sha256": "bf04968d03876744a3c6813ba2d6948759fb593ddbaaa3ec5f97bcca75750c07"
+      "name": "library navigation and creation",
+      "find_sha256": "5e3b4e1befabbdf290aeff7b21a025b9e6abe81cf4d32aba22753fe9a889708c"
+    },
+    {
+      "module": "ui",
+      "name": "update project shortcuts with the shell",
+      "find_sha256": "9592789633d169d1ee410c831ac7cb93a244f4ee22a904c51cc8f10350840203"
+    },
+    {
+      "module": "ui",
+      "name": "refresh authorized project shortcuts",
+      "find_sha256": "faec176d369957ead442143982e430b79e73ea71658a2e3975df16174e730c94"
+    },
+    {
+      "module": "ui",
+      "name": "Home search and creation",
+      "find_sha256": "6240853da2702b732b9d584cb0bf9bcfd9f9df14e19c7d73b8ad2980e00ce73e"
+    },
+    {
+      "module": "ui",
+      "name": "Home toolbar layout and favorites hint",
+      "find_sha256": "1227b7f9d21ed13b378a4ef5afbf88fc49fc4bfc6047620228e1cef3d42345c0"
+    },
+    {
+      "module": "ui",
+      "name": "Home file context",
+      "find_sha256": "80adc2258f232d769109050b79428890f293617a63a379f2a731062117fd0ad6"
+    },
+    {
+      "module": "ui",
+      "name": "Home edit time",
+      "find_sha256": "db27dfdb3a318b5354d68dfeb971e300f29882c953ec79e56901b813c1743d48"
+    },
+    {
+      "module": "ui",
+      "name": "first project guidance",
+      "find_sha256": "11143132257c253b00ab45f5f4a408f3eade5221cd6672500c32410f4134d337"
+    },
+    {
+      "module": "ui",
+      "name": "Home project availability early",
+      "find_sha256": "df137095146dfc73d23653a65fc2e7f374b9b21164ac912d2aa1d42f87387436"
+    },
+    {
+      "module": "ui",
+      "name": "Home project availability result",
+      "find_sha256": "387907f00524ba33e8dd2a8afc7ad9725b801fbb7c856ebf3219145c1836b5a7"
+    },
+    {
+      "module": "ui",
+      "name": "Home project availability cached",
+      "find_sha256": "cd19b3d8c34e996ddf740505cccae7779b123f5cb88a53f1a7f9f3be21346578"
+    },
+    {
+      "module": "ui",
+      "name": "first steps",
+      "find_sha256": "1fb96db539c7ae924a8afdd9da851b29888b8579128420f6f117bae7a01017ea"
+    },
+    {
+      "module": "ui",
+      "name": "open project form",
+      "find_sha256": "a3c2685461e3e2976f6c64868bb7a707aeebf1d644708c0162995683dfa9bac1"
+    },
+    {
+      "module": "ui",
+      "name": "open document or upload form",
+      "find_sha256": "22607d38d7cf592536621feceb5ed576289e7b2d0997009895779de7f198692b"
     },
     {
       "module": "ui",

@@ -13411,6 +13411,54 @@ var APP_CSS = `/* nested folders (src/folders/browser.js) */
 .search-snippet{white-space:pre-wrap;line-height:1.6;margin-bottom:0}
 .search-hit mark{background:var(--accent-soft);color:var(--fg);border-radius:2px}
 @media(max-width:540px){.search-form input{flex-basis:100%}.search-form select{flex:1;min-width:0}}
+.library-bar button{margin-left:auto}
+.library-bar .library-search input::placeholder{color:var(--muted);opacity:1}
+.library-bar{display:flex;align-items:center;gap:12px;margin-bottom:24px}
+.library-search{display:flex;flex:1;min-width:0;align-items:center;border-radius:var(--r2);background:var(--field);border:1px solid var(--line2);padding:0 12px;gap:8px}
+.library-search:focus-within{outline:2px solid var(--accent)}
+.library-search input[type=search]{background:transparent;border:0;outline:0;min-width:0;width:100%;padding:10px 0;box-shadow:none}
+.library-search a,.library-links a,.library-new a{display:flex;align-items:center;gap:9px;color:var(--muted)}
+.library-search svg,.library-links svg,.library-new a svg{height:18px;width:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.library-search kbd{white-space:nowrap;color:var(--muted);font:12px system-ui;border:1px solid var(--line);padding:2px 6px;border-radius:5px}
+.library-links{margin:8px 0}
+.library-links .eyebrow{margin:20px 10px 6px}
+.library-links a{padding:9px 10px;border-radius:var(--r2);font-size:14px}
+.library-links a:hover,.library-links a[aria-current]{background:var(--hover);text-decoration:none;color:var(--fg)}
+.library-links a span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.library-new{width:min(390px,92vw);background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:var(--r3);box-shadow:var(--pop);padding:24px}
+.library-new::backdrop{background:rgba(0,0,0,.35)}
+.library-new h2{margin:0 0 16px}
+.library-new .create-actions{display:grid;gap:10px;margin-bottom:18px}
+.library-new select{width:100%;min-width:0;margin-bottom:6px}
+.library-new a{color:var(--accent)}
+.home-list .edited{color:var(--muted);font-size:13px;white-space:nowrap}
+.home-list .grow a{font-weight:600}
+@media(min-width:761px){
+ #nav{display:contents}
+ #nav a[data-nav=connections]{margin-top:auto}
+ .side .library-links{order:1}
+ #nav a:is([data-nav=connections],[data-nav=settings]){order:2}
+ .side:has(.library-links) .grow-space{display:none}
+}
+@media(max-width:760px){
+ .side .library-links,.library-search kbd{display:none}
+ .library-bar{gap:8px;margin-bottom:18px}
+ .library-search{padding:0 8px}
+ .library-search input[type=search]{font-size:16px}
+ .home-list .edited{font-size:12px}
+ main .library-tools{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr) 42px;gap:8px}
+ main .library-tools .tabs{grid-column:1/3}
+ main .library-tools .tabs button{padding-inline:10px}
+ main .library-tools .spacer{display:none}
+ main .library-tools .ghost{grid-row:1;grid-column:3;font-size:0;gap:0;padding:0}
+ main .library-tools label{display:block;font-size:0;min-width:0}
+ main .library-tools label:last-of-type{grid-column:2/4}
+ main .library-tools select{width:100%;min-width:0;font-size:16px;padding-inline:6px}
+ main .home-list li.link{display:grid;grid-template-columns:auto minmax(0,1fr) auto;padding:12px;gap:2px 10px}
+ main .home-list .ficon-sm,main .home-list .favorite{grid-row:1/3}
+ main .home-list .favorite{grid-column:3}
+ main .home-list .edited{grid-column:2}
+}
 
 /* Agent Library design pass (Oct 9). Quiet blue/black/gray surfaces in the Nibit family (4px grid, 4/8/12 radii,
    restrained blue accent), with Library's own readable contrast: muted text stays >= 4.5:1 in both themes.
@@ -14188,6 +14236,77 @@ function navSection() {
   if (p[0] === "settings") return "settings";
   return "home";
 }
+// Library shortcuts reuse the signed-in Home list. Never persist a second project index.
+function recentProjects(rows) {
+  var latest = new Map();
+  rows.forEach(function (a) {
+    var old = latest.get(a.pid);
+    if (!old || old.updated_at < a.updated_at) latest.set(a.pid, a);
+  });
+  return HOME.order(Array.from(latest.values()), "newest").slice(0, 5);
+}
+var shortcutOwner = null, shortcuts = [];
+function libraryLinks(rows) {
+  var old = document.querySelector(".library-links");
+  if (old) old.remove();
+  if (!S.me || S.offline || shortcutOwner !== S.me.id) {
+    shortcuts = []; shortcutOwner = null;
+    if (!S.me || S.offline) return;
+  }
+  if (rows) {
+    shortcutOwner = S.me.id;
+    shortcuts = recentProjects(rows).map(function (a) { return { pid: a.pid, project_title: a.project_title }; });
+  }
+  var links = h("nav", { class: "library-links", "aria-label": "Library shortcuts" });
+  if (location.hash !== "#/search" && !app.querySelector(".library-bar")) {
+    links.append(searchEntry());
+  }
+  var projects = shortcuts;
+  if (projects.length) links.append(h("div", { class: "eyebrow", text: "Recent projects" }));
+  projects.forEach(function (a) {
+    var href = "#/p/" + enc(a.pid);
+    links.append(h("a", { href: href, title: a.project_title, "aria-current": location.hash === href ? "page" : null },
+      icon("folder"), h("span", { text: a.project_title })));
+  });
+  navEl.after(links);
+}
+
+function editTime(value) {
+  var ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return h("span", { class: "edited", text: "Time unavailable" });
+  var minutes = Math.floor((Date.now() - ms) / 60000);
+  var date = new Date(ms);
+  var label = minutes < 1 ? "Just now" : minutes < 60 ? minutes + " min ago" :
+    minutes < 1440 ? Math.floor(minutes / 60) + " hr ago" :
+    date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  return h("time", { class: "edited", dateTime: value, title: fmtDate(value), text: label });
+}
+
+// Use the existing project forms for creation, uploads, templates and conflict handling.
+function newLibraryItem() {
+  var project = h("select", { id: "destination" });
+  var actions = h("div", { class: "create-actions", hidden: true });
+  var note = h("p", { role: "status", class: "muted", text: "Loading projects…" });
+  var dialog = h("dialog", { class: "library-new", "aria-labelledby": "new-heading" },
+    h("h2", { id: "new-heading", text: "Add to your library" }), note, actions,
+    h("div", { class: "row" }, h("a", { href: "#/projects/new" }, icon("folder"), "New project"),
+      h("span", { class: "spacer" }), h("button", { type: "button", class: "secondary", onclick: function () { dialog.close(); } }, "Cancel")));
+  function choose(action) {
+    location.hash = "#/p/" + enc(project.value) + "/" + action;
+  }
+  actions.append(h("label", { htmlFor: "destination", text: "Save in project" }), project,
+    h("button", { type: "button", onclick: function () { choose("new"); } }, icon("doc"), "New document"),
+    h("button", { type: "button", class: "secondary", onclick: function () { choose("upload"); } }, icon("upload"), "Upload file"));
+  app.append(dialog);
+  dialog.addEventListener("close", function () { dialog.remove(); });
+  dialog.showModal();
+  api("GET", "/api/projects").then(function (r) {
+    if (!dialog.open || !dialog.isConnected) return;
+    if (!r.projects.length) { note.textContent = "Create a project first. Each project keeps its files and agent access together."; return; }
+    r.projects.forEach(function (p) { project.append(h("option", { value: p.id, text: p.title })); });
+    note.hidden = true; actions.hidden = false; project.focus();
+  }).catch(function () { note.textContent = "Projects couldn't load. Close this window and try again."; });
+}
 function setNav() {
   var signedIn = !!S.me && !S.offline;
   document.body.classList.toggle("signed-out", !signedIn);
@@ -14232,6 +14351,7 @@ function shell(crumbs) {
   setCrumbs(crumbs || []); setWho(); setNav();
   app.replaceChildren();
   for (var i = 1; i < arguments.length; i++) add(app, arguments[i]);
+  libraryLinks();
   applyRouteFocus();
 }
 // Page header: optional eyebrow, title (h1), optional subtitle; actions on the right.
@@ -14354,13 +14474,31 @@ function viewLogin(note) {
   pass.focus();
 }
 
-function searchEntry() {
-  var link = h("a", { class: "btn", href: "#/search", hidden: true }, icon("search"), "Search library");
-  api("GET", "/api/search/status").then(function (r) { link.hidden = !r.ready; }).catch(function () {});
-  return link;
+var pendingSearch = "";
+function searchEntry(home) {
+  var link = h("a", { href: "#/search", hidden: true, "aria-label": "Search library" }, icon("search"), home ? null : "Search library");
+  var query = h("input", { type: "search", maxLength: 200, placeholder: "Search library", "aria-label": "Search all projects" });
+  var form = h("form", { class: "library-search", role: "search", hidden: true, onsubmit: function (e) {
+    e.preventDefault();
+    pendingSearch = query.value.trim();
+    location.hash = "#/search";
+  } }, link, query, h("kbd", { text: /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K" }));
+  if (home) link.addEventListener("click", function (e) {
+    if (query.value.trim() && !e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+  });
+  api("GET", "/api/search/status").then(function (r) { link.hidden = form.hidden = !r.ready; }).catch(function () {});
+  return home ? form : link;
 }
+document.addEventListener("keydown", function (e) {
+  if (!S.me || S.offline || e.defaultPrevented || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "k") return;
+  if (document.querySelector('dialog[open], [aria-modal="true"]') || e.target.closest('textarea, [contenteditable=true], input:not([type=search])')) return;
+  var input = document.querySelector(".library-search:not([hidden]) input, #global-search-query");
+  if (input) { e.preventDefault(); input.focus(); input.select(); }
+  else if (document.querySelector('.library-links a[href="#/search"]:not([hidden])')) { e.preventDefault(); location.hash = "#/search"; }
+});
 // ---------- global ranked search ----------
 async function viewSearch() {
+  var initial = pendingSearch; pendingSearch = "";
   var alive = true, seq = 0, cursor = null, active = null;
   S.cleanups.push(function () { alive = false; seq++; });
   shell([{t:"Home",href:"#/"},{t:"Search"}], h("p", {role:"status",text:"Checking search availability…"}));
@@ -14417,14 +14555,15 @@ async function viewSearch() {
       if (append) more.hidden = false;
     } finally { if (alive && my === seq) { submit.disabled = false; list.removeAttribute("aria-busy"); } }
   }
-  shell([{ t: "Home", href: "#/" }, { t: "Search" }], pageHead("Search library", { sub: "Find documents across your projects. Searches stored words in titles and text; all words must match. This does not interpret questions." }), form, status, list, more);
-  status.textContent = "Enter words to search all your projects.";
+  shell([{ t: "Home", href: "#/" }, { t: "Search" }], pageHead("Search library", { sub: "Search titles and text across projects. Results include all the words you enter." }), form, status, list, more);
+  query.focus();
+  if (initial) { query.value = initial; load(false); }
   try {
     var projects = await api("GET", "/api/projects");
     if (!alive) return;
     projects.projects.forEach(function (p) { project.append(h("option", { value: p.id, text: p.title })); });
   } catch (e) { if (alive) status.textContent = "Project filters couldn't load. Search all projects or refresh to retry."; }
-  if (alive) query.focus();
+
 }
 // ---------- file types: specific labels, Home type filter and list thumbnails (src/file-types) ----------
 // Labels come from the head revision's stored MIME type. Thumbnails are made from the revision-pinned content itself, only
@@ -15303,6 +15442,7 @@ function favoriteButton(pid, aid, changed, title) {
   return b;
 }
 async function viewHome() {
+  var hasProjects = true;
   var uid = S.me.id, alive = true, seq = 0, rows = [], visible = HOME.EARLY, failed = 0, partial = false, loadedAt = 0;
   var pref = HOME.read(uid), tab = pref.tab, mode = pref.sort, ftype = pref.type, typing = typeFilterSelect(pref.type);
   var msg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
@@ -15326,18 +15466,20 @@ async function viewHome() {
     selected = HOME.order(selected, mode); list.replaceChildren();
     selected.slice(0, visible).forEach(function (a) {
       var href = "#/p/" + enc(a.pid) + "/a/" + enc(a.id);
-      var stamp = Number.isFinite(Date.parse(a.updated_at)) ? "Edited " + fmtDate(a.updated_at) : "Edit time unavailable";
-      var details = h("span", { class: "meta", text: kindLabel(a) + " · " + a.project_title + " · " + stamp + " · rev " + a.revision });
+      var details = h("span", { class: "meta", text: kindLabel(a) + " · " + a.project_title });
       list.append(h("li", { class: "link", dataset: { projectId: a.pid, artifactId: a.id } },
         fileThumb(a, a.pid),
         h("div", { class: "grow" }, rowLink(href, a.title), details),
-        h("span", { class: "badge", text: kindLabel(a) }), favoriteButton(a.pid, a.id, draw, a.title)));
+        editTime(a.updated_at), favoriteButton(a.pid, a.id, draw, a.title)));
     });
     list.hidden = !selected.length; empty.replaceChildren(); empty.hidden = !!selected.length;
     if (!selected.length) empty.append(failed ? stateBox("error", "alert", "Nothing could be loaded", "Some projects didn't respond. Nothing was changed. Try again.", h("button", { type: "button", class: "secondary", onclick: function () { load(); } }, icon("refresh"), "Try again"))
       : ftype !== "all" && rows.some(function (a) { return tab !== "favorites" || HOME.has(fav, a.pid, a.id); }) ? stateBox("", "search", "No " + fileTypeName(ftype) + " here", "Nothing in this view matches the type filter.", h("button", { type: "button", class: "secondary", onclick: function () { ftype = "all"; typing.value = "all"; visible = HOME.EARLY; remember(); draw(); } }, "Show all types"))
       : tab === "favorites" ? stateBox("", "home", "No favorites yet", "Star a document from its page or from Recently edited to keep it here. Favorites are saved on this device.")
-      : stateBox("", "doc", "No documents yet", "Open a project to write your first document, or connect an app to publish into one.", h("a", { class: "btn", href: "#/projects" }, icon("folder"), "Open projects")));
+      : hasProjects ? stateBox("", "doc", "No documents yet", "Write a document, upload a file or connect an app to send work here.",
+        [h("button", { type: "button", onclick: newLibraryItem }, "Add a file or document"), h("a", { href: "#/settings/apps" }, "Connect an app")])
+      : stateBox("", "folder", "Create your first project", "Projects organize your files. You choose which agents can access each project.",
+        h("a", { class: "btn", href: "#/projects/new" }, icon("plus"), "New project")));
     more.hidden = partial || selected.length <= visible;
   }
   function remember() { try { HOME.prefs(uid, tab, mode, ftype); } catch (e) { showMsg(msg, "View preferences could not be saved in this browser."); } }
@@ -15350,7 +15492,7 @@ async function viewHome() {
     try {
       var result = await HOME.load(api, function () { return current(my); }, function (early) {
         if (quiet || !current(my)) return;
-        early.projects.forEach(function (p) { projectTitles[p.id] = p.title; });
+        hasProjects = early.projects.length > 0; early.projects.forEach(function (p) { projectTitles[p.id] = p.title; });
         rows = early.rows; failed = early.failed; partial = true; draw();
       });
       if (!current(my)) return;
@@ -15361,7 +15503,8 @@ async function viewHome() {
         rows.forEach(function (a) { if (keep.has(a.pid)) { result.rows.push(Object.assign({}, a, { project_title: titles.get(a.pid) })); kept.add(a.pid); } });
       }
       rows = result.rows; failed = result.failedPids.filter(function (pid) { return !kept.has(pid); }).length; partial = false; loadedAt = Date.now();
-      result.projects.forEach(function (p) { projectTitles[p.id] = p.title; });
+      hasProjects = result.projects.length > 0; result.projects.forEach(function (p) { projectTitles[p.id] = p.title; });
+      libraryLinks(rows);
       if (!result.failed) HOME.cacheWrite(uid, result);
       draw();
       if (kept.size && failed) showMsg(msg, "Some projects couldn't refresh or load. Documents from earlier are shown where available. Refresh to retry.");
@@ -15387,18 +15530,19 @@ async function viewHome() {
   function foreground() { if (!document.hidden && !refresh.disabled && (!loadedAt || Date.now() - loadedAt > 60000)) load(rows.length > 0 && !partial); }
   window.addEventListener("storage", changed); document.addEventListener("visibilitychange", foreground);
   S.cleanups.push(function () { alive = false; ++seq; window.removeEventListener("storage", changed); document.removeEventListener("visibilitychange", foreground); });
-  shell([{ t: "Home" }], pageHead("Home", { sub: "Recently edited documents across your projects. Favorites are saved for your account on this device.",
-      actions: [searchEntry(), h("a", { class: "btn secondary", href: "#/projects" }, icon("folder"), "All projects")] }),
+  shell([{ t: "Home" }], h("div", { class: "library-bar" }, h("h1", { class: "sr", text: "Home" }), searchEntry(true),
+      h("button", { type: "button", "aria-haspopup": "dialog", onclick: newLibraryItem }, icon("plus"), "New")),
     rvHome,
     h("div", { class: "toolbar" }, homeTabs, h("span", { class: "spacer" }),
       h("label", { class: "row small muted" }, "Type", typing), h("label", { class: "row small muted" }, "Sort", sorting), refresh),
     msg, list, empty, more);
-  // Show this tab's last complete list at once, then refresh it in place.
+  homeTabs.parentElement.classList.add("library-tools");
+  favorites.title = "Favorites are saved on this device";
   var cached = HOME.cacheRead(uid);
   if (cached && cached.rows.some(function (a) { return !("mime" in a); })) cached = null;
   if (cached) {
     rows = cached.rows; loadedAt = cached.at;
-    cached.projects.forEach(function (p) { projectTitles[p.id] = p.title; });
+    hasProjects = cached.projects.length > 0; cached.projects.forEach(function (p) { projectTitles[p.id] = p.title; });
     draw(); await load(true);
   } else await load();
 }
@@ -15417,6 +15561,7 @@ async function viewProjects() {
   } }, title, createBtn, h("button", { type: "button", class: "secondary", onclick: function () { form.hidden = true; newBtn.hidden = false; newBtn.focus(); } }, "Cancel"));
   var newBtn = h("button", { type: "button", onclick: function () { form.hidden = false; newBtn.hidden = true; title.focus(); } }, icon("plus"), "New project");
   shell([{ t: "Home", href: "#/" }, { t: "Projects" }], pageHead("Projects", { sub: "Each project keeps its own documents, files and access. Apps only see the projects you share with them.", actions: newBtn }), form, msg, list, empty);
+  if (location.hash === "#/projects/new") newBtn.click();
   skeletonRows(list, 3);
   async function load() {
     try {
@@ -15782,7 +15927,12 @@ async function viewList(pid, trash, fid) {
   ensureProjectTitle(pid);
   if (resumePending && resumePending.hash === location.hash && resumePending.q) q.value = resumePending.q;
   load(true);
-  if (!trash) offTouch(pid, null);
+  if (!trash) {
+    offTouch(pid, null);
+    var base = "#/p/" + enc(pid) + "/";
+    if (location.hash === base + "new") newDocBtn.click();
+    if (location.hash === base + "upload") uploadBtn.click();
+  }
 }
 
 // ---------- settings: connected apps (OAuth connections, all projects) ----------

@@ -35,6 +35,9 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await s?.stop(); });
 
+// A recent-project shortcut can be visible while the Projects list is still loading.
+const waitForAlphaProject = () => page.waitForFunction(() => location.hash === "#/projects" &&
+  document.querySelector('main ul[aria-label="Projects"] a[href="#/p/alpha"]')?.innerText === "Alpha notes");
 const current = () => page.evaluate(() => [...document.querySelectorAll("#nav a[aria-current=page]")].map((a) => a.dataset.nav));
 
 test("primary navigation marks exactly the current section (home, projects, project, connections, settings)", { skip: !haveChrome && "Chrome not installed" }, async () => {
@@ -95,7 +98,7 @@ test("installed-app icons are the Fold mark: manifest, favicon and touch icon se
 });
 
 test("breadcrumb: earlier crumbs are links, the current page is text with aria-current", { skip: !haveChrome && "Chrome not installed" }, async () => {
-  await page.goto(ORIGIN + "/#/projects"); await page.waitForFunction(() => document.body.innerText.includes("Alpha notes"));
+  await page.goto(ORIGIN + "/#/projects"); await waitForAlphaProject();
   const crumbs = await page.$$eval("#crumbs > *:not(.sep)", (xs) => xs.map((x) => [x.tagName, x.textContent, x.getAttribute("aria-current")]));
   assert.deepEqual(crumbs, [["A", "Home", null], ["SPAN", "Projects", "page"]]);
   await page.goto(ORIGIN + "/#/p/alpha"); await page.waitForFunction(() => document.querySelector("#crumbs [aria-current=page]")?.textContent === "Alpha notes");
@@ -115,7 +118,7 @@ test("account menu is labelled with the signed-in account, keyboard operable, an
 });
 
 test("project list: whole-row link without nested controls; distinct empty, no-match and error states", { skip: !haveChrome && "Chrome not installed" }, async () => {
-  await page.goto(ORIGIN + "/#/projects"); await page.waitForFunction(() => document.body.innerText.includes("Alpha notes"));
+  await page.goto(ORIGIN + "/#/projects"); await waitForAlphaProject();
   assert.equal(await page.$$eval(".list li.link a.stretch a, .list li.link a.stretch button", (x) => x.length), 0);
   await Promise.all([page.waitForFunction(() => location.hash === "#/p/alpha"), page.evaluate(() => { const li = [...document.querySelectorAll(".list li.link")].find((l) => l.innerText.includes("Alpha notes")); const r = li.getBoundingClientRect(); document.elementFromPoint(r.right - 40, r.top + r.height / 2).click(); })]);
   await page.goto(ORIGIN + "/#/p/empty-one"); await page.waitForFunction(() => document.body.innerText.includes("This project is empty"));
@@ -132,7 +135,7 @@ test("project list: whole-row link without nested controls; distinct empty, no-m
   assert.equal(await page.$eval(".state.error", (e) => e.getAttribute("role")), "alert");
   page.off("request", fail); await page.setRequestInterception(false);
   await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Try again")).click());
-  await page.waitForFunction(() => document.body.innerText.includes("Alpha notes"));
+  await waitForAlphaProject();
 });
 
 test("mobile: bottom tab bar with four labelled 44px+ destinations; no horizontal overflow at 390 or 320", { skip: !haveChrome && "Chrome not installed" }, async () => {
@@ -155,7 +158,7 @@ test("mobile: bottom tab bar with four labelled 44px+ destinations; no horizonta
 test("navigation that starts inside main (row link, project tab, document row) never strands focus on <body>", { skip: !haveChrome && "Chrome not installed" }, async () => {
   const where = () => page.evaluate(() => (document.activeElement === document.body ? "BODY" : document.activeElement.id || document.activeElement.tagName));
   await page.setViewport({ width: 1440, height: 900 });
-  await page.goto(ORIGIN + "/#/projects"); await page.waitForFunction(() => document.body.innerText.includes("Alpha notes"));
+  await page.goto(ORIGIN + "/#/projects"); await waitForAlphaProject();
   await page.evaluate(() => [...document.querySelectorAll(".list li.link a.stretch")].find((a) => a.textContent === "Alpha notes").focus());
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => location.hash === "#/p/alpha" && document.body.innerText.includes("First doc"));
@@ -206,7 +209,7 @@ test("in-app navigation moves focus to the new page content", { skip: !haveChrom
   await page.setViewport({ width: 1440, height: 900 });
   await page.goto(ORIGIN + "/#/"); await page.reload(); await page.waitForFunction(() => document.body.innerText.includes("First doc"));
   await page.focus('#nav a[data-nav="projects"]'); await page.keyboard.press("Enter");
-  await page.waitForFunction(() => location.hash === "#/projects" && document.body.innerText.includes("Alpha notes"));
+  await waitForAlphaProject();
   await page.waitForFunction(() => document.activeElement && document.activeElement.id === "app", { timeout: 3000 });
   assert.equal(await page.evaluate(() => document.activeElement.id), "app");
 });
@@ -289,6 +292,14 @@ test("loading skeleton: screen-reader text stays visually hidden; every row is a
 });
 
 test("reader connections show until disconnected instead of the storage sentinel date", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  // Signing out in the Home test revokes every session for this principal.
+  const ctx = await browser.createBrowserContext();
+  const page = await ctx.newPage();
+  await page.goto(ORIGIN + "/");
+  await page.waitForSelector('input[name="passphrase"]');
+  await page.type('input[name="passphrase"]', s.passphrase());
+  await page.click('button[type="submit"]');
+  await page.waitForSelector("#nav a");
   const intercept = (r) => {
     if (new URL(r.url()).pathname !== "/api/access") return r.continue();
     return r.respond({ status: 200, contentType: "application/json", body: JSON.stringify({ connections: [{
@@ -304,5 +315,5 @@ test("reader connections show until disconnected instead of the storage sentinel
     const text = await page.evaluate(() => document.body.innerText);
     assert.match(text, /Until you disconnect/); assert.doesNotMatch(text, /9999/);
     await page.screenshot({ path: new URL("../tmp/test-evidence/mcp-until-disconnected.png", import.meta.url).pathname, fullPage: true });
-  } finally { page.off("request", intercept); await page.setRequestInterception(false); }
+  } finally { page.off("request", intercept); await ctx.close(); }
 });
