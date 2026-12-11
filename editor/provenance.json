@@ -88,5 +88,7 @@
       "version": "2.2.8",
       "license": "MIT"
     }
-  }
+  },
+  "baselineModuleSha256": "66331fbea98def62dcb45e8d7bb63214d3b7ea07023afa8e4255f997b0dedb14",
+  "librarySha256": "adc654dd86c4b27c8a73336e656c7d12f1bcaa2612675546acacc7bb6133f409"
 }
