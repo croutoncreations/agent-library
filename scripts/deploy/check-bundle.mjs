@@ -4,7 +4,7 @@
 // + build-ui-fixes.mjs + build-icon-fixes.mjs + build-history-fixes.mjs + build-consent-fixes.mjs + build-session-fixes.mjs + build-upload-fixes.mjs + ... + build-read-fixes.mjs) in a temporary copy of the
 // repository and requires src/index.js and the preservation manifests to be
 // byte-identical to the committed ones. Never modifies the working tree.
-import { symlinkSync, cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, symlinkSync, cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -13,6 +13,7 @@ import { sha256 } from './lib.mjs';
 
 const root = resolve('.');
 const esbuild = createRequire(join(root, 'package.json')).resolve('esbuild');
+if (!existsSync(join(root, 'editor/node_modules/@codemirror/view'))) throw Error('Install editor dependencies with npm ci --prefix editor');
 const dir = mkdtempSync(join(tmpdir(), 'al-bundle-'));
 const outputs = ['src/index.js', 'bundle-preservation.json', 'design-bundle-preservation.json', 'service-fixes-preservation.json', 'ui-fixes-preservation.json', 'icon-fixes-preservation.json', 'history-fixes-preservation.json', 'consent-fixes-preservation.json', 'session-fixes-preservation.json', 'upload-fixes-preservation.json', 'portability-fixes-preservation.json', 'auth-fixes-preservation.json', 'app-connect-fixes-preservation.json', 'read-fixes-preservation.json', 'file-tools-fixes-preservation.json', 'search-preservation.json', 'changes-preservation.json', 'template-fixes-preservation.json', 'diagnostics-preservation.json', 'file-types-preservation.json', 'review-preservation.json', 'offline-shell-preservation.json', 'artifact-limits-preservation.json', 'folders-preservation.json', 'app-connect-files-preservation.json', 'html-page-fixes-preservation.json', 'editor-preservation.json'];
 let bad = [];

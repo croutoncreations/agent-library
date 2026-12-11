@@ -1,24 +1,29 @@
 var pendingSearch = "";
 function searchEntry(home) {
-  var link = h("a", { href: "#/search", hidden: true, "aria-label": "Search library" }, icon("search"), home ? null : "Search library");
-  var query = h("input", { type: "search", maxLength: 200, placeholder: "Search library", "aria-label": "Search all projects" });
+  if (!home) return h("a", { href: "#/search", "aria-current": location.hash === "#/search" ? "location" : null, onclick: function(e) {
+    var input = document.querySelector(".library-search:not([hidden]) input, #global-search-query");
+    if (input && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); input.focus(); input.select(); }
+  } }, icon("search"), "Search library");
+  var submit = h("button", { type: "submit", "aria-label": "Open search" }, icon("search"));
+  var query = h("input", { type: "search", maxLength: 200, placeholder: "Search library", "aria-label": "Search library", "aria-keyshortcuts": "Meta+K Control+K" });
   var form = h("form", { class: "library-search", role: "search", hidden: true, onsubmit: function (e) {
     e.preventDefault();
     pendingSearch = query.value.trim();
     location.hash = "#/search";
-  } }, link, query, h("kbd", { text: /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K" }));
-  if (home) link.addEventListener("click", function (e) {
-    if (query.value.trim() && !e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+  } }, submit, query, h("kbd", { "aria-hidden": "true", text: /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K" }));
+  api("GET", "/api/search/status").then(function (r) { form.hidden = !r.ready; }).catch(function () {
+    form.hidden = false; query.placeholder = "Search library";
   });
-  api("GET", "/api/search/status").then(function (r) { link.hidden = form.hidden = !r.ready; }).catch(function () {});
-  return home ? form : link;
+  return form;
 }
 document.addEventListener("keydown", function (e) {
   if (!S.me || S.offline || e.defaultPrevented || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "k") return;
-  if (document.querySelector('dialog[open], [aria-modal="true"]') || e.target.closest('textarea, [contenteditable=true], input:not([type=search])')) return;
+  if (document.querySelector('dialog[open], [aria-modal="true"]') || e.target.isContentEditable || e.target.closest('textarea, select, input, .cm-editor, .ed-host, form')) return;
   var input = document.querySelector(".library-search:not([hidden]) input, #global-search-query");
-  if (input) { e.preventDefault(); input.focus(); input.select(); }
-  else if (document.querySelector('.library-links a[href="#/search"]:not([hidden])')) { e.preventDefault(); location.hash = "#/search"; }
+  if (input) { e.preventDefault(); input.focus(); input.select(); return; }
+  // Never abandon a form, a picked upload, an editor or an unsaved draft.
+  if (Array.from(app.querySelectorAll("form, input[type=file], .cm-editor, .ed-host, textarea")).some(function (el) { return el.getClientRects().length; })) return;
+  if (document.querySelector('.library-links a[href="#/search"]')) { e.preventDefault(); location.hash = "#/search"; }
 });
 // ---------- global ranked search ----------
 async function viewSearch() {

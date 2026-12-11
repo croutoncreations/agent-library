@@ -93,7 +93,7 @@ test('browser keyboard search, project filter, safe highlighting, loading/empty/
  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.setCookie({name:owner.cookie.split('=')[0],value:owner.cookie.split('=')[1],url:APP,httpOnly:true});
- await page.goto(APP+'/#/');await page.waitForSelector('a[href="#/search"]',{visible:true});await page.screenshot({path:out+'/home.png',fullPage:true});await page.click('a[href="#/search"]');await page.waitForSelector('input[name=query]');
+ await page.goto(APP+'/#/');await page.waitForSelector('.library-search',{visible:true});await page.screenshot({path:out+'/home.png',fullPage:true});await page.click('.library-search button');await page.waitForSelector('input[name=query]');
  await page.type('input[name=query]','annual subscriptions');await page.keyboard.press('Enter');await page.waitForSelector('.search-hit');
  await page.screenshot({path:out+'/desktop.png',fullPage:true});
  assert.ok(await page.$('.search-hit mark'));
@@ -192,13 +192,13 @@ test('rollout hides tools and Home entry and returns 503 until a complete bounde
   await page.setCookie({name:owner.cookie.split('=')[0],value:owner.cookie.split('=')[1],url:APP,httpOnly:true});
   await page.goto(APP+'/#/search');await page.waitForFunction(()=>document.body.textContent.includes('Search is being prepared'));
   await page.screenshot({path:'tmp/proof-of-work/ranked-search/initializing.png',fullPage:true});assert.equal(await page.$('input[name=query]'),null);
-  await page.goto(APP+'/#/');await page.waitForSelector('a[href="#/search"]');assert.equal(await page.$eval('a[href="#/search"]',e=>e.hidden),true);
+  await page.goto(APP+'/#/');await page.waitForSelector('.library-search');assert.equal(await page.$eval('.library-search',e=>e.hidden),true);
   let after=0;while(true){const x=(await sql(backfillSql(after,50))).at(-1).results[0];if(!x.processed)break;after=x.next_after_rowid;}
   assert.equal((await owner.req('GET','/api/search/status')).body.ready,true);
   assert.ok((await c.list()).some(x=>x.name==='search_artifacts'));
   assert.ok((await m.client.listTools()).tools.some(x=>x.name==='search_artifacts'));
   assert.equal((await search({query:'annual'})).status,200);
-  await page.reload();await page.waitForSelector('a[href="#/search"]',{visible:true});
+  await page.reload();await page.waitForSelector('.library-search',{visible:true});
  } finally {await browser.close();await m.close();}
 });
 test('stable search keys survive artifacts rowid reassignment and later updates',async()=>{

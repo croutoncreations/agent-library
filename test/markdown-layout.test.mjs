@@ -74,11 +74,18 @@ test(
       assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
       await p.click(".inline-table tbody tr:last-child td:nth-child(2)");
       await p.waitForSelector(".rich-source-row");
-      await p.keyboard.type("Next ");
+      assert.equal(await p.evaluate(() => window.getSelection().toString()), "Friday");
+      await p.keyboard.type("Next Friday");
       await p.waitForFunction(() =>
         document.querySelector(".inline-table")?.innerText.includes("Next Friday"),
       );
-      await p.click(".inline-table button");
+      if (width === 390) {
+        const mod = process.platform === "darwin" ? "Meta" : "Control";
+        await p.keyboard.down(mod);
+        await p.keyboard.press("Enter");
+        await p.keyboard.up(mod);
+      } else await p.click(".inline-table button");
+      assert.equal(await p.$(".rich-source-row"), null);
       await mode("split");
       assert.equal(await value(), source.replace("Friday", "Next Friday"));
       await p.focus(".cm-content");
@@ -96,11 +103,60 @@ test(
     assert.equal(await value(), source.replace("Launch", "**Launch**"));
     await p.waitForFunction(() => document.body.innerText.includes("Saved - rev 2"));
     assert.equal((await h.req("GET", path + "/" + id)).body.body, await value());
+    const format = async (index) => p.click(".md-tools button:nth-child(" + index + ")");
+    await format(2);
+    assert.equal(await value(), source.replace("Launch", "***Launch***"));
+    await format(1);
+    assert.equal(await value(), source.replace("Launch", "*Launch*"));
+    await format(2);
+    assert.equal(await value(), source);
+    await format(4);
+    assert.equal(await value(), "#" + source);
+    const restore = (body) =>
+      p.evaluate((body) => {
+        window.__alActiveEditor().value = body;
+      }, body);
+    await restore("1. first\n- second");
+    await p.evaluate(() => window.__alActiveEditor().select());
+    await format(5);
+    assert.equal(await value(), "- first\n- second");
+    await p.waitForFunction(() => document.body.innerText.includes("Saved - rev 3"));
+    await mode("split");
+    await restore("x".repeat(50001));
+    await p.waitForFunction(() => document.querySelector(".md-preview").textContent.includes("paused"));
+    await restore("# Restored");
+    await p.waitForSelector(".md-preview h1");
+    await mode("inline");
+    await restore("x".repeat(50001));
+    assert.match(await p.$eval(".md-hint", (el) => el.innerText), /paused/);
+    await restore("paragraph\n\n".repeat(3500) + "# End\n\n![Diagram](art_test)\n[Guide](art_guide)");
+    await p.evaluate(() => {
+      const sc = window.__alActiveEditor().view.scrollDOM;
+      sc.scrollTop = sc.scrollHeight;
+    });
+    await p.waitForSelector(".rich-heading");
+    await p.waitForSelector(".rich-image");
+    assert.ok(!(await p.$eval(".cm-content", (el) => el.innerText)).includes("art_"));
+    await restore(source);
+    await p.evaluate(() => {
+      window.__alActiveEditor().readOnly = true;
+    });
+    assert.equal(await p.$$(".md-tools button:enabled").then((x) => x.length), 0);
+    await p.waitForSelector(".inline-table td", { visible: true });
+    await p.click(".inline-table td");
+    await p.keyboard.type("locked");
+    assert.equal(await value(), source);
+    await p.evaluate(() => {
+      window.__alActiveEditor().readOnly = false;
+    });
     await edit(html);
     await p.waitForFunction(
       () => location.hash.includes("/edit") && document.querySelector('[aria-label="HTML source"]'),
     );
     assert.equal(await p.$(".md-bar"), null);
+    assert.equal(await p.$(".md-editor"), null);
+    await edit(id);
+    await p.waitForSelector(".md-inline [data-mode=inline][aria-pressed=true]");
     assert.deepEqual(errors, []);
   },
 );

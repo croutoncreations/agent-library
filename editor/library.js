@@ -28,17 +28,36 @@ function format(view, mark, prefix) {
   const { from, to } = view.state.selection.main,
     doc = view.state.doc;
   if (mark) {
-    const body = doc.sliceString(from, to) || "text";
-    const undo =
-      from !== to &&
-      from >= mark.length &&
-      doc.sliceString(from - mark.length, from) === mark &&
-      doc.sliceString(to, to + mark.length) === mark;
-    const start = from + (undo ? -mark.length : mark.length);
+    let body = doc.sliceString(from, to) || "text";
+    if (body.includes("\n")) return;
+    const char = mark[0];
+    let left = from,
+      right = to;
+    const line = doc.lineAt(from);
+    // Include delimiters whether the user selected the word or the marked span.
+    while (
+      left > line.from &&
+      right < line.to &&
+      doc.sliceString(left - 1, left) === char &&
+      doc.sliceString(right, right + 1) === char
+    ) {
+      left--;
+      right++;
+    }
+    let count = from - left;
+    while (body.length > 2 && body.startsWith(char) && body.endsWith(char)) {
+      count++;
+      body = body.slice(1, -1);
+    }
+    // One star toggles italic, two toggle bold, three mean both.
+    if (char === "*" && count <= 3) count ^= mark.length;
+    else if (char === "\x60")
+      count = count ? 0 : (body.match(/\x60+/g) || []).reduce((max, m) => Math.max(max, m.length), 0) + 1;
+    else return;
+    const delimiter = char.repeat(count);
+    const start = left + count;
     view.dispatch({
-      changes: undo
-        ? { from: from - mark.length, to: to + mark.length, insert: body }
-        : { from, to, insert: mark + body + mark },
+      changes: { from: left, to: right, insert: delimiter + body + delimiter },
       selection: { anchor: start, head: start + body.length },
       scrollIntoView: true,
       userEvent: "input.format",
@@ -46,15 +65,19 @@ function format(view, mark, prefix) {
   } else {
     const line = doc.lineAt(from),
       last = doc.lineAt(Math.max(from, to - 1)),
-      changes = [];
+      lines = [];
     for (let n = line.number; n <= last.number; n++) {
       const l = doc.line(n);
-      changes.push(
-        l.text.startsWith(prefix)
-          ? { from: l.from, to: l.from + prefix.length, insert: "" }
-          : { from: l.from, insert: prefix },
-      );
+      if (!l.text.trim() && from !== to) continue;
+      const [, indent, current = ""] = /^(\s*)((?:#{1,6}|[-+*>]|\d+[.)])[ \t]+)?/.exec(l.text);
+      lines.push({ from: l.from + indent.length, current });
     }
+    const remove = lines.every((l) => l.current === prefix);
+    const changes = lines.map((l) => ({
+      from: l.from,
+      to: l.from + l.current.length,
+      insert: remove ? "" : prefix,
+    }));
     view.dispatch({ changes, scrollIntoView: true, userEvent: "input.format" });
   }
   view.focus();
@@ -73,6 +96,7 @@ export function mountEditor(parent, opts) {
   preview.setAttribute("aria-label", "Live draft preview");
   out.tabIndex = 0;
   preview.append(element("div", "eyebrow", "Live draft preview"), out);
+  modes.append(element("span", "eyebrow", "Layout"));
   bar.append(modes, tools);
   parent.classList.add("md-editor");
   parent.insertBefore(bar, editor.dom);
@@ -97,7 +121,7 @@ export function mountEditor(parent, opts) {
       mode === "inline"
         ? view.state.doc.length > maxDraft
           ? "Inline formatting paused for drafts over 50,000 characters."
-          : "Select a line or table cell to edit its Markdown."
+          : "Select a line or cell to edit Markdown. Use \\| for a literal pipe and Ctrl/⌘ + Enter to finish a table."
         : "Links and media are available in the saved Preview.";
   }
   for (const [name, mark, prefix] of [
@@ -109,6 +133,7 @@ export function mountEditor(parent, opts) {
     ["Quote", null, "> "],
   ]) {
     const b = button(name);
+    b.disabled = view.state.readOnly;
     b.onmousedown = (e) => e.preventDefault();
     b.onclick = () => format(view, mark, prefix);
     tools.append(b);
@@ -132,7 +157,8 @@ export function mountEditor(parent, opts) {
   });
   function choose(next) {
     mode = next;
-    for (const b of modes.children) b.setAttribute("aria-pressed", String(b.dataset.mode === mode));
+    for (const b of modes.querySelectorAll("button"))
+      b.setAttribute("aria-pressed", String(b.dataset.mode === mode));
     preview.hidden = mode !== "split";
     parent.classList.toggle("md-split", !preview.hidden);
     parent.classList.toggle("md-inline", mode === "inline");
@@ -141,16 +167,25 @@ export function mountEditor(parent, opts) {
     paint();
   }
   for (const [value, name] of [
-    ["source", "Markdown"],
+    ["source", "Source"],
     ["split", "Split"],
     ["inline", "Inline"],
   ]) {
     const b = button(name);
     b.dataset.mode = value;
-    b.onclick = () => choose(value);
+    b.onclick = () => {
+      choose(value);
+      try {
+        localStorage.setItem("al.markdownLayout", value);
+      } catch {}
+    };
     modes.append(b);
   }
-  choose("source");
+  let saved;
+  try {
+    saved = localStorage.getItem("al.markdownLayout");
+  } catch {}
+  choose(["inline", "split"].includes(saved) ? saved : "source");
   editor.addEventListener("scroll", () => {
     const range = scroll.scrollHeight - scroll.clientHeight;
     if (range > 0 && mode === "split")

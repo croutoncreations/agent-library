@@ -4,7 +4,7 @@
 .library-search{display:flex;flex:1;min-width:0;align-items:center;border-radius:var(--r2);background:var(--field);border:1px solid var(--line2);padding:0 12px;gap:8px}
 .library-search:focus-within{outline:2px solid var(--accent)}
 .library-search input[type=search]{background:transparent;border:0;outline:0;min-width:0;width:100%;padding:10px 0;box-shadow:none}
-.library-search a,.library-links a,.library-new a{display:flex;align-items:center;gap:9px;color:var(--muted)}
+.library-search button,.library-links a,.library-new a{display:flex;align-items:center;gap:9px;color:var(--muted)}
 .library-search svg,.library-links svg,.library-new a svg{height:18px;width:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .library-search kbd{white-space:nowrap;color:var(--muted);font:12px system-ui;border:1px solid var(--line);padding:2px 6px;border-radius:5px}
 .library-links{margin:8px 0}
@@ -14,17 +14,15 @@
 .library-links a span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .library-new{width:min(390px,92vw);background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:var(--r3);box-shadow:var(--pop);padding:24px}
 .library-new::backdrop{background:rgba(0,0,0,.35)}
-.library-new h2{margin:0 0 16px}
+.library-new h2{margin:0 0 16px;text-transform:none;font-size:20px;color:var(--fg);letter-spacing:normal}
 .library-new .create-actions{display:grid;gap:10px;margin-bottom:18px}
 .library-new select{width:100%;min-width:0;margin-bottom:6px}
 .library-new a{color:var(--accent)}
 .home-list .edited{color:var(--muted);font-size:13px;white-space:nowrap}
 .home-list .grow a{font-weight:600}
 @media(min-width:761px){
- #nav{display:contents}
+ #nav{flex:1;min-width:0}
  #nav a[data-nav=connections]{margin-top:auto}
- .side .library-links{order:1}
- #nav a:is([data-nav=connections],[data-nav=settings]){order:2}
  .side:has(.library-links) .grow-space{display:none}
 }
 @media(max-width:760px){
@@ -38,7 +36,7 @@
  main .library-tools .tabs button{padding-inline:10px}
  main .library-tools .spacer{display:none}
  main .library-tools .ghost{grid-row:1;grid-column:3;font-size:0;gap:0;padding:0}
- main .library-tools label{display:block;font-size:0;min-width:0}
+ main .library-tools label{display:grid;gap:4px;font-size:13px;min-width:0}
  main .library-tools label:last-of-type{grid-column:2/4}
  main .library-tools select{width:100%;min-width:0;font-size:16px;padding-inline:6px}
  main .home-list li.link{display:grid;grid-template-columns:auto minmax(0,1fr) auto;padding:12px;gap:2px 10px}
@@ -46,3 +44,8 @@
  main .home-list .favorite{grid-column:3}
  main .home-list .edited{grid-column:2}
 }
+
+.library-search button[type=submit]{padding:0;min-height:38px;min-width:30px;background:transparent;border:0;color:var(--muted)}
+.library-new .row{margin-top:12px}
+.library-help{margin:0 0 12px}
+.library-links a[aria-current=location]{background:var(--accent-soft)}

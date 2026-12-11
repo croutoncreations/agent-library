@@ -1,15 +1,15 @@
 {
   "base_file_tools_fixes_sha256": "5c36db9b9fe76e73f4494973da593f7c1fd6be871483756d0ece736aa3fde5c8",
-  "integrated_sha256": "afa8050943cfb6245dd274ae9265dfc08a228a096c817e3363b9a8b5d4121eb3",
+  "integrated_sha256": "bad9115a75389c7a229798402768db374623d3af0362b41c6a4db1926439dc17",
   "sources_sha256": {
     "service.js": "c67d4ef992ffbb47bb87929e5f40f08adf658505e7f7623e034e1d9b4b33b605",
-    "browser.js": "6457fd5678b2d63971e8227e29cf1295c67bf97d881a9484fa73d77d28866bce",
+    "browser.js": "521b9cd79dd7df859db7ebefd37648cb9d1c3e9bc653b12b81ae4f20489dd7d2",
     "browser.css": "51a7f30065004427fee3900ef08ab57a473eed2db4938c803a148057a1efde06",
     "generation-index.js": "c9d967d99906809f4aedc995ee5340aa47230979646be9082e9aaad9fc9d80b5"
   },
   "library_sha256": {
-    "js": "37366c79f62a89c7b0ec66ab5cfb909e56edde20fef780f154b15650a3b96817",
-    "css": "3e97c94b8ba794a5447c09a7a725079add08e3045aaf84ec2ee55379a2b7114b"
+    "js": "3c3cc057254cdb9df769b12b5bcd6d22549a403fcb7c96a7884103a73e27a6d3",
+    "css": "8f86e8ff2aa15bfbdc91de36edbc4d858492bca6440b8a44f18dd3575d8cf20f"
   },
   "patches": [
     {
@@ -91,6 +91,16 @@
       "module": "ui",
       "name": "Home toolbar layout and favorites hint",
       "find_sha256": "1227b7f9d21ed13b378a4ef5afbf88fc49fc4bfc6047620228e1cef3d42345c0"
+    },
+    {
+      "module": "ui",
+      "name": "device-local favorites notice",
+      "find_sha256": "4909bd7ba53e86341ff0a6087c51eea2e1fc33644df7535260d582eabe92bbaa"
+    },
+    {
+      "module": "ui",
+      "name": "show local hint with favorites",
+      "find_sha256": "8b2f760683a1cfce3e8fd0f2adaf4a4f520707b422859df81e7ddfa1af377d2e"
     },
     {
       "module": "ui",

@@ -58,7 +58,10 @@ add('ui','Home search and creation', `pageHead("Home", { sub: "Recently edited d
  `h("div", { class: "library-bar" }, h("h1", { class: "sr", text: "Home" }), searchEntry(true),
       h("button", { type: "button", "aria-haspopup": "dialog", onclick: newLibraryItem }, icon("plus"), "New"))`);
 add('ui','Home toolbar layout and favorites hint', '  // Show this tab\'s last complete list at once, then refresh it in place.',
- '  homeTabs.parentElement.classList.add("library-tools");\n  favorites.title = "Favorites are saved on this device";');
+ '  homeTabs.parentElement.classList.add("library-tools");\n  trackEditTimes(list);');
+add('ui','device-local favorites notice', '  function markFilter() { recent.setAttribute(',
+ '  var deviceHint = h("p", { class: "muted small library-help", text: "Favorites are saved on this device." });\n  function markFilter() { deviceHint.hidden = tab !== "favorites"; recent.setAttribute(');
+add('ui','show local hint with favorites', '    msg, list, empty, more);\n  homeTabs.parentElement', '    deviceHint, msg, list, empty, more);\n  homeTabs.parentElement');
 add('ui','Home file context', `var stamp = Number.isFinite(Date.parse(a.updated_at)) ? "Edited " + fmtDate(a.updated_at) : "Edit time unavailable";
       var details = h("span", { class: "meta", text: kindLabel(a) + " · " + a.project_title + " · " + stamp + " · rev " + a.revision });`,
  `var details = h("span", { class: "meta", text: kindLabel(a) + " · " + a.project_title });`);
@@ -74,12 +77,15 @@ add('ui','first steps', `stateBox("", "doc", "No documents yet", "Open a project
         [h("button", { type: "button", onclick: newLibraryItem }, "Add a file or document"), h("a", { href: "#/settings/apps" }, "Connect an app")])
       : stateBox("", "folder", "Create your first project", "Projects organize your files. You choose which agents can access each project.",
         h("a", { class: "btn", href: "#/projects/new" }, icon("plus"), "New project"))`);
-add('ui','open project form', '  skeletonRows(list, 3);\n  async function load() {', '  if (location.hash === "#/projects/new") newBtn.click();\n  skeletonRows(list, 3);\n  async function load() {');
+add('ui','open project form', '  skeletonRows(list, 3);\n  async function load() {', '  if (location.hash === "#/projects/new") { history.replaceState(history.state, "", "#/projects"); newBtn.click(); }\n  skeletonRows(list, 3);\n  async function load() {');
 add('ui','open document or upload form', '  if (!trash) offTouch(pid, null);', `  if (!trash) {
     offTouch(pid, null);
     var base = "#/p/" + enc(pid) + "/";
-    if (location.hash === base + "new") newDocBtn.click();
-    if (location.hash === base + "upload") uploadBtn.click();
+    var action = location.hash === base + "new" ? newDocBtn : location.hash === base + "upload" ? uploadBtn : null;
+    if (action) {
+      history.replaceState(history.state, "", base.slice(0, -1));
+      action.click();
+    }
   }`);
 add('ui','search layout', 'var APP_CSS = `', 'var APP_CSS = `'+read('src/search/browser.css')+read('src/web/library.css'));
 add('publisher','index generations in the existing atomic publication batch', '    let res;\n    try {\n      res = await env.DB.batch(q);', read('src/search/generation-index.js')+'    let res;\n    try {\n      res = await env.DB.batch(q);');

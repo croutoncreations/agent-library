@@ -12,7 +12,14 @@ export function cleanDraft(html) {
       continue;
     }
     for (const attr of [...el.attributes])
-      if (attr.name !== "class" && attr.name !== "scope") el.removeAttribute(attr.name);
+      if (
+        !(attr.name === "scope" && attr.value === "col") &&
+        !(
+          attr.name === "class" &&
+          attr.value.split(" ").every((c) => /^(al-(left|center|right)|w-(long|mid))$/.test(c))
+        )
+      )
+        el.removeAttribute(attr.name);
   }
   return temp.content;
 }

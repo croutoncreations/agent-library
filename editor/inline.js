@@ -1,5 +1,5 @@
-import { Compartment } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { Compartment, Prec } from "@codemirror/state";
+import { EditorView, keymap } from "@codemirror/view";
 import { inline, renderTable, isTableStart, TABLE_MAX_CELLS } from "library-markdown";
 import { cleanDraft, maxDraft } from "./draft.js";
 import { WidgetType } from "@codemirror/view";
@@ -39,11 +39,12 @@ function tablesIn(doc) {
   }
   return ranges;
 }
-function cellPosition(line, index) {
+function cellSelection(line, index) {
   const text = line.text;
   let i = text.match(/^\s*\|/)?.[0].length || 0,
     ticks = 0;
-  for (; i < text.length && index > 0; i++) {
+  let start = i;
+  for (; i < text.length; i++) {
     if (text[i] === "\\" && text[i + 1] === "|") {
       i++;
       continue;
@@ -53,10 +54,15 @@ function cellPosition(line, index) {
       while (text[i + n] === "`") n++;
       ticks = ticks === 0 ? n : ticks === n ? 0 : ticks;
       i += n - 1;
-    } else if (text[i] === "|" && !ticks) index--;
+    } else if (text[i] === "|" && !ticks) {
+      if (index === 0) break;
+      index--;
+      start = i + 1;
+    }
   }
-  while (i < text.length && /\s/.test(text[i])) i++;
-  return line.from + i;
+  while (start < i && /\s/.test(text[start])) start++;
+  while (i > start && /\s/.test(text[i - 1])) i--;
+  return { anchor: line.from + start, head: line.from + i };
 }
 class TablePreview extends WidgetType {
   constructor(range, active) {
@@ -81,6 +87,7 @@ class TablePreview extends WidgetType {
     action.textContent = this.active ? "Done editing" : "Edit Markdown";
     const scroll = document.createElement("div");
     scroll.className = "preview table-scroll";
+    if (this.active) scroll.setAttribute("aria-hidden", "true");
     scroll.append(cleanDraft(this.range.html));
     // Keep the browser from moving the contenteditable caret to the edge of
     // the widget before click resolves the selected cell.
@@ -91,7 +98,7 @@ class TablePreview extends WidgetType {
     const edit = (row, col) => {
       const line = view.state.doc.line(this.range.start + (row ? row + 1 : 0));
       view.focus();
-      view.dispatch({ selection: { anchor: cellPosition(line, col) }, scrollIntoView: true });
+      view.dispatch({ selection: cellSelection(line, col), scrollIntoView: true });
     };
     action.onclick = () => (this.active ? finishTable(view, this.range) : edit(0, 0));
     scroll.onclick = (e) => {
@@ -117,7 +124,7 @@ function finishTable(view, range) {
 import { Decoration } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 export const richMode = new Compartment();
-const stylings = EditorView.decorations.compute(["doc", "selection", tableRanges, collapsed], (state) => {
+function decorations(state) {
   const doc = state.doc,
     selected = state.selection.main;
   const from = doc.lineAt(selected.from).from,
@@ -148,6 +155,20 @@ const stylings = EditorView.decorations.compute(["doc", "selection", tableRanges
       if (node.name === "InlineCode")
         marks.push(Decoration.mark({ class: "rich-code" }).range(node.from, node.to));
       if (active) return;
+      if ((node.name === "Image" || node.name === "Link") && node.to <= line.to) {
+        const label = node.node.getChildren("LinkMark");
+        if (label.length >= 2 && label[0].to < label[1].from) {
+          marks.push(Decoration.replace({}).range(node.from, label[0].to));
+          marks.push(
+            Decoration.mark({ class: node.name === "Image" ? "rich-image" : "rich-link" }).range(
+              label[0].to,
+              label[1].from,
+            ),
+          );
+          marks.push(Decoration.replace({}).range(label[1].from, node.to));
+          return false;
+        }
+      }
       if (["HeaderMark", "EmphasisMark", "QuoteMark", "CodeMark"].includes(node.name)) {
         let end = node.to;
         if (
@@ -161,8 +182,34 @@ const stylings = EditorView.decorations.compute(["doc", "selection", tableRanges
     },
   });
   return Decoration.set(marks, true);
+}
+const stylings = StateField.define({
+  create: decorations,
+  update(value, tr) {
+    return tr.docChanged ||
+      tr.selection ||
+      tr.effects.some((e) => e.is(collapse)) ||
+      syntaxTree(tr.state) !== syntaxTree(tr.startState)
+      ? decorations(tr.state)
+      : value;
+  },
+  provide: (field) => EditorView.decorations.from(field),
 });
+const finishKey = Prec.high(
+  keymap.of([
+    {
+      key: "Mod-Enter",
+      run(view) {
+        const pos = view.state.selection.main.head;
+        const range = view.state.field(tableRanges).find((t) => t.from <= pos && t.to >= pos);
+        if (!range || view.state.field(collapsed)) return false;
+        finishTable(view, range);
+        return true;
+      },
+    },
+  ]),
+);
 export function styleText(view, on) {
-  view.dispatch({ effects: richMode.reconfigure(on ? [tableRanges, collapsed, stylings] : []) });
+  view.dispatch({ effects: richMode.reconfigure(on ? [tableRanges, collapsed, stylings, finishKey] : []) });
   view.requestMeasure();
 }

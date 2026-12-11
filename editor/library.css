@@ -164,3 +164,20 @@
     min-height: 42px;
   }
 }
+.md-editor .md-modes .eyebrow {
+  margin-inline: 6px;
+}
+.md-inline .rich-image::before {
+  content: "Image · ";
+}
+.md-inline .rich-image {
+  font-style: italic;
+}
+.md-inline .rich-link {
+  text-decoration: underline;
+}
+@media (pointer: coarse) {
+  .md-inline .inline-table button.ghost {
+    min-height: 44px;
+  }
+}

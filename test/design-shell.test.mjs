@@ -31,7 +31,7 @@ before(async () => {
   assert.equal(await page.evaluate(() => document.body.classList.contains("signed-out")), true, "no app navigation before sign-in");
   assert.equal(await page.$$eval("#nav a", (a) => a.length), 0);
   await page.type('input[name="passphrase"]', s.passphrase());
-  await Promise.all([page.waitForFunction(() => document.querySelectorAll("#nav a").length === 4), page.click('button[type="submit"]')]);
+  await Promise.all([page.waitForFunction(() => document.querySelectorAll("#nav > a[data-nav]").length === 4), page.click('button[type="submit"]')]);
 });
 after(async () => { await browser?.close(); await s?.stop(); });
 
@@ -47,7 +47,7 @@ test("primary navigation marks exactly the current section (home, projects, proj
     assert.deepEqual(await current(), [want], hash);
   }
   // Accessible name = visible text (WCAG 2.5.3): no aria-label overriding it.
-  const names = await page.$$eval("#nav a", (a) => a.map((x) => [x.getAttribute("aria-label"), x.innerText.trim()]));
+  const names = await page.$$eval("#nav > a[data-nav]", (a) => a.map((x) => [x.getAttribute("aria-label"), x.innerText.trim()]));
   assert.deepEqual(names, [[null, "Home"], [null, "Projects"], [null, "Connections"], [null, "Settings"]]);
 });
 
@@ -145,7 +145,7 @@ test("mobile: bottom tab bar with four labelled 44px+ destinations; no horizonta
       await page.goto(ORIGIN + "/" + hash); await page.waitForSelector("#nav a");
       await new Promise((r) => setTimeout(r, 300));
       const m = await page.evaluate(() => ({ over: document.documentElement.scrollWidth - innerWidth, pos: getComputedStyle(document.querySelector(".side")).position,
-        tabs: [...document.querySelectorAll("#nav a")].map((a) => { const r = a.getBoundingClientRect(); return [Math.round(r.height), r.bottom <= innerHeight + 1]; }) }));
+        tabs: [...document.querySelectorAll("#nav > a[data-nav]")].map((a) => { const r = a.getBoundingClientRect(); return [Math.round(r.height), r.bottom <= innerHeight + 1]; }) }));
       assert.ok(m.over <= 0, `${width} ${hash} overflows by ${m.over}px`);
       assert.equal(m.pos, "fixed");
       assert.equal(m.tabs.length, 4);
@@ -220,7 +220,7 @@ test("home: switching filters does not refetch; a return visit shows this tab's 
     await p.setViewport({ width: 1440, height: 900 });
     await p.goto(ORIGIN + "/"); await p.waitForSelector('input[name="passphrase"]');
     await p.type('input[name="passphrase"]', s.passphrase());
-    await Promise.all([p.waitForFunction(() => document.querySelectorAll("#nav a").length === 4), p.click('button[type="submit"]')]);
+    await Promise.all([p.waitForFunction(() => document.querySelectorAll("#nav > a[data-nav]").length === 4), p.click('button[type="submit"]')]);
     await p.goto(ORIGIN + "/#/"); await p.waitForFunction(() => document.body.innerText.includes("First doc"));
     await p.waitForFunction(() => Object.keys(sessionStorage).some((k) => k.startsWith("al:homecache:")));
     const fetched = []; p.on("request", (r) => { if (new URL(r.url()).pathname.startsWith("/api/projects")) fetched.push(r.url()); });
