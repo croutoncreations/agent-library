@@ -107,6 +107,16 @@ async function scenario(search, distribution, visible, unrelated, samples) {
         projects:[...new Set(result.results.map(r => r.project_id))], ids:result.results.map(r => r.artifact_id),
         first:result.results[0]?.artifact_id, count:result.results.length, match:result.match });
     }
+    // A real, nonempty readable project must not reveal a neighbor's missing
+    // source. The same degraded fixture warns when owned by the reader.
+    db.exec("UPDATE artifact_search_keys SET indexed_bytes=(SELECT size FROM revisions WHERE id=revision_id)");
+    db.prepare("UPDATE artifact_search_keys SET indexed_bytes=-1 WHERE search_id=?").run(unrelated ? visible+1 : 1);
+    const warnings = [];
+    for (const project_ids of [["visible"],undefined]) {
+      const page = await search(ctx,{query:"deployment unmatched",projection:"metadata",limit:1,project_ids});
+      if (page.results.length !== 1 || page.match !== "some") throw new Error("Expected a readable fallback result");
+      warnings.push(page.incomplete_body);
+    }
     // Break one unrelated head, or a visible head in the control scenario.
     let afterGap, rebuilding = [];
     {
@@ -119,7 +129,7 @@ async function scenario(search, distribution, visible, unrelated, samples) {
       if (err.code !== "search_initializing") throw err;
       return err.status;
     });
-    return { distribution, visible, unrelated, samples, tasks, legacyGate, rebuilding, plans, sqlite, neighborHits, explicitNeighbor, afterGap, earlyEvidence, openingPreview, lateEvidence };
+    return { warnings, distribution, visible, unrelated, samples, tasks, legacyGate, rebuilding, plans, sqlite, neighborHits, explicitNeighbor, afterGap, earlyEvidence, openingPreview, lateEvidence };
   } finally { db.close(); }
 }
 
