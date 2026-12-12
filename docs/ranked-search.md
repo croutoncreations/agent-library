@@ -90,3 +90,13 @@ Apply migration 0044 before upgrading the Worker. It adds only metadata. Keep it
 Both projections return `incomplete_body` even on an empty page when a readable text head in scope is unverified or missing its source at indexing time. The per-result `coverage` is `full`, `prefix`, `title_only` (binary), `unknown` (legacy) or `unavailable` (missing text). `indexed_bytes` counts complete UTF-8 bytes, null for unknown and zero for title-only indexing. Details also reports `excerpt_origin` as `match` for a visible query term, `opening`, `title` or `unavailable`. A preview does not certify a phrase. Coverage describes indexing, not current object availability. Legacy responses retain their keys and report indexed_body false for known unavailable text.
 
 Cron prioritizes missing entries, rotates through eligible heads, and processes at most 15 heads per run with up to 1 MiB of source per object. Missing objects stay title-searchable and emit search_index_text_missing. Transient failures preserve existing coverage and emit search_rebuild_failed. Retries start at one minute and cap at four minutes for transient failures and 64 minutes for missing or malformed text. Check these aggregate events and the number of due keys before rollout. Validate cron capacity and query costs on the target installation before enabling hosted traffic.
+
+### Precise searches
+
+Leave `match_mode` out for the existing ranking, automatic fallback and cursor contract. The UI, HTTP and MCP accept three explicit modes. All return `match: "all"` even when empty. A mode or projection change requires fresh pagination.
+
+* `all` requires every expanded word, including the usual prefixes and English stems.
+* `phrase` requires contiguous tokens in one indexed field. Word order and repetitions matter. Tokenization ignores punctuation and uses the index’s case and diacritic folding. There is no prefix or stem expansion.
+* `title` compares the supplied string to the stored title with SQLite BINARY equality, preserving case, spacing, Unicode representation, punctuation and extensions. This includes punctuation-only titles. No FTS expression is parsed.
+
+The synthetic judgments in test/ranked-search.test.mjs cover 73 tasks. Top-1 accuracy and recall@5 were identical for each family. Both expanded modes scored 13/14 (the existing stemmer misses “payments” against “Payment”), phrases 14/14, unique titles 12/12 and deliberately low-overlap paraphrases 0/14. Five negative phrase queries all returned empty. Keep paraphrase recall separate in a later semantic pilot. These small controlled fixtures do not estimate user success rates.
