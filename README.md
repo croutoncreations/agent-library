@@ -78,6 +78,7 @@ Agent Library is a personal library: one owner, many agents.
 
 ```sh
 npm ci
+npm ci --prefix editor
 npm run typecheck
 npm run test:deploy        # deploy guards and migration ordering (offline)
 npm run check:bundle       # src/index.js rebuilds byte-for-byte from source

@@ -1,13 +1,17 @@
-# Embedded editor provenance
+# Embedded Markdown editor
 
-The maintained Worker baseline contains a CodeMirror 6 bundle. This directory restores its original source and an isolated exact lockfile so its provenance and dependency notices can be verified without a private checkout.
+Run these from the repo root with Node from `.node-version`.
 
 ```sh
+npm ci
 npm ci --prefix editor
+npm run build:design
 npm run check:editor
-npm audit --prefix editor
+npm run check:bundle
 ```
 
-`build.mjs` builds in memory and compares SHA-256 with `editor/provenance.json` and the editor hash in the committed Worker. It never edits the Worker or changes the production build. The historical source commit and all 21 bundled package versions are recorded in the manifest. All 21 have MIT licenses, retained with their copyright years in THIRD_PARTY_NOTICES.md. The root project license does not replace third-party notices.
+The historical CodeMirror adapter in `editor.js` remains unchanged. The production entry point in `library.js` adds optional Inline and Split modes for Markdown. Formatting commands dispatch edits through the existing editor. All views share its selection, undo history, draft recovery and revision-guarded save path. HTML continues to use the original source adapter.
 
-The renderer in `src/render/markdown.module.js` is application code with no package imports. Inline SVG geometry is identified as Lucide-style; the upstream ISC/Feather MIT notices are also retained. Native development tooling is installed from npm with its own licenses and is not embedded in the Worker.
+The compiler includes the same Markdown module used by the Worker. Preview rendering stays local. Links are inert and media remain placeholders until saved Preview resolves them with project authorization. Live formatting pauses over 50,000 characters. Inline tables reveal Markdown when selected and render a live copy below the active table.
+
+The final build step verifies the original module against `baselineModuleSha256` and its embedded bytes against `embeddedUnmodifiedSha256`. When changing the editor, review the source and compiler inputs before updating only `librarySha256` in `provenance.json` with the reported new editor hash. Rebuild and commit the Worker and manifests. The editor URL follows the new hash. Run `npm run check:editor` to independently verify the historical adapter and current bundle. The pinned lockfile and THIRD_PARTY_NOTICES.md cover all 21 bundled MIT packages.

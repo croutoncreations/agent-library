@@ -47,8 +47,47 @@ add('v1','machine search endpoint', '  if (R2.projects.test(path)) {', `  if (R2
 add('index','owner search endpoint', '  if (seg[0] === "me" && m === "GET")', '  if (seg[0] === "search" && seg[1] === "status" && seg.length === 2 && m === "GET") { requireHuman(ctx); return json({ready: await rsReady(env)}); }\n  if (seg[0] === "search" && seg.length === 1 && m === "GET") { requireHuman(ctx); return json(await searchArtifacts(ctx, rsQuery(url.searchParams))); }\n  if (seg[0] === "me" && m === "GET")');
 add('ui','global search browser screen', '// ---------- home: authorized', read('src/search/browser.js')+'// ---------- home: authorized');
 add('ui','global search browser route', '  if (p[0] === "projects") return viewProjects();', '  if (p[0] === "search") return viewSearch();\n  if (p[0] === "projects") return viewProjects();');
-add('ui','Home search entry', 'actions: h("a", { class: "btn secondary", href: "#/projects" }, icon("folder"), "All projects")', 'actions: [searchEntry(), h("a", { class: "btn secondary", href: "#/projects" }, icon("folder"), "All projects")]');
-add('ui','search layout', 'var APP_CSS = `', 'var APP_CSS = `'+read('src/search/browser.css'));
+add('ui','library navigation and creation', 'function setNav() {', read('src/web/library.js')+'function setNav() {');
+add('ui','update project shortcuts with the shell', '  applyRouteFocus();\n}', `  libraryLinks();
+  applyRouteFocus();
+}`);
+add('ui','refresh authorized project shortcuts', '      if (!result.failed) HOME.cacheWrite(uid, result);',
+ '      libraryLinks(rows);\n      if (!result.failed) HOME.cacheWrite(uid, result);');
+add('ui','Home search and creation', `pageHead("Home", { sub: "Recently edited documents across your projects. Favorites are saved for your account on this device.",
+      actions: h("a", { class: "btn secondary", href: "#/projects" }, icon("folder"), "All projects") })`,
+ `h("div", { class: "library-bar" }, h("h1", { class: "sr", text: "Home" }), searchEntry(true),
+      h("button", { type: "button", "aria-haspopup": "dialog", onclick: newLibraryItem }, icon("plus"), "New"))`);
+add('ui','Home toolbar layout and favorites hint', '  // Show this tab\'s last complete list at once, then refresh it in place.',
+ '  homeTabs.parentElement.classList.add("library-tools");\n  trackEditTimes(list);');
+add('ui','device-local favorites notice', '  function markFilter() { recent.setAttribute(',
+ '  var deviceHint = h("p", { class: "muted small library-help", text: "Favorites are saved on this device." });\n  function markFilter() { deviceHint.hidden = tab !== "favorites"; recent.setAttribute(');
+add('ui','show local hint with favorites', '    msg, list, empty, more);\n  homeTabs.parentElement', '    deviceHint, msg, list, empty, more);\n  homeTabs.parentElement');
+add('ui','Home file context', `var stamp = Number.isFinite(Date.parse(a.updated_at)) ? "Edited " + fmtDate(a.updated_at) : "Edit time unavailable";
+      var details = h("span", { class: "meta", text: kindLabel(a) + " · " + a.project_title + " · " + stamp + " · rev " + a.revision });`,
+ `var details = h("span", { class: "meta", text: kindLabel(a) + " · " + a.project_title });`);
+add('ui','Home edit time', 'h("span", { class: "badge", text: kindLabel(a) }), favoriteButton(a.pid, a.id, draw, a.title)',
+ 'editTime(a.updated_at), favoriteButton(a.pid, a.id, draw, a.title)');
+add('ui','first project guidance', '  var uid = S.me.id, alive = true, seq = 0, rows = [],', '  var hasProjects = true;\n  var uid = S.me.id, alive = true, seq = 0, rows = [],');
+for (const source of ['early','result','cached']) {
+ const find=source+'.projects.forEach(function (p) { projectTitles[p.id] = p.title; });';
+ add('ui','Home project availability '+source,find,'hasProjects = '+source+'.projects.length > 0; '+find);
+}
+add('ui','first steps', `stateBox("", "doc", "No documents yet", "Open a project to write your first document, or connect an app to publish into one.", h("a", { class: "btn", href: "#/projects" }, icon("folder"), "Open projects"))`,
+ `hasProjects ? stateBox("", "doc", "No documents yet", "Write a document, upload a file or connect an app to send work here.",
+        [h("button", { type: "button", onclick: newLibraryItem }, "Add a file or document"), h("a", { href: "#/settings/apps" }, "Connect an app")])
+      : stateBox("", "folder", "Create your first project", "Projects organize your files. You choose which agents can access each project.",
+        h("a", { class: "btn", href: "#/projects/new" }, icon("plus"), "New project"))`);
+add('ui','open project form', '  skeletonRows(list, 3);\n  async function load() {', '  if (location.hash === "#/projects/new") { history.replaceState(history.state, "", "#/projects"); newBtn.click(); }\n  skeletonRows(list, 3);\n  async function load() {');
+add('ui','open document or upload form', '  if (!trash) offTouch(pid, null);', `  if (!trash) {
+    offTouch(pid, null);
+    var base = "#/p/" + enc(pid) + "/";
+    var action = location.hash === base + "new" ? newDocBtn : location.hash === base + "upload" ? uploadBtn : null;
+    if (action) {
+      history.replaceState(history.state, "", base.slice(0, -1));
+      action.click();
+    }
+  }`);
+add('ui','search layout', 'var APP_CSS = `', 'var APP_CSS = `'+read('src/search/browser.css')+read('src/web/library.css'));
 add('publisher','index generations in the existing atomic publication batch', '    let res;\n    try {\n      res = await env.DB.batch(q);', read('src/search/generation-index.js')+'    let res;\n    try {\n      res = await env.DB.batch(q);');
 add('publisher','keep every original commit count check and verify the derived index', 'if (res.some((r, i) => (r.meta.changes ?? 0) !== expect[i])) {', 'if (res.slice(0, expect.length).some((r, i) => (r.meta.changes ?? 0) !== expect[i]) || res.at(-1).results[0].indexed_count !== parts.length + 1) {');
 add('oauthMcp','check index readiness before advertising tools', '  const tool = msg.method === "tools/call" ? ftToolsFor(env, conn).find', '  const searchReady = await rsToolReady(env,msg);\n  const tool = msg.method === "tools/call" ? ftToolsFor(env, conn).filter(t => t.name !== "search_artifacts" || searchReady).find');
@@ -76,6 +115,7 @@ if(back!==input)throw Error('Bytes outside the listed patches changed');
 writeFileSync('src/index.js',out);
 const meta={base_file_tools_fixes_sha256:BASE,integrated_sha256:sha(out),
  sources_sha256:Object.fromEntries(['service.js','browser.js','browser.css','generation-index.js'].map(f=>[f,sha(read('src/search/'+f))])),
+ library_sha256:Object.fromEntries(['js','css'].map(ext=>[ext,sha(read('src/web/library.'+ext))])),
  patches:applied};
 writeFileSync('search-preservation.json',JSON.stringify(meta,null,2)+'\n');
 console.log(`Applied ${applied.length} patches; ${sha(out)}`);

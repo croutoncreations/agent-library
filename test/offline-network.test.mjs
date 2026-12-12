@@ -81,7 +81,7 @@ async function screen() {
       else if (/owner account is ambiguous/.test(t)) kind = /Packing list/.test(t) ? "offline-saved-refused" : "refused";
       else if (/Accept the terms/.test(t)) kind = "portal";
       else if (/502 Bad Gateway/.test(t)) kind = "error-page";
-      else if (document.querySelectorAll("#nav a").length === 4) kind = "live";
+      else if (document.querySelectorAll("#nav > a[data-nav]").length === 4) kind = "live";
       else if (/Sign in with your Cloudflare Access account/.test(t)) kind = "signin-app";
       else if (/Nothing is saved/.test(t)) kind = "offline-empty";
       else if (/Saved on this device|Packing list/.test(t)) kind = /You.re connected/.test(banner) ? "offline-saved-connected" : "offline-saved";

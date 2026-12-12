@@ -1,4 +1,5 @@
-// Verify the historical CodeMirror source reproduces the editor embedded in the Worker.
+// Verify the historical bundle and the current editor independently.
+import {compileEditor} from "./compile.mjs";
 // No writes, network, credentials or local/global package paths are used.
 import {build} from 'esbuild';
 import {readFileSync} from 'node:fs';
@@ -17,5 +18,6 @@ if(start<0 || end<=start) throw Error('Embedded editor module boundaries missing
 // Evaluate only repository-owned string constants in an isolated context with no I/O.
 const embedded=runInNewContext(worker.slice(start,end)+'\n({text:EDITOR_JS,hash:EDITOR_JS_SHA256})',{}, {timeout:1000});
 const actualHash=createHash('sha256').update(embedded.text).digest('hex');
-if(hash!==provenance.embeddedUnmodifiedSha256 || hash!==embedded.hash || hash!==actualHash) throw Error('Embedded editor provenance mismatch; review source, versions and licenses before changing the pin');
-console.log(`Editor source and embedded SHA-256 match: ${hash}; 21 MIT package notices retained in THIRD_PARTY_NOTICES.md`);
+const libraryHash=createHash('sha256').update(await compileEditor()).digest('hex');
+if(hash!==provenance.embeddedUnmodifiedSha256 || libraryHash!==provenance.librarySha256 || libraryHash!==embedded.hash || libraryHash!==actualHash) throw Error('Embedded editor provenance mismatch; review source, versions and licenses before changing the pin');
+console.log(`Editor source and embedded SHA-256 match: ${libraryHash}; 21 MIT package notices retained in THIRD_PARTY_NOTICES.md`);
