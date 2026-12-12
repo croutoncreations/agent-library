@@ -50,7 +50,7 @@ async function scenario(search, distribution, visible, unrelated, samples) {
         sql.includes("WHERE score <") ? "cursor" : "plain";
       const key = scope + "-" + shape;
       if (!plans[key] && sql.includes("health AS MATERIALIZED")) {
-        plans[key] = db.prepare("EXPLAIN QUERY PLAN " + sql).all().map(r => r.detail);
+        plans[key] = db.prepare("EXPLAIN QUERY PLAN " + sql).all();
       }
       const stmt = db.prepare(sql);
       const bound = (...args) => ({
