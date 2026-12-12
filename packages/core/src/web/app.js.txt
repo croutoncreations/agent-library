@@ -340,6 +340,7 @@ function purgeForeignDrafts(principalId) {
 // persisted on every keystroke, and are only re-offered to the same principal after sign-in. Explicit
 // logout still clears all drafts; a different principal signing in purges them.
 function onUnauthenticated() {
+  searchMemory = null;
   var wasIn = !!S.me;
   HOME.cacheClear(null); HOME.favClear(); thumbClear();
   S.me = null; S.csrf = null;
@@ -653,6 +654,7 @@ async function resolvePathRoute(p) {
 var pathSeq = 0;
 
 async function logout() {
+  searchMemory = null;
   signingOut = true;
   if (renewing) await renewing;
   try { await api("POST", "/api/logout", {}, { noAuthRedirect: true }); }
@@ -1393,7 +1395,18 @@ async function viewInvite(token) {
   box.replaceChildren.apply(box, rows);
 }
 
+// Store only an opaque navigation ID in history. Never persist query text or hits.
+var searchMemory = null;
+function projectSearch(pid, term) {
+  var id = uuid();
+  searchMemory = { id:id, user:S.me.id, project:pid, query:term };
+  history.pushState({searchId:id}, "", "#/search");
+  route();
+}
 async function viewSearch() {
+  var saved = searchMemory && searchMemory.user === S.me.id && searchMemory.id === history.state?.searchId ? searchMemory : null;
+  var id = saved ? saved.id : uuid();
+  if (!saved) history.replaceState(Object.assign({}, history.state, {searchId:id}), "", location.href);
   var alive = true, seq = 0, cursor = null, active = null;
   S.cleanups.push(function () { alive = false; seq++; });
   shell([{t:"Home",href:"#/"},{t:"Search"}], h("p", {role:"status",text:"Checking search availability…"}));
@@ -1408,15 +1421,32 @@ async function viewSearch() {
 
   var query = h("input", { type: "search", name: "query", required: true, maxLength: 200, placeholder: "Search titles and stored text", "aria-label": "Search library", class: "grow" });
   var project = h("select", { name: "project", "aria-label": "Project filter" }, h("option", { value: "", text: "All projects" }));
+  var kind = h("select", { name:"kind", "aria-label":"Type filter" }, h("option", { value:"", text:"All types" }));
+  ["markdown","html","binary"].concat(availability.data_kinds ? ["json","csv"] : []).forEach(function (k) {
+    kind.append(h("option", { value:k, text:k === "binary" ? "Files" : kindLabel({kind:k}) }));
+  });
+  var since = h("input", { type:"date", name:"since", "aria-label":"Updated on or after" });
+  var until = h("input", { type:"date", name:"until", "aria-label":"Updated on or before" });
+  function boundary(day, next) {
+    var date = new Date(day + "T00:00:00");
+    if (next) date.setDate(date.getDate() + 1); else date.setMilliseconds(-1);
+    return date.toISOString();
+  }
   var submit = h("button", { type: "submit" }, icon("search"), "Search");
   var status = h("p", { role: "status", "aria-live": "polite", class: "muted" });
   var list = h("ol", { class: "search-results", "aria-label": "Search results" });
   var more = h("button", { type: "button", class: "secondary", hidden: true, onclick: function () { load(true); } }, "More results");
   var form = h("form", { class: "search-form card", role: "search", onsubmit: function (e) { e.preventDefault(); load(false); } },
     h("label", { class: "sr", htmlFor: "global-search-query", text: "Search library" }), query,
-    h("label", { class: "small muted", htmlFor: "global-search-project", text: "Project" }), project, submit);
+    h("label", { class: "small muted", htmlFor: "global-search-project", text: "Project" }), project, kind, submit,
+    h("div", {class:"search-dates"}, h("label", {}, "From ", since), h("label", {}, "Through ", until)));
   query.id = "global-search-query"; project.id = "global-search-project";
-  project.addEventListener("change", function () { if (query.value.trim()) load(false); });
+  [project,kind,since,until].forEach(function (input) {
+    input.addEventListener("change", function () { if (query.value.trim()) load(false); });
+  });
+  list.addEventListener("click", function () {
+    if (searchMemory?.id === id) searchMemory.scroll = window.scrollY;
+  });
   function highlight(text, words) {
     var fragment = document.createDocumentFragment(), terms = (Array.isArray(words) ? words.join(" ") : words).toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) || [];
     terms.sort(function (a, b) { return b.length - a.length; });
@@ -1426,11 +1456,27 @@ async function viewSearch() {
     fragment.append(document.createTextNode(text.slice(last))); return fragment;
   }
   async function load(append) {
-    var my = ++seq, requested = append ? active : { query: query.value.trim(), project: project.value };
+    var my = ++seq, requested = append ? active : { query: query.value.trim(), project: project.value,
+      kind:kind.value, since:since.value, until:until.value };
+    if (requested && requested.query.length > 200) {
+      status.textContent = "Shorten the query to 200 characters."; return;
+    }
+    if (requested && ([requested.since, requested.until].some(function (day) { return day && !/^[0-9]{4}-/.test(day); }) ||
+        (requested.since && requested.until && requested.since > requested.until))) {
+      submit.disabled = false; list.removeAttribute("aria-busy"); list.replaceChildren(); more.hidden = true;
+      status.textContent = "Use four-digit years and choose an end date on or after the start date."; return;
+    }
     if (!requested || !requested.query) return;
-    if (!append) { active = requested; cursor = null; list.replaceChildren(); }
+    if (!append) {
+      active = requested; cursor = null; list.replaceChildren();
+      searchMemory = Object.assign({id:id,user:S.me.id},requested);
+    }
     more.hidden = true; submit.disabled = true; list.setAttribute("aria-busy", "true"); status.textContent = "Searching…";
     var params = new URLSearchParams({ query: requested.query });
+    params.set("projection","details");
+    if (requested.kind) params.set("kind", requested.kind);
+    if (requested.since) params.set("updated_after", boundary(requested.since, false));
+    if (requested.until) params.set("updated_before", boundary(requested.until, true));
     if (requested.project) params.set("project_ids", requested.project);
     if (append && cursor) params.set("cursor", cursor);
     try {
@@ -1440,11 +1486,16 @@ async function viewSearch() {
       if (!append) requested.some = result.match === "some";
       result.results.forEach(function (r) {
         list.append(h("li", { class: "card search-hit" }, fileThumb({ id: r.artifact_id, kind: r.kind, mime: r.mime, revision: r.revision }, r.project_id),
-          h("a", { class: "search-title", href: r.preview_url || r.web_url || "/p/" + enc(r.project_id) + "/a/" + enc(r.artifact_id) + "/preview?v=" + r.revision }, highlight(r.title, marks)),
-          h("p", { class: "meta", text: r.project_title + " · " + kindLabel(r) + " · Version " + r.revision + " · " + fmtDate(r.updated_at) }),
+          h("a", { class: "search-title", onclick:function (event) {
+            if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+            event.preventDefault();
+            location.hash = "#/p/" + enc(r.project_id) + "/a/" + enc(r.artifact_id) + "/preview?v=" + r.revision;
+          }, href: r.preview_url || r.web_url || "/p/" + enc(r.project_id) + "/a/" + enc(r.artifact_id) + "/preview?v=" + r.revision }, highlight(r.title, marks)),
+          h("p", { class: "meta", text: r.project_title + (r.folder ? " / " + r.folder : "") + " · " + kindLabel(r) + " · Version " + r.revision + " · " + fmtDate(r.updated_at) }),
           h("p", { class: "search-snippet" }, highlight(r.snippet, marks)),
           !r.indexed_body ? h("p", { class: "muted small", text: "Title match only · No indexed body" }) : null));
       });
+      if (searchMemory?.id === id) searchMemory.pages = append ? (searchMemory.pages || 1) + 1 : 1;
       cursor = result.next_cursor; more.hidden = !result.has_more;
       status.textContent = list.children.length ? (requested.some ? "Nothing has all of those words. Showing documents with some of them: " : "") + list.children.length + (list.children.length === 1 ? " result shown" : " results shown") + (result.has_more ? " · More available" : "") : "No matches. Try other words or choose another project.";
     } catch (e) {
@@ -1466,12 +1517,33 @@ async function viewSearch() {
   }
   shell([{ t: "Home", href: "#/" }, { t: "Search" }], pageHead("Search library", { sub: "Find documents across your projects by the words in their titles and text. Word forms count (plan, plans, planning); title matches come first. This does not interpret questions." }), form, status, list, more);
   status.textContent = "Enter words to search all your projects.";
+  if (saved) {
+    query.value = saved.query; kind.value = saved.kind || "";
+    since.value = saved.since || ""; until.value = saved.until || "";
+    if (saved.project) {
+      project.append(h("option", {value:saved.project,text:projectTitles[saved.project] || saved.project}));
+      project.value = saved.project;
+    }
+  }
   try {
     var projects = await api("GET", "/api/projects");
     if (!alive) return;
-    projects.projects.forEach(function (p) { project.append(h("option", { value: p.id, text: p.title })); });
+    projects.projects.forEach(function (p) {
+      if (saved && saved.project === p.id) project.options[1].textContent = p.title;
+      else project.append(h("option", { value: p.id, text: p.title }));
+    });
   } catch (e) { if (alive) status.textContent = "Project filters couldn't load. Search all projects or refresh to retry."; }
   if (alive) query.focus();
+  if (alive && saved && saved.query && !seq) {
+    await load(false);
+    var restored = 1;
+    while (alive && seq === restored && restored < saved.pages && cursor && !more.hidden) {
+      restored++;
+      await load(true);
+      if (searchMemory?.pages !== restored) break;
+    }
+    if (alive && saved.scroll && seq === restored) window.scrollTo(0,saved.scroll);
+  }
 }
 // ---------- file types: specific labels, Home type filter and list thumbnails (file types) ----------
 // Labels come from the head revision's stored MIME type. Thumbnails are made from the revision-pinned content itself, only
@@ -3160,7 +3232,9 @@ async function viewList(pid, trash, fid) {
   }
   shell(projCrumbs(pid, trash ? [{ t: "Trash" }] : []),
     pageHead(titleH1, { eyebrow: trash || fid ? (projectTitles[pid] || "Project") : "Project", actions: actions }),
-    addr, panel, fd ? fd.el : null, h("div", { class: "toolbar" }, projectTabs(pid, trash ? "trash" : "list"), h("label", { class: "search" }, icon("search"), q)), msg, list, empty, more);
+    addr, panel, fd ? fd.el : null, h("div", { class: "toolbar" }, projectTabs(pid, trash ? "trash" : "list"), h("label", { class: "search" }, icon("search"), q),
+      trash ? null : h("button", {type:"button",class:"secondary","data-search-project":"",text:"Search contents",
+        onclick:function () { projectSearch(pid,q.value.trim()); }})), msg, list, empty, more);
   if (fid) { addr = null; fdLoad(pid).then(function (all) { var f = all.filter(function (x) { return x.id === fid; })[0]; if (f) { titleH1.textContent = f.name; delete titleH1.dataset.projectTitle; } }, function () {}); }
   ensureProjectTitle(pid).then(function () { if (addr) showAddr(); });
   if (resumePending && resumePending.hash === location.hash && resumePending.q) q.value = resumePending.q;

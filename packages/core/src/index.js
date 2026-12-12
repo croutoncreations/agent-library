@@ -242,7 +242,7 @@ function legalLinks(env) {
       return json(await deviceAction(ctx, seg[2], seg[3], await body(req, 4096)), seg[3] === "approve" ? 201 : 200);
     throw new HttpError(405, "method_not_allowed", "Method not allowed");
   }
-  if (seg[0] === "search" && seg[1] === "status" && seg.length === 2 && m === "GET") { requireHuman(ctx); return json(await searchStatus(env)); }
+  if (seg[0] === "search" && seg[1] === "status" && seg.length === 2 && m === "GET") { requireHuman(ctx); return json({ ...await searchStatus(env), data_kinds: appConnectEnabled(env) }); }
   if (seg[0] === "search" && seg.length === 1 && m === "GET") { requireHuman(ctx); return json(await searchArtifacts(ctx, rsQuery(url.searchParams))); }
   if (seg[0] === "me" && m === "GET") return json({ principal: ctx.principal, csrf: ctx.csrf ?? null, api_base: ctx.env.MCP_HOST ? originFor(ctx.env.MCP_HOST) + "/v1" : null, multi_user: multiUser(ctx.env) });
   if (seg[0] === "account" && seg.length === 1 && m === "GET") return json(await accountSummary(ctx));

@@ -12,6 +12,10 @@ Call `search_artifacts` with this object. Omit `project_ids` for all currently r
 
 HTTP: `GET /api/search?query=annual%20subscriptions` (owner session), or `GET /v1/search?query=annual%20subscriptions&project_ids=planning,notes&limit=20` (API-key bearer). The machine endpoint follows the existing `/v1` API-key authentication convention. OAuth read scopes are enforced by the MCP host; legacy grants use their existing project scope. No grants or client registrations are changed by searching.
 
+In a project, **Filter titles** stays a title filter. **Search contents** carries its text into a search limited to the entire project. Type and inclusive calendar date filters use the browser's local time. Search state stays in memory for same-tab Back navigation and is cleared on sign-out. Only a random navigation ID enters browser history. As before, HTTP GET requests include query parameters, so exclude them from access logs.
+
+For lighter agent calls, set `projection: "metadata"` to include the folder path and omit `snippet` without loading document text. Use `projection: "details"` for folder and snippet. Omitting projection preserves the original response. Keep projection unchanged for subsequent cursor pages.
+
 Response:
 
 ```json
