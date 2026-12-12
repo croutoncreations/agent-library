@@ -550,8 +550,8 @@ test("database gate: a rolled-back Worker's agent writes to required documents f
   // Owner and publisher versions are never gated (the author is a real principal: foreign keys are enforced).
   for (const [n, via] of [[98, "publisher"], [99, "browser"]]) await sql(`INSERT INTO revisions (id, artifact_id, project_id, rev_no, author_id, body, size, sha256, mime, created_at, via_kind)
     SELECT 'rev_${via}_ok', a.id, a.project_id, ${n}, p.owner_id, 'ok', 2, 'h', 'text/markdown', '2026', '${via}' FROM artifacts a JOIN projects p ON p.id = a.project_id WHERE a.id = '${id}'`);
-  assert.equal((await sql(`SELECT COUNT(*) AS n FROM revisions WHERE artifact_id = '${id}' AND id LIKE 'rev_%_ok'`))[0].n, 2);
-  await sql(`DELETE FROM revisions WHERE id LIKE 'rev_%_ok'`); // synthetic hashes; keep the later backup round trip honest
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM revisions WHERE artifact_id = '${id}' AND id IN ('rev_publisher_ok','rev_browser_ok')`))[0].n, 2);
+  await sql(`DELETE FROM revisions WHERE artifact_id = '${id}' AND id IN ('rev_publisher_ok','rev_browser_ok')`); // synthetic hashes; keep the later backup round trip honest
 });
 
 test("backup /4 round trip keeps modes, proposals, reviews and pre-review agent history", async () => {
