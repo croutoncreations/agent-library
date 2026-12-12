@@ -62,6 +62,11 @@ test('upgrade drops the old index, starts unavailable with existing content and 
  const details=query=>lib.searchArtifacts(ctx,{query,projection:'details'});
  const degraded=await details('renamed');
  assert.equal(degraded.incomplete_body,true);
+ const stranger=await lib.searchArtifacts({...ctx,principal:{id:'elsewhere',kind:'human'}},{query:'renamed',projection:'metadata'});
+ assert.equal(stranger.incomplete_body,false);
+ assert.deepEqual(stranger.results,[]);
+ assert.equal((await lib.searchArtifacts(ctx,{query:'renamed',projection:'metadata',kind:'html'})).incomplete_body,false);
+ assert.equal('incomplete_body' in await lib.searchArtifacts(ctx,{query:'renamed'}),false);
  assert.equal(degraded.results[0].coverage,'unavailable');
  assert.equal(degraded.results[0].indexed_body,false);
  assert.equal(degraded.results[0].indexed_bytes,0);
@@ -86,6 +91,24 @@ test('upgrade drops the old index, starts unavailable with existing content and 
  console.error=()=>{};
  try{assert.deepEqual(await lib.rebuildSearchIndex(broken),{processed:1,failed:1,ready:true});}finally{console.error=logged;}
  assert.equal(db.prepare('SELECT count(*) AS n FROM artifact_search_missing').get().n,1,'still reported, so searches answer 503 rather than a gap');
+ assert.equal((await lib.rebuildSearchIndex(env)).processed,0,'transient failures back off too');
+ db.exec("UPDATE artifact_search_keys SET indexed_title=NULL WHERE artifact_id='art_inline'");
+ assert.equal((await lib.rebuildSearchIndex(env,{limit:1})).processed,1,'fresh gap is not blocked by delayed failure');
+ assert.equal(db.prepare('SELECT id FROM artifact_search_missing').get().id,'art_r2');
+ db.exec("UPDATE artifact_search_keys SET retry_at=0 WHERE artifact_id='art_r2'");
+ assert.equal((await lib.rebuildSearchIndex(env)).processed,1);
+ const prefix="a ".repeat(524287)+"a"+"😀";
+ objects.set("text/fixture/art_r2/rev_r2",new TextEncoder().encode(prefix));
+ db.exec("UPDATE revisions SET size=1048579 WHERE id='rev_r2'; UPDATE artifact_search_keys SET indexed_bytes=NULL WHERE artifact_id='art_r2'");
+ assert.equal((await lib.rebuildSearchIndex(env)).failed,0);
+ const truncated=(await details("renamed")).results[0];
+ assert.equal(truncated.coverage,'prefix');
+ assert.equal(truncated.indexed_bytes,1048575);
+ assert.equal(truncated.excerpt_origin,'opening');
+ objects.set('text/fixture/art_r2/rev_r2',new Uint8Array([255]));
+ db.exec("UPDATE revisions SET size=1 WHERE id='rev_r2'; UPDATE artifact_search_keys SET indexed_bytes=NULL WHERE artifact_id='art_r2'");
+ assert.equal((await lib.rebuildSearchIndex(env)).failed,0);
+ assert.equal((await details("renamed")).results[0].coverage,'unavailable');
  db.close();
 });
 

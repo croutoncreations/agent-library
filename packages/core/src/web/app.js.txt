@@ -1493,11 +1493,16 @@ async function viewSearch() {
           }, href: r.preview_url || r.web_url || "/p/" + enc(r.project_id) + "/a/" + enc(r.artifact_id) + "/preview?v=" + r.revision }, highlight(r.title, marks)),
           h("p", { class: "meta", text: r.project_title + (r.folder ? " / " + r.folder : "") + " · " + kindLabel(r) + " · Version " + r.revision + " · " + fmtDate(r.updated_at) }),
           h("p", { class: "search-snippet" }, highlight(r.snippet, marks)),
+          r.excerpt_origin === "opening" ? h("p", {class:"muted small", text:"Opening preview"}) : null,
+          r.coverage === "prefix" ? h("p", {class:"muted small", text:"First " + r.indexed_bytes + " bytes indexed"}) : null,
+          r.coverage === "unknown" ? h("p", {class:"muted small", text:"Index coverage unverified"}) : null,
+          r.coverage === "unavailable" ? h("p", {class:"muted small", text:"Text unavailable · Title only"}) :
           !r.indexed_body ? h("p", { class: "muted small", text: "Title match only · No indexed body" }) : null));
       });
       if (searchMemory?.id === id) searchMemory.pages = append ? (searchMemory.pages || 1) + 1 : 1;
       cursor = result.next_cursor; more.hidden = !result.has_more;
       status.textContent = list.children.length ? (requested.some ? "Nothing has all of those words. Showing documents with some of them: " : "") + list.children.length + (list.children.length === 1 ? " result shown" : " results shown") + (result.has_more ? " · More available" : "") : "No matches. Try other words or choose another project.";
+      if (result.incomplete_body) status.textContent += " Some document text is missing or unverified. Results may be incomplete.";
     } catch (e) {
       if (!alive || my !== seq) return;
       status.textContent = "Search couldn't load. " + (e.message || "Try again.");
