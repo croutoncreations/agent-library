@@ -371,3 +371,61 @@ test('index follows replace, rename, trash and delete of the current head; excer
  assert.equal((await find('followtwosecond')).length,1,'untrash re-indexes the head text read back from R2');
  assert.equal((await sql('SELECT count(*) AS n FROM artifact_search_missing;'))[0].results[0].n,0);
 });
+
+test('metadata projection omits excerpts, binds pagination and preserves defaults', async () => {
+  for (const title of ['First lookup','Second lookup']) await create('search-planning',title,'projectionneedle');
+  const args={query:'projectionneedle',limit:1,projection:'metadata'};
+  const first=await search(args);
+  assert.equal(first.status,200);
+  assert.ok(first.body.next_cursor);
+  assert.equal('snippet' in first.body.results[0],false);
+  assert.equal((await search({query:args.query,limit:1,cursor:first.body.next_cursor})).status,400);
+  const second=await search({...args,cursor:first.body.next_cursor});
+  assert.equal(second.status,200);
+  assert.notEqual(first.body.results[0].artifact_id,second.body.results[0].artifact_id);
+  assert.match((await search({query:args.query})).body.results[0].snippet,/projectionneedle/);
+  assert.equal((await search({...args,projection:'bad'})).status,400);
+  const key=await grant(owner,'search-planning','light reader',false);
+  const m=await mcpClient(APP,key.token);
+  try {
+    const res=await m.call('search_artifacts',args);
+    assert.equal(res.isError,false);
+    assert.equal('snippet' in res.data.results[0],false);
+  } finally { await m.close(); }
+});
+
+test('project title miss opens scoped content search and preserves filters on Back', async () => {
+  await create('search-notes','Notes only','scopedcontenthit');
+  await create('search-private','Elsewhere','scopedcontenthit');
+  const puppeteer=createRequire(import.meta.url)(process.env.HOME+'/.npm-packages/lib/node_modules/puppeteer');
+  const browser=await puppeteer.launch({executablePath:process.env.CHROME_PATH??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
+  try {
+    const page=await browser.newPage();
+    await page.setCookie({name:owner.cookie.split('=')[0],value:owner.cookie.split('=')[1],url:APP,httpOnly:true});
+    for (const width of [1280,390]) {
+      await page.setViewport({width,height:844});
+      await page.goto(APP+'/#/p/search-notes');
+      const field='input[aria-label="Filter titles in this project"]';
+      await page.waitForSelector(field);
+      await page.type(field,'scopedcontenthit');
+      await page.focus('[data-search-project]');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.search-hit');
+      assert.deepEqual(await page.$$eval('.search-title',xs=>xs.map(x=>x.textContent)),['Notes only']);
+      assert.equal(await page.$eval('select[name=project]',el=>el.value),'search-notes');
+      assert.equal(await page.$eval('input[name=query]',el=>el.value),'scopedcontenthit');
+      assert.ok(!page.url().includes('scopedcontenthit'));
+      await page.select('select[name=kind]','html');
+      await page.waitForFunction(()=>document.querySelector('[role=status]')?.textContent.startsWith('No matches'));
+      await page.select('select[name=kind]','markdown');
+      await page.waitForSelector('.search-hit');
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.evaluate(()=>{location.hash='#/projects';});
+      await page.waitForFunction(()=>!document.querySelector('input[name=query]'));
+      await page.goBack();
+      await page.waitForSelector('.search-hit');
+      assert.equal(await page.$eval('select[name=kind]',el=>el.value),'markdown');
+      assert.equal(await page.$eval('select[name=project]',el=>el.value),'search-notes');
+    }
+  } finally { await browser.close(); }
+});
