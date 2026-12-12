@@ -26,6 +26,6 @@ test("real search across two synthetic workspaces records scope, ranking, eviden
     assert.equal(row.earlyEvidence, true);
     assert.equal(row.openingPreview, true);
     assert.equal(row.lateEvidence, false);
-    assert.equal(row.afterGap, 503);
+    assert.equal(row.afterGap, row.distribution === "alone" ? 503 : 200);
   }
 });

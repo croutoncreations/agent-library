@@ -264,26 +264,50 @@ test('stale index revisions are excluded until repaired; HTML and CSV remain sou
  const r=await search({query:'formatneedle',kind});assert.equal(r.status,200);assert.equal(r.body.results.length,1);assert.equal(r.body.results[0].kind,kind);assert.match(r.body.results[0].snippet,/formatneedle/);
  }
 });
-test('rollout hides tools and Home entry and returns 503 until a complete bounded backfill',async()=>{
+test('during backfill only scopes with gaps fail, and healthy projects remain discoverable',async()=>{
  const c=await server.connectMcpAgent({'search-notes':'read'});
  const g=await grant(owner,'search-notes','readiness reader',false), m=await mcpClient(APP,g.token);
  const k=(await owner.req('POST','/api/api-keys',{label:'readiness key',lifetime_days:1,projects:[{project_id:'search-notes',access:'read'}]})).body;
  const {createRequire}=await import('node:module'),require=createRequire(import.meta.url),puppeteer=require(process.env.HOME+'/.npm-packages/lib/node_modules/puppeteer');
  const browser=await puppeteer.launch({executablePath:process.env.CHROME_PATH??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
  try {
-  await sql('UPDATE artifact_search_state SET ready=0; UPDATE artifact_search_keys SET revision_id=NULL WHERE artifact_id IN (SELECT id FROM artifacts ORDER BY rowid DESC LIMIT 2);');
+  await sql(`UPDATE artifact_search_state SET ready=0; UPDATE artifact_search_keys SET revision_id=NULL WHERE artifact_id IN (SELECT id FROM artifacts WHERE project_id='search-notes' AND kind='markdown' AND trashed_at IS NULL ORDER BY rowid DESC LIMIT 1);`);
   assert.equal((await owner.req('GET','/api/search/status')).body.ready,false);
-  assert.equal((await search({query:'annual'})).status,503);
-  assert.ok(!(await c.list()).some(x=>x.name==='search_artifacts'));
-  assert.ok(!(await m.client.listTools()).tools.some(x=>x.name==='search_artifacts'));
+  const gap=await search({query:'annual'});
+  assert.equal(gap.status,503);
+  assert.deepEqual(gap.body.error.rebuilding_projects,['search-notes']);
+  assert.ok(gap.body.error.healthy_projects.includes('search-planning'));
+  assert.equal((await search({query:'annual',project_ids:'search-planning'})).status,200);
+  assert.equal((await search({query:'annual',kind:'csv'})).status,200);
+  assert.equal((await search({query:'annual',updated_before:'2000-01-01T00:00:00Z'})).status,200);
+  assert.equal((await search({query:'annual',project_ids:'missing'})).status,404);
+  assert.ok((await c.list()).some(x=>x.name==='search_artifacts'));
+  assert.ok((await m.client.listTools()).tools.some(x=>x.name==='search_artifacts'));
+  const failed=await m.call('search_artifacts',{query:'annual'});
+  assert.ok(failed.isError);
+  assert.ok(!JSON.stringify(failed).includes('search-private'));
+  const reader=await grant(owner,'search-planning','healthy reader',false);
+  const healthy=await mcpClient(APP,reader.token);
+  try {
+    const page=await healthy.call('search_artifacts',{query:'annual'});
+    assert.equal(page.isError,false);
+    assert.ok(page.data.results.length);
+  } finally { await healthy.close(); }
   assert.equal((await fetch(API+'/v1/search?query=annual',{headers:{authorization:'Bearer '+k.secret}})).status,503);
   // Not ready stays not ready until the cron's rebuild has indexed what is missing.
   assert.equal((await owner.req('GET','/api/search/status')).body.ready,false);
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
   await page.setCookie({name:owner.cookie.split('=')[0],value:owner.cookie.split('=')[1],url:APP,httpOnly:true});
-  await page.goto(APP+'/#/search');await page.waitForFunction(()=>document.body.textContent.includes('Search is being prepared'));
-  await page.screenshot({path:'tmp/proof-of-work/ranked-search/initializing.png',fullPage:true});assert.equal(await page.$('input[name=query]'),null);
-  await page.goto(APP+'/#/');await page.waitForSelector('a[href="#/search"]');assert.equal(await page.$eval('a[href="#/search"]',e=>e.hidden),true);
+  await page.goto(APP+'/#/search');
+  await page.waitForSelector('select[name=project] option[value="search-planning"]');
+  await page.type('input[name=query]','annual');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-retry-project="search-planning"]');
+  await page.click('[data-retry-project="search-planning"]');
+  await page.waitForSelector('.search-hit');
+  assert.equal(await page.$eval('input[name=query]',e=>e.value),'annual');
+  assert.equal(await page.$eval('select[name=project]',e=>e.value),'search-planning');
+  await page.goto(APP+'/#/');await page.waitForSelector('a[href="#/search"]',{visible:true});
   await rebuild();
   assert.equal((await owner.req('GET','/api/search/status')).body.ready,true);
   assert.ok((await c.list()).some(x=>x.name==='search_artifacts'));
