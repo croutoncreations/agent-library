@@ -10,6 +10,7 @@ const RS_SCHEMA = { type: "object", additionalProperties: false, required: ["que
   query: { type: "string", minLength: 1, maxLength: 200 },
   project_ids: { type: "array", maxItems: 20, items: { type: "string", maxLength: 110, description: "Project IDs or paths (workspace/project)" } },
   kind: { type: "string", enum: ["markdown", "html", "json", "csv", "binary"] },
+  match_mode: { type:"string", enum:["all","phrase","title"], description:"all requires every expanded term. phrase matches contiguous tokens without expansion. title equals the stored title including case and punctuation. Omit for ranked search with fallback." },
   projection: { type:"string", enum:["metadata","details"], description:"metadata skips excerpts and body reads. details includes the folder path and excerpt." },
   updated_after: { type: "string" }, updated_before: { type: "string" },
   limit: { type: "integer", minimum: 1, maximum: 50 }, cursor: { type: "string", maxLength: 512 }
@@ -66,10 +67,12 @@ function rsNormalize(a) {
   if (!a || typeof a !== "object" || Array.isArray(a)) rsInvalid("Search arguments must be an object");
   for (const k of Object.keys(a)) if (!(k in RS_SCHEMA.properties)) rsInvalid("Unknown search parameter");
   if (typeof a.query !== "string" || a.query.length > 200 || !a.query.trim()) rsInvalid("query must contain 1-200 characters");
-  const query = a.query.normalize("NFC").trim().replace(/\s+/g, " ");
-  // Operators and punctuation are separators; quoted text has no special phrase syntax.
-  const terms = [...new Set((query.toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) || []))];
-  if (!terms.length || terms.length > 16) rsInvalid("query must contain 1-16 words");
+  const mode = a.match_mode;
+  if (mode !== undefined && !["all","phrase","title"].includes(mode)) rsInvalid("Invalid match_mode");
+  const query = mode === "title" ? a.query : a.query.normalize("NFC").trim().replace(/\s+/g, " ");
+  const words = query.toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) || [];
+  const terms = mode === "title" ? [] : mode === "phrase" ? words : [...new Set(words)];
+  if (mode !== "title" && (!terms.length || terms.length > 16)) rsInvalid("query must contain 1-16 words");
   const ids = a.project_ids === undefined ? null : a.project_ids;
   if (ids !== null && (!Array.isArray(ids) || ids.length > 20 || ids.some(x => typeof x !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(x)))) rsInvalid("project_ids must contain at most 20 project IDs");
   if (a.kind !== undefined && !RS_SCHEMA.properties.kind.enum.includes(a.kind)) rsInvalid("Invalid kind");
@@ -82,7 +85,7 @@ function rsNormalize(a) {
     dates[k] = new Date(a[k]).toISOString();
   }
   if (dates.updated_after && dates.updated_before && dates.updated_after >= dates.updated_before) rsInvalid("Invalid time range");
-  return { query, terms, project_ids: ids === null ? null : [...new Set(ids)].sort(), kind: a.kind ?? null, limit, ...dates, ...(a.projection ? {projection:a.projection} : {}) };
+  return { query, terms, project_ids: ids === null ? null : [...new Set(ids)].sort(), kind: a.kind ?? null, limit, ...dates, ...(mode ? {match_mode:mode,algorithm:1} : {}), ...(a.projection ? {projection:a.projection} : {}) };
 }
 // The installation-local signing key lives only in D1; pagination consumes no OAuth KV operations.
 async function rsSearchState(env) {
@@ -207,7 +210,9 @@ async function searchArtifacts(ctx, args, transport = "api") {
   const resume = args.cursor === undefined ? null : await rsCursorDecode(searchState.cursor_key,binding,args.cursor);
   if (a.project_ids?.length === 0) return { results: [], ...(a.projection ? {incomplete_body:false} : {}), has_more: false, next_cursor: null, match: "all" };
   const metadata = a.projection === "metadata";
-  const forms = a.terms.map((t, i) => rsForms(t, i === a.terms.length - 1)), groups = forms.map(rsGroup);
+  const exactTitle = a.match_mode === "title", ordered = a.match_mode === "phrase";
+  const forms = a.terms.map((t, i) => ordered ? {exact:t,prefixes:[]} : rsForms(t, i === a.terms.length - 1));
+  const groups = ordered ? [rsPhrase(a.terms.join(" "))] : forms.map(rsGroup);
   // Materialize permitted projects once per statement. Health and candidates share
   // the same live authorization, kind and time filters, even on the fallback pass.
   const projects = [scope.sql], params = [...scope.params];
@@ -249,13 +254,14 @@ async function searchArtifacts(ctx, args, transport = "api") {
   // whole index such as BM25: documents a reader cannot see must not move the order of the ones they can.
   // A non-correlated IN (SELECT rowid … MATCH …) is evaluated once per query.
   const has = (expr) => `s.rowid IN (SELECT rowid FROM artifact_search WHERE artifact_search MATCH ${rsLit(expr)})`;
-  const inTitle = groups.map((g) => `(CASE WHEN ${has("title : " + g)} THEN 1 ELSE 0 END)`).join(" + ");
-  const phrase = a.terms.length > 1 ? `(CASE WHEN ${has(rsPhrase(a.terms.join(" ")))} THEN 30 ELSE 0 END)` : "0";
+  const inTitle = exactTitle ? "1" : groups.map((g) => `(CASE WHEN ${has("title : " + g)} THEN 1 ELSE 0 END)`).join(" + ");
+  const phrase = !ordered && a.terms.length > 1 ? `(CASE WHEN ${has(rsPhrase(a.terms.join(" ")))} THEN 30 ELSE 0 END)` : "0";
   const run = async (mode, after) => {
-    const canFallback = !after && groups.length > 1;
-    const all = rsLit(groups.join(" AND ")), some = rsLit(groups.join(" OR "));
-    const source = `artifact_search s JOIN artifact_search_keys k ON k.search_id=s.rowid
-      JOIN artifacts a ON a.id=k.artifact_id JOIN allowed p ON p.id=a.project_id
+    const canFallback = !a.match_mode && !after && groups.length > 1;
+    const all = exactTitle ? null : rsLit(groups.join(" AND ")), some = exactTitle ? null : rsLit(groups.join(" OR "));
+    const source = (exactTitle
+      ? "allowed p CROSS JOIN artifacts a INDEXED BY artifacts_exact_title ON a.project_id=p.id JOIN artifact_search_keys k ON k.artifact_id=a.id"
+      : "artifact_search s JOIN artifact_search_keys k ON k.search_id=s.rowid JOIN artifacts a ON a.id=k.artifact_id JOIN allowed p ON p.id=a.project_id") + `
       JOIN revisions r ON r.id=a.head_revision_id AND r.artifact_id=a.id AND r.project_id=a.project_id AND r.rev_no=a.head_rev`;
     const current = `${eligible} AND k.revision_id=r.id AND k.sha256=r.sha256 AND k.indexed_title=a.title`;
     // Choose the mode in the same snapshot as health. EXISTS stops after the first
@@ -263,7 +269,7 @@ async function searchArtifacts(ctx, args, transport = "api") {
     const choice = canFallback
       ? `CASE WHEN EXISTS(SELECT 1 FROM ${source} WHERE artifact_search MATCH ${all} AND ${current}) THEN 'all' ELSE 'some' END`
       : mode === "all" ? "'all'" : "'some'";
-    const matched = groups.map(g => `(CASE WHEN ${has(g)} THEN 1 ELSE 0 END)`).join(" + ");
+    const matched = exactTitle ? "1" : groups.map(g => `(CASE WHEN ${has(g)} THEN 1 ELSE 0 END)`).join(" + ");
     const sql = `WITH ${health}, choice AS MATERIALIZED (
       SELECT ${choice} AS mode FROM status WHERE gaps=0 ${a.project_ids ? "AND permitted=" + a.project_ids.length : ""}
     ), hits AS (
@@ -271,9 +277,9 @@ async function searchArtifacts(ctx, args, transport = "api") {
       choice.mode, (${inTitle}) AS title_words, CASE WHEN choice.mode='all' THEN ${a.terms.length} ELSE ${matched} END AS matched_words,
       ${phrase} AS phrase_bonus
     FROM choice CROSS JOIN ${source}
-    WHERE artifact_search MATCH (CASE WHEN choice.mode='all' THEN ${all} ELSE ${some} END) AND ${current}
+    WHERE ${exactTitle ? "a.title = ? COLLATE BINARY" : `artifact_search MATCH (CASE WHEN choice.mode='all' THEN ${all} ELSE ${some} END)`} AND ${current}
   ), scored AS (SELECT *, CASE WHEN title_words>0 THEN 'title' ELSE 'body' END AS matched_field,
-      (CASE WHEN lower(title)=lower(?) THEN 1000 ELSE 0 END + matched_words*200 + CASE WHEN title_words=${a.terms.length} THEN 100 ELSE 0 END
+      (CASE WHEN lower(title)=lower(?) THEN 1000 ELSE 0 END + matched_words*200 + CASE WHEN title_words=${ordered || exactTitle ? 1 : a.terms.length} THEN 100 ELSE 0 END
         + title_words*10 + phrase_bonus) AS score FROM hits
   ), page AS (SELECT * FROM scored ${after ? "WHERE score < ? OR (score = ? AND (updated_at < ? OR (updated_at = ? AND id > ?)))" : ""}
     ORDER BY score DESC, updated_at DESC, id ASC LIMIT ?)
@@ -283,7 +289,7 @@ async function searchArtifacts(ctx, args, transport = "api") {
     CASE WHEN status.gaps THEN status.healthy END AS healthy, page.*${metadata ? "" : `, rv.body_key, CASE WHEN rv.body_key IS NULL AND page.kind<>'binary' THEN substr(rv.body,1,${RS_EXCERPT_PREFIX_CHARS + 1}) END AS inline_prefix`}
     FROM status LEFT JOIN page ON TRUE ${metadata ? "" : "LEFT JOIN revisions rv ON rv.id=page.revision_id"} ORDER BY page.score DESC, page.updated_at DESC, page.id ASC`;
     const tail = after ? [after[0], after[0], after[1], after[1], after[2]] : [];
-    const rows = (await db(ctx).prepare(sql).bind(...params, ...values, ...(canFallback ? values : []), ...values, a.query, ...tail, a.limit + 1).all()).results;
+    const rows = (await db(ctx).prepare(sql).bind(...params, ...values, ...(exactTitle ? [a.query] : []), ...(canFallback ? values : []), ...values, a.query, ...tail, a.limit + 1).all()).results;
     const state = rows[0]; // The status row survives zero hits.
     if (a.project_ids && state.permitted !== a.project_ids.length) throw new HttpError(404, "not_found", "Project not found");
     if (state.gaps) {
@@ -302,7 +308,7 @@ async function searchArtifacts(ctx, args, transport = "api") {
     return state.id == null ? [] : rows;
   };
   const rows = await run(resume?.mode ?? "all", resume?.after ?? null);
-  const mode = rows[0]?.mode ?? resume?.mode ?? (groups.length > 1 ? "some" : "all");
+  const mode = rows[0]?.mode ?? resume?.mode ?? (!a.match_mode && groups.length > 1 ? "some" : "all");
   const origin = appOrigin(ctx.env.APP_HOST);
   const page = rows.slice(0, a.limit);
   // Excerpt sources: at most one ranged R2 read per R2-backed result, a few at a time. A missing object shows the title.

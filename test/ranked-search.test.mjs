@@ -431,6 +431,10 @@ test('project title miss opens scoped content search and preserves filters on Ba
       assert.equal(await page.$eval('select[name=project]',el=>el.value),'search-notes');
       assert.equal(await page.$eval('input[name=query]',el=>el.value),'scopedcontenthit');
       assert.ok(!page.url().includes('scopedcontenthit'));
+      await page.select('select[name=match_mode]','title');
+      await page.waitForFunction(()=>document.querySelector('[role=status]')?.textContent.startsWith('No matches'));
+      await page.select('select[name=match_mode]','phrase');
+      await page.waitForSelector('.search-hit');
       await page.select('select[name=kind]','html');
       await page.waitForFunction(()=>document.querySelector('[role=status]')?.textContent.startsWith('No matches'));
       await page.select('select[name=kind]','markdown');
@@ -455,10 +459,98 @@ test('project title miss opens scoped content search and preserves filters on Ba
       await page.goBack();
       await page.waitForSelector('.search-hit');
       assert.equal(await page.$eval('input[name=query]',el=>el.value),'scopedcontenthit');
+      assert.equal(await page.$eval('select[name=match_mode]',el=>el.value),'phrase');
       await page.waitForFunction(expected=>Math.abs(window.scrollY-expected)<2,{},y);
       assert.equal(await page.$eval('input[name=since]',el=>el.value),'2001-01-01');
       assert.equal(await page.$eval('select[name=kind]',el=>el.value),'markdown');
       assert.equal(await page.$eval('select[name=project]',el=>el.value),'search-notes');
     }
   } finally { await browser.close(); }
+});
+
+test('strict lexical modes preserve repetitions, title bytes and cursor boundaries over HTTP and MCP',async()=>{
+  const project_ids='search-precise';
+  assert.equal((await owner.req('POST','/api/projects',{id:project_ids,title:'Precise'})).status,201);
+  const first=await create(project_ids,'C++  Spec.md','café go go home');
+  const second=await create(project_ids,'C++ Spec.md','cafe go home go');
+  const punct=await create(project_ids,'!!!','going home');
+  const get=async(query,match_mode,extra={})=>search({project_ids,query,match_mode,...extra});
+  const ids=async(...args)=>{
+    const r=await get(...args);assert.equal(r.status,200,JSON.stringify(r.body));
+    return r.body.results.map(x=>x.artifact_id);
+  };
+  assert.deepEqual(await ids('cafe go go home','phrase'),[first]);
+  assert.deepEqual(await ids('go hom','phrase'),[]);
+  assert.deepEqual((await ids('go hom','all')).sort(),[first,second].sort());
+  assert.deepEqual(await ids('cafe_go go','phrase'),[first]);
+  assert.deepEqual(await ids('go go garage','phrase'),[]);
+  assert.deepEqual(await ids('go garage','all'),[]);
+  assert.equal((await search({project_ids,query:'go garage'})).body.match,'some');
+  assert.deepEqual(await ids('C++  Spec.md','title'),[first]);
+  assert.deepEqual(await ids('c++  spec.md','title'),[]);
+  assert.deepEqual(await ids('!!!','title'),[punct]);
+  assert.deepEqual(await ids('C++ Spec.md','title'),[second]);
+  assert.equal((await get('cafe','any')).status,400);
+  const {next_cursor}= (await get('cafe','all',{limit:1})).body;
+  assert.ok(next_cursor);
+  assert.equal((await get('cafe','phrase',{limit:1,cursor:next_cursor})).status,400);
+  assert.equal((await ids('cafe','all',{limit:1,cursor:next_cursor})).length,1);
+  await create('search-private','C++  Spec.md','ungranted');
+  const g=await grant(owner,project_ids,'precise reader',false), m=await mcpClient(APP,g.token);
+  try {
+    const literal={query:'C++  Spec.md',match_mode:'title'};
+    assert.deepEqual((await m.call('search_artifacts',literal)).data.results.map(r=>r.artifact_id),[first]);
+    assert.equal((await m.call('search_artifacts',{...literal,project_ids:['search-private']})).data.error.status,404);
+    const hit=await m.call('search_artifacts',{query:'go go home',match_mode:'phrase'});
+    assert.equal(hit.isError,false);
+    assert.deepEqual(hit.data.results.map(x=>x.artifact_id),[first]);
+  } finally {await m.close();}
+});
+
+test('judged lexical retrieval by task family across a synthetic project',async()=>{
+  const project_ids='search-judgments';
+  assert.equal((await owner.req('POST','/api/projects',{id:project_ids,title:'Judgments'})).status,201);
+  // Stored title, body, expanded query, exact token phrase and low-overlap intent.
+  const corpus=[
+    ['Launch-2026.md','Canary release on 2026-09-18','canary','2026 09 18','When does the rollout begin'],
+    ['Cache / policy','Evict cold keys after midnight','evict','cold keys','remove infrequently used entries'],
+    ['café.txt','Déjà vu in Montréal','deja','vu in montreal','Canadian trip notes'],
+    ['東京 計画','新宿 会議 時間','新宿','会議 時間','打ち合わせ 予定'],
+    ['Invoice #78','Payment received via transfer','payments','received via','settled bill'],
+    ['Build + restore','Restore snapshots nightly','snapsh','restore snapshots','recover yesterday’s data'],
+    ['Decision log','Red red blue marker','marker','red red blue','color choices'],
+    ['Migration checklist','Sharding separates accounts','migrations','sharding separates','tenant isolation'],
+    ['package.lock','Compiler build AX9Z4781','ax9z4781','build ax9z4781','identify toolchain version'],
+    ['2025.Q4.csv','Revenue forecast adjusted downward','forec','forecast adjusted','sales expectations'],
+    ['Late evidence','opening '.repeat(3000)+'incident XZ9078','xz9078','incident xz9078','outage reference'],
+    ['Access rules','Rotating credentials regularly','rotated','credentials regularly','replace secrets'],
+    ['Standup','Harbor team blockers','harbor','team blockers','port impediments'],
+    ['Standup','Orchard team progress','orchard','team progress','fruit group status']
+  ];
+  const ids=[];
+  for(const [title,body] of corpus) ids.push(await create(project_ids,title,body));
+  const totals={};
+  for(const [i,[title,,expanded,phrase,intent]] of corpus.entries()){
+    for(const [family,query,mode] of [['expanded',expanded],['all',expanded+' '+phrase.split(' ').at(-1),'all'],['phrase',phrase,'phrase'],['paraphrase',intent],...(i<12 ? [['title',title,'title']] : [])]){
+      const r=await search({project_ids,query,limit:5,...(mode?{match_mode:mode}:{})});
+      assert.equal(r.status,200,JSON.stringify(r.body));
+      if(mode) assert.notEqual(r.body.match,'some');
+      const rank=r.body.results.findIndex(hit=>hit.artifact_id===ids[i]);
+      const stat=totals[family]??={tasks:0,top1:0,recall5:0};
+      stat.tasks++;stat.top1+=Number(rank===0);stat.recall5+=Number(rank>=0);
+      if(family!=='paraphrase'){
+        // Freeze the pre-existing short stem miss alongside the successful queries.
+        assert.equal(rank,query.startsWith('payments') ? -1 : 0,family+' '+query);
+      }
+    }
+  }
+  for(const query of ['ghostneedle','ZZZ99999','2021-01-01','不存在','blue red red']){
+    assert.deepEqual((await search({project_ids,query,match_mode:'phrase'})).body.results,[]);
+  }
+  for(const family of ['expanded','all','phrase','paraphrase','title']){
+    const n=family==='title'?12:14;
+    const correct=family==='paraphrase'?0:['all','expanded'].includes(family)?13:n;
+    assert.deepEqual(totals[family],{tasks:n,top1:correct,recall5:correct});
+  }
+  console.log('SEARCH_JUDGMENTS',JSON.stringify(totals));
 });
