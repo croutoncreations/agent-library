@@ -35,8 +35,11 @@ for (const appConnect of [false, true]) test(`list_artifacts: title-only descrip
         assert.ok(description.includes(SEARCH_NOTE), catalog);
         assert.doesNotMatch(description.replace(SEARCH_NOTE, ""), /\b(body|bodies|text|contents?)\b/i, catalog);
         for (const detail of expectedDetails) assert.ok(description.includes(detail), `${catalog}: ${detail}`);
-        assert.equal(tools.some((t) => t.name === "search_artifacts"), !!ready, catalog);
+        assert.equal(tools.some((t) => t.name === "search_artifacts"), true, catalog);
       }
+      const hit = await client.call("search_artifacts", { project_ids: [project], query: "bodyword" });
+      assert.equal(hit.isError, false, catalog);
+      assert.deepEqual(hit.data.results.map(r => r.artifact_id), [doc], catalog);
       const body = await client.call("list_artifacts", { project_id: project, query: "bodyword" });
       assert.equal(body.isError, false, catalog);
       assert.deepEqual(body.data.artifacts, [], `${catalog}: no body-only matches`);

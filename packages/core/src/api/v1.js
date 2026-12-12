@@ -415,7 +415,7 @@ async function handleV1(req, env) {
     }
     if (e.status === 401) h["www-authenticate"] = BEARER_ERR[e.code] ?? BEARER_ERR.unauthenticated;
     if (e.status === 403) h["www-authenticate"] = 'Bearer realm="agent-library", error="insufficient_scope"';
-    if (e.status === 429 && e.extra?.retry_after_seconds) h["retry-after"] = String(e.extra.retry_after_seconds);
+    if ((e.status === 429 || e.code === "search_initializing") && e.extra?.retry_after_seconds) h["retry-after"] = String(e.extra.retry_after_seconds);
     const b = errorBody(e);
     delete b.error.reason;
     delete b.error.key_id;
