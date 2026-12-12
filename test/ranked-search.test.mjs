@@ -554,3 +554,52 @@ test('judged lexical retrieval by task family across a synthetic project',async(
   }
   console.log('SEARCH_JUDGMENTS',JSON.stringify(totals));
 });
+
+test('passage retrieval verifies byte ranges, continuations, live grants and pinned heads',async()=>{
+  const project_ids='search-notes';
+  const source='😀 café go go home '+ ' '.repeat(131072-Buffer.byteLength('😀 café go go home ')-8)+'red red blue 🍏 lateidentifier';
+  const artifact_id=await create(project_ids,'Passage fixture',source);
+  const pin={project_ids,artifact_id,revision:1,sha256:await sha256(source)};
+  const call=async(query,extra={})=>search({...pin,query,...extra});
+  const verify=(r,word)=>{
+    assert.equal(r.status,200,JSON.stringify(r.body));
+    assert.equal(r.body.status,'found');
+    const span=r.body.spans[0];
+    assert.equal(Buffer.from(source).subarray(span.start,span.end).toString(),span.text);
+    assert.ok(span.text.includes(word));
+    assert.ok(r.body.bytes_read<=131072);
+    assert.ok(span.read_cursor.startsWith('rc1.'));
+    assert.ok(Buffer.byteLength(JSON.stringify(r.body))<32000);
+  };
+  verify(await call('cafe go go',{match_mode:'phrase'}),'café go go');
+  const first=await call('red red blue',{match_mode:'phrase'});
+  assert.equal(first.status,200,JSON.stringify(first.body));
+  assert.equal(first.body.status,'continue');
+  const cursor=first.body.next_cursor;
+  assert.ok(cursor);
+  assert.equal((await call('red blue',{match_mode:'phrase',cursor})).status,400);
+  assert.equal((await call('red red blue',{match_mode:'phrase',cursor:cursor+'a'})).status,400);
+  verify(await call('red red blue',{match_mode:'phrase',cursor}),'red red blue');
+  const late=await call('lateid');
+  verify(await call('lateid',{cursor:late.body.next_cursor}),'lateidentifier');
+  assert.equal((await call('red go',{match_mode:'phrase'})).body.spans.length,0);
+  assert.equal((await call('Passage fixture',{match_mode:'title'})).body.status,'title_only');
+  assert.equal((await call('red',{project_ids:'search-private'})).status,404);
+  assert.equal((await call('red',{sha256:'f'.repeat(64)})).status,409);
+  const client=await server.connectMcpAgent({[project_ids]:'read'},{clientName:'citation fixture'});
+  try {
+    const args={...pin,query:'lateid',project_ids:[project_ids]};
+    const page=await client.call('search_artifacts',args);
+    assert.equal(page.isError,false,JSON.stringify(page.data));
+    assert.ok(page.data.next_cursor);
+    assert.equal((await call('lateid',{cursor:page.data.next_cursor})).status,400);
+    const conn=(await sql("SELECT id FROM oauth_connections WHERE client_name='citation fixture'"))[0].results[0];
+    assert.ok(conn);
+    assert.equal((await owner.req('POST','/api/connections/'+conn.id+'/revoke',{})).status,200);
+    const revoked=await client.call('search_artifacts',{...args,cursor:page.data.next_cursor});
+    assert.equal(revoked.status,401);
+    assert.ok(!JSON.stringify(revoked.data).includes('lateidentifier'));
+  } finally {await client.close?.();}
+  assert.equal((await owner.req('PUT','/api/projects/'+project_ids+'/artifacts/'+artifact_id,{expected_revision:1,body:'new head'})).status,200);
+  assert.equal((await call('lateid',{cursor:late.body.next_cursor})).status,409);
+});
