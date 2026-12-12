@@ -71,6 +71,8 @@ ACCESS_OIDC_ISSUER = "https://your-team.cloudflareaccess.com/cdn-cgi/access/sso/
 ACCESS_OIDC_CLIENT_ID = "replace-with-client-id"
 # App Connect: lets apps you register keep their own files in your library (docs/app-connect.md).
 APP_CONNECT_ENABLED = "1"
+# Optional OAuth MCP request summaries (see docs/connection-diagnostics.md)
+# MCP_DIAGNOSTICS = "1"
 # Optional: exact https OAuth callbacks of your own services (e.g. your MCP gateway), shown as a "Known app"
 # on the consent page. Any https agent can connect without this. Space- or comma-separated; exact match only.
 # OAUTH_EXTRA_REDIRECT_URIS = "https://gateway.example.com/oauth/callback"

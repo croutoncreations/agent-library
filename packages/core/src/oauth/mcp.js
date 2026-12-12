@@ -1,3 +1,4 @@
+import { MODERN, HANDSHAKE, VERSIONS, protocolError, diagnostic } from "./protocol.js";
 import { readBlobBytes } from "../content-store.js";
 import { mcpIcons } from "../pwa.js";
 import { insufficientScope } from "@cloudflare/workers-oauth-provider";
@@ -36,8 +37,29 @@ function toolsFor(env) {
   } : t), READ_RECORDS];
 }
 async function handleOAuthMcp(req, env, ctx) {
+  const trace = {};
+  let response;
+  try {
+    response = await dispatchMcp(req, env, ctx, trace);
+    return response;
+  } finally {
+    if (env.MCP_DIAGNOSTICS === "1") {
+      console.log("oauth_mcp " + JSON.stringify(diagnostic(trace.method, req.headers.get("mcp-protocol-version"),
+        response?.status ?? 500, trace.code, trace.toolError)));
+    }
+  }
+}
+
+async function dispatchMcp(req, env, ctx, trace) {
   let rtLim = null, rateBudget = 0;
-  const reply = (body2, status = 200) => new Response(rtFit(body2, rtLim), { status, headers: HDR });
+  const pv = req.headers.get("mcp-protocol-version");
+  const modern = pv === MODERN;
+  const reply = (body, status = 200, headers = HDR) => {
+    if (modern && body.result) body.result.resultType = "complete";
+    trace.code = body.error?.code;
+    trace.toolError = body.result?.isError;
+    return new Response(rtFit(body, rtLim), { status, headers });
+  };
   const o = req.headers.get("origin");
   if (o && o !== new URL(req.url).origin && o !== "https://chatgpt.com") return reply(rpcErr(null, -32600, "Origin not allowed"), 403);
   if (req.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
@@ -70,11 +92,12 @@ async function handleOAuthMcp(req, env, ctx) {
     return reply(rpcErr(null, -32700, "Parse error"), 400);
   }
   if (Array.isArray(msg) || msg?.jsonrpc !== "2.0" || typeof msg.method !== "string") return reply(rpcErr(msg?.id, -32600, "Invalid request"), 400);
-  if (msg.id === void 0) return new Response(null, { status: 202 });
+  trace.method = msg.method;
   rtLim = rtChunkLimit(msg);
   if (rtLim?.idTooLong) return reply(RT_ID_TOO_LONG, 400);
-  const pv = req.headers.get("mcp-protocol-version");
-  if (pv && !SUPPORTED.includes(pv)) return reply(rpcErr(null, -32600, "Unsupported protocol version"), 400);
+  const error = protocolError(req.headers, msg);
+  if (error) return reply({ jsonrpc: "2.0", id: msg.id ?? null, error }, 400);
+  if (msg.id === void 0) return new Response(null, { status: 202 });
   const rvListReview = msg.method === "tools/list" && await rvAnyReview(env, "oauth", conn.id);
   const searchReady = await rsToolReady(env,msg);
   const tool = msg.method === "tools/call" ? ftToolsFor(env, conn).filter(t => t.name !== "search_artifacts" || searchReady).find((t) => t.name === msg.params?.name) : void 0;
@@ -85,27 +108,44 @@ async function handleOAuthMcp(req, env, ctx) {
     await rateLimit(env, `${tool?.write || tool?.review ? "w" : "r"}:oauth:${conn.id}`, rateBudget);
   } catch (e) {
     if (!(e instanceof HttpError) || e.status !== 429) throw e;
-    return ftRateLimited(msg, tool, !!tool?.write, e, rtLim, rateBudget);
+    return ftRateLimited(msg, tool, !!tool?.write, e, reply, rateBudget);
+  }
+  if (modern && msg.method === "initialize") return reply(rpcErr(msg.id, -32601, "Method not found"), 404);
+  // Request telemetry only. Account for discovery even when no project tool runs.
+  // Coalesce frequent polling and never let a late write move the timestamp back.
+  if (["server/discover", "initialize", "tools/list"].includes(msg.method) || tool) {
+    const at = nowMs();
+    if (!conn.last_used_at || at - conn.last_used_at >= 60000) {
+      await env.DB.prepare("UPDATE oauth_connections SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL AND (last_used_at IS NULL OR last_used_at < ?)")
+        .bind(at, conn.id, at).run().catch(() => {});
+    }
   }
   switch (msg.method) {
+    case "server/discover":
     case "initialize": {
       const want = msg.params?.protocolVersion;
+      const serverInfo = { name: "agent-library", title: "Agent Library", version: "0.3.0", icons: mcpIcons(new URL(req.url).origin) };
       await rememberClientInfo(env, "oauth_connections", conn.id, msg.params);
       // While nothing an agent saved is in this connection's projects, the instructions end with a getting-started
       // note (docs/onboarding.md#agent-side-hint): the agent offers a first save; it never saves on its own.
       // Without project titles: the instructions are server guidance, and a title is text anyone in the workspace chose.
       const gsInit = await gettingStarted(env, conn.projects.map((p) => ({ ...p, can_write: projectWrite(p) })), { titles: false }).catch(() => null);
       return reply(rpc(msg.id, {
-        protocolVersion: SUPPORTED.includes(want) ? want : SUPPORTED[0],
-        capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "agent-library", title: "Agent Library", version: "0.3.0", icons: mcpIcons(new URL(req.url).origin) },
+        ...(modern ? {
+          supportedVersions: VERSIONS, capabilities: { tools: {} },
+          _meta: { "io.modelcontextprotocol/serverInfo": serverInfo },
+          ttlMs: 0, cacheScope: "private"
+        } : {
+          protocolVersion: HANDSHAKE.includes(want) ? want : HANDSHAKE[0],
+          capabilities: { tools: { listChanged: false } }, serverInfo
+        }),
         instructions: (conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. list_projects shows the connected projects, all in one workspace; this connection cannot reach other workspaces, so never claim to; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made. In Markdown, a ```mermaid fenced block is shown to readers as a diagram (Mermaid syntax; the source stays readable if it fails).") + (gsInit ? " Getting started: " + gsInit : "")
       }));
     }
     case "ping":
       return reply(rpc(msg.id, {}));
     case "tools/list":
-      return reply(rpc(msg.id, { tools: ftToolsFor(env, conn).filter((t) => (t.name !== "search_artifacts" || searchReady) && (anyWrite || !t.write) && (!t.review || rvListReview)).map(({ name, title, description, inputSchema, annotations }) => ({
+      return reply(rpc(msg.id, { ...(modern ? { ttlMs: 0, cacheScope: "private" } : {}), tools: ftToolsFor(env, conn).filter((t) => (t.name !== "search_artifacts" || searchReady) && (anyWrite || !t.write) && (!t.review || rvListReview)).map(({ name, title, description, inputSchema, annotations }) => ({
         name,
         title,
         description: WEB_URL_OUTPUT_SCHEMAS[name] ? description + WEB_URL_TOOL_NOTE : description,
@@ -137,7 +177,7 @@ async function handleOAuthMcp(req, env, ctx) {
       }
       if (tool.name === "search_artifacts") {
         try {
-          const result = await searchArtifacts({ env, requestId: randomId("req",9), principal: { id: conn.owner_principal_id, kind: "agent" }, grant: { id: conn.id }, oauthConnection: true, ftConn: conn, rpcIdBytes: rtIdBytes(msg.id) }, args, "mcp");
+          const result = await searchArtifacts({ env, requestId: randomId("req",9), principal: { id: conn.owner_principal_id, kind: "agent" }, grant: { id: conn.id }, oauthConnection: true, ftConn: conn, rpcIdBytes: rtIdBytes(msg.id) + (modern ? byteLength(',"resultType":"complete"') : 0) }, args, "mcp");
           return reply(rpc(msg.id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false }));
         } catch(e) {
           if (!(e instanceof HttpError)) throw e;
@@ -166,12 +206,10 @@ async function handleOAuthMcp(req, env, ctx) {
         ftOrigin: new URL(req.url).origin,
         via: { kind: "oauth", id: conn.id, label: conn.display_name },
         clientInfo: mcpClientInfo(msg.params, conn.client_info),
-        rpcIdBytes: rtIdBytes(msg.id)
+        rpcIdBytes: rtIdBytes(msg.id) + (modern ? byteLength(',"resultType":"complete"') : 0)
       };
       try {
         const result = await addressLinks(env, withWebUrls(tool.name, toolArgs, proj.id, await tool.run(sctx, proj.id, toolArgs), appOrigin(env.APP_HOST)), connIds);
-        await env.DB.prepare("UPDATE oauth_connections SET last_used_at = ? WHERE id = ?").bind(nowMs(), conn.id).run().catch(() => {
-        });
         return reply(rpc(msg.id, { content: ftContent(result, pv), structuredContent: result, isError: false }));
       } catch (e) {
         if (!(e instanceof HttpError)) throw e;
@@ -180,13 +218,12 @@ async function handleOAuthMcp(req, env, ctx) {
       }
     }
     default:
-      return reply(rpcErr(msg.id, -32601, "Method not found"));
+      return reply(rpcErr(msg.id, -32601, "Method not found"), modern ? 404 : 200);
   }
 }
 var NO_PROJECTS_NOTE = "The owner hasn't shared any projects with this connection yet. They can share projects in Agent Library \u2192 Connections; no need to reconnect.";
-var MCP_TEXT_MAX, SUPPORTED, S, A, P, K, NOTE, RT_CURSOR, RT_MAXB, unwrap, RO, RW, RWD, TOOLS, AC_LIST_PROPS, READ_RECORDS, rpc, rpcErr, HDR, toolError;
+var MCP_TEXT_MAX, S, A, P, K, NOTE, RT_CURSOR, RT_MAXB, unwrap, RO, RW, RWD, TOOLS, AC_LIST_PROPS, READ_RECORDS, rpc, rpcErr, HDR, toolError;
 MCP_TEXT_MAX = 64 * 1024;
-SUPPORTED = ["2025-11-25", "2025-06-18", "2025-03-26"];
 S = (props, required) => ({ type: "object", properties: props, required, additionalProperties: false });
 A = { type: "string", description: "Artifact ID" };
 P = { type: "string", maxLength: 110, description: "Project ID or path (workspace/project, as shown in list_projects). Optional when the connection has exactly one project." };
@@ -378,12 +415,13 @@ function ftMcpBodyMax(conn) {
   return conn?.file_access === 1 ? FT_MCP_BODY_MAX : 1024 * 1024;
 }
 // Rate limits answered as a tool result the model can read (limit, budget, seconds to wait), not a bare HTTP 429.
-function ftRateLimited(msg, tool, write, e, lim, limit) {
+function ftRateLimited(msg, tool, write, e, reply, limit) {
   const wait = Math.max(1, Math.min(60, Number(e?.extra?.retry_after_seconds) || 60));
   const what = write ? "changes (create, save, upload, restore)" : "reads";
   const err2 = { status: 429, code: "rate_limited", message: `Rate limit: this connection allows ${limit} ${what} per minute. Wait ${wait} seconds, then retry the same call (reuse its idempotency_key).`, retry_after_seconds: wait, limit_per_minute: limit, budget: write ? "write" : "read" };
-  if (msg.method === "tools/call" && tool) return new Response(rtFit(rpc(msg.id, toolError(err2)), lim), { status: 200, headers: { ...HDR, "retry-after": String(wait) } });
-  return new Response(rtFit(rpcErr(msg.id, -32002, err2.message), lim), { status: 429, headers: { ...HDR, "retry-after": String(wait) } });
+  const headers = { ...HDR, "retry-after": String(wait) };
+  if (msg.method === "tools/call" && tool) return reply(rpc(msg.id, toolError(err2)), 200, headers);
+  return reply(rpcErr(msg.id, -32002, err2.message), 429, headers);
 }
 var FT_LINK = /^\/files\/([du])\/(ft_[A-Za-z0-9_-]{40,60})$/;
 function ftUploadPrincipal(conn) {

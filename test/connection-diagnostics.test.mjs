@@ -2,7 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { startAppConnectServer } from "./fixtures/app-connect-harness.mjs";
 import { grant, mcpClient, ROOT, LOCAL_CONFIG, key } from "./helpers.mjs";
 import { SERVER_PORTS } from "./ports.mjs";
@@ -21,7 +21,7 @@ function safe(d, secret) {
   assert.ok(Number.isFinite(Date.parse(d.checked_at)));
 }
 before(async () => {
-  h = await startAppConnectServer({ port: SERVER_PORTS.diagnostics }); owner = await h.owner();
+  h = await startAppConnectServer({ port: SERVER_PORTS.diagnostics, vars: { MCP_DIAGNOSTICS: "1" } }); owner = await h.owner();
   for (const [id, title] of [["diag-a", "Shared notes"], ["diag-b", "Intended project"]]) assert.equal((await owner.req("POST", "/api/projects", { id, title })).status, 201);
 });
 after(async () => { await browser?.close(); await h?.stop(); });
@@ -155,6 +155,7 @@ test("real owner UI: matching safe ID and copy output, configured setup URL, exi
     const d = [...document.querySelectorAll(".connection-summary")].find((e) => e.textContent.includes(id)); d.open = true; d.querySelector("button").click();
   }, firstInfo.connection.id);
   const copied = JSON.parse(await page.evaluate(() => window.copiedDiagnostic));
+  assert.ok(await page.evaluate(() => document.body.innerText.includes("Last MCP activity")));
   assert.equal(copied.connection.id, firstInfo.connection.id); assert.equal(copied.successful_operations, "not measured");
   assert.match(copied.check, /Saved access checked/); assert.doesNotMatch(JSON.stringify(copied), /token_hash|secret/);
   assert.ok(await page.evaluate((url) => document.querySelector(".connection-help").innerText.includes(url), h.issuer + "/mcp"));
@@ -213,4 +214,91 @@ test("real owner UI: matching safe ID and copy output, configured setup URL, exi
   assert.equal((await firstAgent.call("connection_info", {})).status, 401);
   await page.reload(); await page.waitForFunction(() => document.body.innerText.includes("No active reader apps"));
   await page.screenshot({ path: `${out}/empty.png`, fullPage: true });
+});
+
+test("OAuth MCP: pinned modern discovery, direct requests, private catalog and live revocation", async () => {
+  const { Client, StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
+  const version = "2026-07-28";
+  const endpoint = new URL(h.issuer + "/mcp");
+  const agent = await h.connectMcpAgent({ "diag-a": "read" }, { clientName: "Discovery fixture" });
+  const authorization = "Bearer " + agent.access_token;
+  const meta = { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {} };
+  const send = async (method, params = {}, extra = {}) => {
+    const r = await fetch(endpoint, {
+      method: "POST",
+      headers: { authorization, accept: "application/json, text/event-stream", "content-type": "application/json",
+        "mcp-method": method, "mcp-protocol-version": version, ...extra },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 7, method, params: { _meta: meta, ...params } })
+    });
+    return { status: r.status, body: r.headers.get("content-type")?.includes("application/json") ? await r.json() : null, cache: r.headers.get("cache-control") };
+  };
+  const discover = "server/discover";
+  const row = async () => (await owner.req("GET", "/api/access")).body.connections.find(c => c.client_name === "Discovery fixture");
+  const initial = await row();
+  assert.equal(initial.used, false);
+  assert.equal((await send(discover, {}, { authorization: "" })).status, 401);
+  assert.equal((await send(discover, {}, { origin: "https://other.example.test" })).status, 403);
+  for (const [params, headers, code] of [
+    [{}, { "mcp-method": "tools/list" }, -32020],
+    [{}, { "mcp-protocol-version": "2025-11-25" }, -32020],
+    [{ _meta: {} }, {}, -32602],
+    [{ _meta: { ...meta, "io.modelcontextprotocol/clientCapabilities": null } }, {}, -32602],
+    [{}, { "mcp-protocol-version": "2099-01-01" }, -32022]
+  ]) {
+    const r = await send(discover, params, headers);
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error.code, code);
+    if (code === -32022) assert.ok(r.body.error.data.supported.includes(version));
+  }
+  assert.equal((await row()).used, false);
+  // Clients may start with tools/list. The request must carry its own metadata.
+  const direct = await send("tools/list");
+  assert.equal(direct.status, 200);
+  assert.equal(direct.body.result.cacheScope, "private");
+  assert.equal(direct.body.result.ttlMs, 0);
+  assert.ok((await row()).last_used_at);
+  const r = await send(discover);
+  assert.equal(r.status, 200);
+  assert.equal(r.cache, "no-store");
+  assert.equal(r.body.result.resultType, "complete");
+  assert.equal(r.body.result._meta["io.modelcontextprotocol/serverInfo"].name, "agent-library");
+  assert.equal(r.body.result.cacheScope, "private");
+  assert.ok(r.body.result.supportedVersions.includes("2025-11-25"));
+  assert.equal((await send("unrecognized")).status, 404);
+  const params = { name: "list_projects", arguments: {} };
+  for (const extra of [{}, { "mcp-name": "connection_info" }, { "mcp-name": "=?base64?!!?=" }]) {
+    assert.equal((await send("tools/call", params, extra)).body.error.code, -32020);
+  }
+  const encoded = "=?base64?" + Buffer.from(params.name).toString("base64") + "?=";
+  assert.equal((await send("tools/call", params, { "mcp-name": encoded })).body.result.resultType, "complete");
+  const client = new Client({ name: "pinned", version: "1" }, { versionNegotiation: { mode: { pin: version } } });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { authorization } } }));
+    assert.equal(client.getNegotiatedProtocolVersion(), version);
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(t => t.name), (await agent.list()).map(t => t.name));
+    assert.ok(!tools.some(t => t.name === "create_markdown"));
+    const info = await client.callTool({ name: "connection_info", arguments: {} });
+    assert.equal(info.isError, false);
+    assert.ok(info.structuredContent.last_activity_at);
+    assert.deepEqual(info.structuredContent.projects.map(p => p.id), ["diag-a"]);
+    const denied = await client.callTool({ name: "create_markdown", arguments: {
+      title: "Denied", body: "test", idempotency_key: key("deny")
+    } });
+    assert.equal(denied.isError, true);
+    assert.equal(denied.structuredContent.error.status, 403);
+  } finally { await client.close(); }
+  assert.equal((await owner.req("POST", "/api/connections/" + initial.id + "/revoke", {})).status, 200);
+  const logs = readFileSync(h.logPath, "utf8").split("\n").filter(line => line.includes("oauth_mcp "));
+  assert.ok(logs.some(line => line.includes('"method":"server/discover","version":"2026-07-28","status":200')));
+  assert.ok(logs.some(line => line.includes('"rpc_error":-32022')));
+  assert.ok(logs.every(line => !line.includes(agent.access_token) && !line.includes("2099-01-01") && !line.includes("diag-a")));
+  assert.equal((await send(discover)).status, 401);
+  assert.equal((await send("tools/list")).status, 401);
+});
+
+test("MCP diagnostics never echo caller-controlled method or version values", async () => {
+  const { diagnostic } = await import("../packages/core/src/oauth/protocol.js");
+  assert.deepEqual(diagnostic("private-method", "private-version", 400, -32022, false),
+    { method: "other", version: "other", status: 400, rpc_error: -32022, tool_error: false });
 });
