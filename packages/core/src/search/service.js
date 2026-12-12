@@ -10,6 +10,7 @@ const RS_SCHEMA = { type: "object", additionalProperties: false, required: ["que
   query: { type: "string", minLength: 1, maxLength: 200 },
   project_ids: { type: "array", maxItems: 20, items: { type: "string", maxLength: 110, description: "Project IDs or paths (workspace/project)" } },
   kind: { type: "string", enum: ["markdown", "html", "json", "csv", "binary"] },
+  projection: { type:"string", enum:["metadata","details"], description:"metadata skips excerpts and body reads. details includes the folder path and excerpt." },
   updated_after: { type: "string" }, updated_before: { type: "string" },
   limit: { type: "integer", minimum: 1, maximum: 50 }, cursor: { type: "string", maxLength: 512 }
 } };
@@ -72,6 +73,7 @@ function rsNormalize(a) {
   const ids = a.project_ids === undefined ? null : a.project_ids;
   if (ids !== null && (!Array.isArray(ids) || ids.length > 20 || ids.some(x => typeof x !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(x)))) rsInvalid("project_ids must contain at most 20 project IDs");
   if (a.kind !== undefined && !RS_SCHEMA.properties.kind.enum.includes(a.kind)) rsInvalid("Invalid kind");
+  if (a.projection !== undefined && !RS_SCHEMA.properties.projection.enum.includes(a.projection)) rsInvalid("Invalid projection");
   const limit = a.limit ?? 20;
   if (!Number.isInteger(limit) || limit < 1 || limit > 50) rsInvalid("limit must be 1-50");
   const dates = {};
@@ -80,7 +82,7 @@ function rsNormalize(a) {
     dates[k] = new Date(a[k]).toISOString();
   }
   if (dates.updated_after && dates.updated_before && dates.updated_after >= dates.updated_before) rsInvalid("Invalid time range");
-  return { query, terms, project_ids: ids === null ? null : [...new Set(ids)].sort(), kind: a.kind ?? null, limit, ...dates };
+  return { query, terms, project_ids: ids === null ? null : [...new Set(ids)].sort(), kind: a.kind ?? null, limit, ...dates, ...(a.projection ? {projection:a.projection} : {}) };
 }
 // The installation-local signing key lives only in D1; pagination consumes no OAuth KV operations.
 async function rsSearchState(env) {
@@ -203,6 +205,7 @@ async function searchArtifacts(ctx, args, transport = "api") {
   const binding = await sha256Hex(JSON.stringify([ctx.principal.id, ctx.grant?.id ?? null, !!ctx.oauthConnection, !!ctx.apiCredential, kinds, a]));
   const resume = args.cursor === undefined ? null : await rsCursorDecode(searchState.cursor_key,binding,args.cursor);
   if (a.project_ids?.length === 0) return { results: [], has_more: false, next_cursor: null, match: "all" };
+  const metadata = a.projection === "metadata";
   const forms = a.terms.map((t, i) => rsForms(t, i === a.terms.length - 1)), groups = forms.map(rsGroup);
   // Materialize permitted projects once per statement. Health and candidates share
   // the same live authorization, kind and time filters, even on the fallback pass.
@@ -256,7 +259,7 @@ async function searchArtifacts(ctx, args, transport = "api") {
     const sql = `WITH ${health}, choice AS MATERIALIZED (
       SELECT ${choice} AS mode FROM status WHERE gaps=0 ${a.project_ids ? "AND permitted=" + a.project_ids.length : ""}
     ), hits AS (
-    SELECT a.id, a.project_id, p.title AS project_title, a.title, a.kind, a.updated_at, r.rev_no, r.sha256, r.mime, r.id AS revision_id,
+    SELECT a.id, a.project_id, p.title AS project_title, a.title, a.folder, a.kind, a.updated_at, r.rev_no, r.sha256, r.mime, r.id AS revision_id,
       choice.mode, (${inTitle}) AS title_words, CASE WHEN choice.mode='all' THEN ${a.terms.length} ELSE ${matched} END AS matched_words,
       ${phrase} AS phrase_bonus
     FROM choice CROSS JOIN ${source}
@@ -269,8 +272,8 @@ async function searchArtifacts(ctx, args, transport = "api") {
   -- The index holds no text. Only the returned page reads (below) a bounded prefix of its current text for the excerpt:
   -- legacy inline bodies here, R2 text by a ranged read.
   SELECT status.permitted, status.gaps, CASE WHEN status.gaps THEN status.rebuilding END AS rebuilding,
-    CASE WHEN status.gaps THEN status.healthy END AS healthy, page.*, rv.body_key, CASE WHEN rv.body_key IS NULL AND page.kind<>'binary' THEN substr(rv.body,1,${RS_EXCERPT_PREFIX_CHARS + 1}) END AS inline_prefix
-    FROM status LEFT JOIN page ON TRUE LEFT JOIN revisions rv ON rv.id=page.revision_id ORDER BY page.score DESC, page.updated_at DESC, page.id ASC`;
+    CASE WHEN status.gaps THEN status.healthy END AS healthy, page.*${metadata ? "" : `, rv.body_key, CASE WHEN rv.body_key IS NULL AND page.kind<>'binary' THEN substr(rv.body,1,${RS_EXCERPT_PREFIX_CHARS + 1}) END AS inline_prefix`}
+    FROM status LEFT JOIN page ON TRUE ${metadata ? "" : "LEFT JOIN revisions rv ON rv.id=page.revision_id"} ORDER BY page.score DESC, page.updated_at DESC, page.id ASC`;
     const tail = after ? [after[0], after[0], after[1], after[1], after[2]] : [];
     const rows = (await db(ctx).prepare(sql).bind(...params, ...values, ...(canFallback ? values : []), ...values, a.query, ...tail, a.limit + 1).all()).results;
     const state = rows[0]; // The status row survives zero hits.
@@ -294,7 +297,7 @@ async function searchArtifacts(ctx, args, transport = "api") {
   const origin = appOrigin(ctx.env.APP_HOST);
   const page = rows.slice(0, a.limit);
   // Excerpt sources: at most one ranged R2 read per R2-backed result, a few at a time. A missing object shows the title.
-  const sources = await mapContent(page, async (r) => {
+  const sources = metadata ? [] : await mapContent(page, async (r) => {
     if (r.kind === "binary") return "";
     if (!r.body_key) return r.inline_prefix ?? "";
     try { return await getTextPrefix(ctx.env, { body_key: r.body_key }, RS_EXCERPT_PREFIX_CHARS + 1); }
@@ -302,7 +305,8 @@ async function searchArtifacts(ctx, args, transport = "api") {
   });
   const results = page.map((r, n) => ({
     project_id: r.project_id, project_title: r.project_title, artifact_id: r.id, title: r.title, kind: r.kind,
-    matched_field: r.matched_field, snippet: (r.kind === "binary" ? r.title : rsExcerpt(sources[n], a.terms, a.terms.map((t, i) => [t, forms[i].prefixes])) || r.title).slice(0,500), indexed_body: r.kind !== "binary",
+    matched_field: r.matched_field, ...(a.projection ? {folder:r.folder} : {}),
+    ...(metadata ? {} : {snippet: (r.kind === "binary" ? r.title : rsExcerpt(sources[n], a.terms, a.terms.map((t, i) => [t, forms[i].prefixes])) || r.title).slice(0,500)}), indexed_body: r.kind !== "binary",
     revision: r.rev_no, sha256: r.sha256, updated_at: r.updated_at, ...(ctx.principal?.kind === "human" && !ctx.oauthConnection && !ctx.apiCredential ? { mime: r.mime } : {}),
     web_url: origin ? artifactWebUrl(origin,r.project_id,r.id) + "?v=" + r.rev_no : null,
     preview_url: origin ? previewWebUrl(origin,r.project_id,r.id) + "?v=" + r.rev_no : null

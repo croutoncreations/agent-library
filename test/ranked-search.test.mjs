@@ -166,9 +166,18 @@ test('a large document has the same excerpt through the app API, /v1 search and 
  const r=await c.call('search_artifacts',{query:'largeexcerptword'});assert.equal(r.isError,false,JSON.stringify(r));
  assert.equal(r.data.results.find(x=>x.artifact_id===id).snippet,app.snippet);
 });
+// Same mandatory Chrome install as the CI Test tools step. Allow a project-local
+// Puppeteer install too. A missing browser is a test failure.
+async function launchSearchBrowser() {
+ const require=createRequire(import.meta.url);
+ let path;
+ try { path=require.resolve("puppeteer"); }
+ catch { path=require.resolve(process.env.HOME+"/.npm-packages/lib/node_modules/puppeteer"); }
+ const executablePath=process.env.CHROME_PATH || (process.platform==="darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : undefined);
+ return require(path).launch({executablePath,headless:true,args:["--no-first-run"]});
+}
 test('browser keyboard search, project filter, safe highlighting, loading/empty/error states and screenshots',async()=>{
- const require=createRequire(import.meta.url),puppeteer=require(process.env.HOME+'/.npm-packages/lib/node_modules/puppeteer');
- const browser=await puppeteer.launch({executablePath:process.env.CHROME_PATH??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,args:['--no-first-run']});
+ const browser=await launchSearchBrowser();
  const out='tmp/proof-of-work/ranked-search';mkdirSync(out,{recursive:true});
  try{
  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
@@ -268,8 +277,7 @@ test('during backfill only scopes with gaps fail, and healthy projects remain di
  const c=await server.connectMcpAgent({'search-notes':'read'});
  const g=await grant(owner,'search-notes','readiness reader',false), m=await mcpClient(APP,g.token);
  const k=(await owner.req('POST','/api/api-keys',{label:'readiness key',lifetime_days:1,projects:[{project_id:'search-notes',access:'read'}]})).body;
- const {createRequire}=await import('node:module'),require=createRequire(import.meta.url),puppeteer=require(process.env.HOME+'/.npm-packages/lib/node_modules/puppeteer');
- const browser=await puppeteer.launch({executablePath:process.env.CHROME_PATH??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
+ const browser=await launchSearchBrowser();
  try {
   const beforeGap=await search({query:'annual absentword',limit:1});
   assert.equal(beforeGap.body.match,'some');
@@ -370,4 +378,87 @@ test('index follows replace, rename, trash and delete of the current head; excer
  assert.equal((await owner.req('PATCH',`/api/projects/search-notes/artifacts/${id}`,{expected_meta_version:3,trashed:false})).status,200);
  assert.equal((await find('followtwosecond')).length,1,'untrash re-indexes the head text read back from R2');
  assert.equal((await sql('SELECT count(*) AS n FROM artifact_search_missing;'))[0].results[0].n,0);
+});
+
+async function createInFolder(project,title,body) {
+  const res=await owner.req('POST','/api/projects/'+project+'/artifacts',{title,body,folder:'Launch/Notes'});
+  assert.equal(res.status,201,JSON.stringify(res.body));
+}
+test('metadata projection omits excerpts, binds pagination and preserves defaults', async () => {
+  for (const title of ['First lookup','Second lookup']) await createInFolder('search-planning',title,'projectionneedle');
+  const args={query:'projectionneedle',limit:1,projection:'metadata'};
+  const first=await search(args);
+  assert.equal(first.status,200);
+  assert.ok(first.body.next_cursor);
+  assert.equal('snippet' in first.body.results[0],false);
+  assert.equal(first.body.results[0].folder,'Launch/Notes');
+  const details=(await search({...args,projection:'details'})).body.results[0];
+  assert.equal(details.folder,'Launch/Notes');
+  assert.match(details.snippet,/projectionneedle/);
+  assert.equal('folder' in (await search({query:args.query})).body.results[0],false);
+  assert.equal((await search({query:args.query,limit:1,cursor:first.body.next_cursor})).status,400);
+  const second=await search({...args,cursor:first.body.next_cursor});
+  assert.equal(second.status,200);
+  assert.notEqual(first.body.results[0].artifact_id,second.body.results[0].artifact_id);
+  assert.match((await search({query:args.query})).body.results[0].snippet,/projectionneedle/);
+  assert.equal((await search({...args,projection:'bad'})).status,400);
+  const key=await grant(owner,'search-planning','light reader',false);
+  const m=await mcpClient(APP,key.token);
+  try {
+    const res=await m.call('search_artifacts',args);
+    assert.equal(res.isError,false);
+    assert.equal('snippet' in res.data.results[0],false);
+  } finally { await m.close(); }
+});
+
+test('project title miss opens scoped content search and preserves filters on Back', async () => {
+  for(let i=0;i<8;i++) await createInFolder('search-notes','Notes only '+i,'scopedcontenthit');
+  await create('search-private','Elsewhere','scopedcontenthit');
+  const browser=await launchSearchBrowser();
+  try {
+    const page=await browser.newPage();
+    await page.setCookie({name:owner.cookie.split('=')[0],value:owner.cookie.split('=')[1],url:APP,httpOnly:true});
+    for (const width of [1280,390]) {
+      await page.setViewport({width,height:844});
+      await page.goto(APP+'/#/p/search-notes');
+      const field='input[aria-label="Filter titles in this project"]';
+      await page.waitForSelector(field);
+      await page.type(field,'scopedcontenthit');
+      await page.focus('[data-search-project]');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.search-hit');
+      assert.deepEqual(await page.$$eval('.search-title',xs=>xs.map(x=>x.textContent).sort()),Array.from({length:8},(_,i)=>'Notes only '+i));
+      assert.equal(await page.$eval('select[name=project]',el=>el.value),'search-notes');
+      assert.equal(await page.$eval('input[name=query]',el=>el.value),'scopedcontenthit');
+      assert.ok(!page.url().includes('scopedcontenthit'));
+      await page.select('select[name=kind]','html');
+      await page.waitForFunction(()=>document.querySelector('[role=status]')?.textContent.startsWith('No matches'));
+      await page.select('select[name=kind]','markdown');
+      await page.waitForSelector('.search-hit');
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      const date=(name,value)=>page.$eval('input[name='+name+']',(el,v)=>{el.value=v;el.dispatchEvent(new Event('change'));},value);
+      await date('until','2000-01-01');
+      await page.waitForFunction(()=>document.querySelector('[role=status]')?.textContent.startsWith('No matches'));
+      await date('since','2001-01-01');
+      await page.waitForFunction(()=>document.querySelector('[role=status]')?.textContent.includes('end date'));
+      await date('until','');
+      await page.waitForSelector('.search-hit');
+      const y=await page.evaluate(()=>{window.scrollTo(0,60);return window.scrollY;});
+      assert.match(await page.$eval('.search-hit .meta',el=>el.textContent),/Launch\/Notes/);
+      assert.ok(y>=60,'page must scroll before checking Back restoration');
+      await page.evaluate(()=>document.querySelector('.search-title').click());
+      await page.waitForFunction(()=>location.hash.includes('/preview?v=1'));
+      await page.waitForSelector('.vh-detail h2');
+      assert.match(await page.$eval('.vh-detail h2',el=>el.textContent),/^Version 1\b/);
+      await page.evaluate(()=>Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Show full text').click());
+      await page.waitForFunction(()=>document.querySelector('.vh-body .raw')?.textContent==='scopedcontenthit');
+      await page.goBack();
+      await page.waitForSelector('.search-hit');
+      assert.equal(await page.$eval('input[name=query]',el=>el.value),'scopedcontenthit');
+      await page.waitForFunction(expected=>Math.abs(window.scrollY-expected)<2,{},y);
+      assert.equal(await page.$eval('input[name=since]',el=>el.value),'2001-01-01');
+      assert.equal(await page.$eval('select[name=kind]',el=>el.value),'markdown');
+      assert.equal(await page.$eval('select[name=project]',el=>el.value),'search-notes');
+    }
+  } finally { await browser.close(); }
 });
