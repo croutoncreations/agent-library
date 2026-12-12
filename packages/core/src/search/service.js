@@ -84,14 +84,29 @@ function rsNormalize(a) {
 }
 // The installation-local signing key lives only in D1; pagination consumes no OAuth KV operations.
 async function rsSearchState(env) {
-  return await env.DB.prepare("SELECT ready=1 AND NOT EXISTS(SELECT 1 FROM artifact_search_missing) AS ready, cursor_key FROM artifact_search_state WHERE id=1").first();
+  let state;
+  try {
+    state = await env.DB.prepare("SELECT ready, cursor_key FROM artifact_search_state WHERE id=1 AND NOT EXISTS(SELECT indexed_title FROM artifact_search_keys LIMIT 0)").first();
+  } catch (err) {
+    if (/no such (column|table)/i.test(err.message)) return null;
+    throw err;
+  }
+  if (env.SEARCH_SCOPED === "0" && (!state?.ready || await env.DB.prepare("SELECT 1 FROM artifact_search_missing LIMIT 1").first())) return null;
+  return state;
 }
-async function rsReady(env) { return !!await env.DB.prepare("SELECT ready FROM artifact_search_state WHERE id=1").first("ready"); }
-// Catalog gating is constant-size; unrelated MCP calls never depend on search state.
+// Checking the migrated column with LIMIT 0 requires the right schema without
+// reading document rows. Keep search failures isolated from unrelated tools.
+export async function searchStatus(env) {
+  try {
+    const row = await env.DB.prepare("SELECT ready FROM artifact_search_state WHERE id=1 AND length(cursor_key)>0 AND NOT EXISTS(SELECT indexed_title FROM artifact_search_keys LIMIT 0)").first();
+    return { ready: !!row?.ready, scoped_search: !!row && env.SEARCH_SCOPED !== "0" };
+  } catch { return { ready:false, scoped_search:false }; }
+}
+async function rsReady(env) { return (await searchStatus(env)).ready; }
 async function rsToolReady(env,msg) {
   if(msg.method!=="tools/list" && !(msg.method==="tools/call" && msg.params?.name==="search_artifacts")) return true;
-  try { return !!await env.DB.prepare("SELECT ready FROM artifact_search_state WHERE id=1").first("ready"); }
-  catch { return false; } // A search outage must not take the existing tool catalog down.
+  const status = await searchStatus(env);
+  return status.scoped_search || status.ready;
 }
 function rsBase64(bytes) { return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,""); }
 function rsUnbase64(s) { return Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")), c=>c.charCodeAt(0)); }
@@ -182,22 +197,43 @@ async function searchArtifacts(ctx, args, transport = "api") {
     args = { ...args, project_ids: await Promise.all(args.project_ids.map((x) => typeof x === "string" && x.length <= 110 ? resolveProjectRef(ctx.env, x) : x)) };
   const a = rsNormalize(args), scope = rsScope(ctx);
   const searchState = await rsSearchState(ctx.env);
-  if (!searchState?.ready) throw new HttpError(503, "search_initializing", "Search is being prepared; the index is rebuilding in the background, retry shortly");
+  if (!searchState?.cursor_key) throw new HttpError(503, "search_initializing", "Search is being prepared; the index is rebuilding in the background, retry shortly", {retry_after_seconds:60});
   const kinds = ["markdown", "html", ...(appConnectEnabled(ctx.env) ? ["json", "csv"] : []), ...(!ctx.oauthConnection || ctx.ftConn?.file_access === 1 ? ["binary"] : [])];
   if (a.kind && !kinds.includes(a.kind)) rsInvalid("kind is unavailable on this connection");
-  if (a.project_ids?.length) {
-    const allowed = await db(ctx).prepare(`SELECT p.id FROM projects p WHERE ${scope.sql} AND p.id IN (SELECT value FROM json_each(?))`).bind(...scope.params, JSON.stringify(a.project_ids)).all();
-    if (allowed.results.length !== a.project_ids.length) throw new HttpError(404, "not_found", "Project not found");
-  }
   const binding = await sha256Hex(JSON.stringify([ctx.principal.id, ctx.grant?.id ?? null, !!ctx.oauthConnection, !!ctx.apiCredential, kinds, a]));
   const resume = args.cursor === undefined ? null : await rsCursorDecode(searchState.cursor_key,binding,args.cursor);
   if (a.project_ids?.length === 0) return { results: [], has_more: false, next_cursor: null, match: "all" };
   const forms = a.terms.map((t, i) => rsForms(t, i === a.terms.length - 1)), groups = forms.map(rsGroup);
-  const where = [scope.sql, "a.trashed_at IS NULL", "a.head_rev>0", "k.revision_id=r.id", "k.sha256=r.sha256", "k.indexed_title=a.title",
-    "a.kind IN (SELECT value FROM json_each(?))"];
-  const values = [...scope.params, JSON.stringify(a.kind ? [a.kind] : kinds)];
-  if (a.project_ids !== null) { where.push("p.id IN (SELECT value FROM json_each(?))"); values.push(JSON.stringify(a.project_ids)); }
-  for (const [k, op] of [["updated_after", ">"], ["updated_before", "<"]]) if (a[k]) { where.push(`a.updated_at ${op} ?`); values.push(a[k]); }
+  // Materialize permitted projects once per statement. Health and candidates share
+  // the same live authorization, kind and time filters, even on the fallback pass.
+  const projects = [scope.sql], params = [...scope.params];
+  if (a.project_ids !== null) {
+    projects.push("p.id IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(a.project_ids));
+  }
+  const filters = ["a.trashed_at IS NULL", "a.head_rev>0", "a.kind IN (SELECT value FROM json_each(?))",
+    "(a.generation_id IS NULL OR EXISTS(SELECT 1 FROM publisher_generations pg WHERE pg.id=a.generation_id AND pg.publisher_id=a.publisher_id AND pg.state='committed'))"];
+  const values = [JSON.stringify(a.kind ? [a.kind] : kinds)];
+  for (const [k, op] of [["updated_after", ">"], ["updated_before", "<"]]) if (a[k]) {
+    filters.push(`a.updated_at ${op} ?`);
+    values.push(a[k]);
+  }
+  const eligible = filters.join(" AND ");
+  // Probe from artifacts_project into the migration's view by primary key. A bounded
+  // sample of both sets lets the caller narrow explicitly without inferring health.
+  const health = `allowed AS MATERIALIZED (
+      SELECT p.id,p.title FROM projects p WHERE ${projects.join(" AND ")}
+    ), health AS MATERIALIZED (
+      SELECT p.id, EXISTS(SELECT 1 FROM artifacts a
+        WHERE a.project_id=p.id AND ${eligible}
+        AND EXISTS(SELECT 1 FROM artifact_search_missing m WHERE m.id=a.id)) AS gap
+      FROM allowed p
+    ), status AS MATERIALIZED (
+      SELECT count(*) AS permitted, coalesce(sum(gap),0) AS gaps,
+        (SELECT json_group_array(id) FROM (SELECT id FROM health WHERE gap=1 ORDER BY id LIMIT 20)) AS rebuilding,
+        (SELECT json_group_array(id) FROM (SELECT id FROM health WHERE gap=0 ORDER BY id LIMIT 20)) AS healthy
+      FROM health
+    )`;
   // Scores use only each document's own title and text (whether a word or the phrase occurs), never statistics over the
   // whole index such as BM25: documents a reader cannot see must not move the order of the ones they can.
   // A non-correlated IN (SELECT rowid … MATCH …) is evaluated once per query.
@@ -205,15 +241,26 @@ async function searchArtifacts(ctx, args, transport = "api") {
   const inTitle = groups.map((g) => `(CASE WHEN ${has("title : " + g)} THEN 1 ELSE 0 END)`).join(" + ");
   const phrase = a.terms.length > 1 ? `(CASE WHEN ${has(rsPhrase(a.terms.join(" ")))} THEN 30 ELSE 0 END)` : "0";
   const run = async (mode, after) => {
-    // all: every word (in any of its forms) occurs. some: at least one does, ranked by how many.
-    const match = groups.join(mode === "all" ? " AND " : " OR ");
-    const matched = mode === "all" ? String(a.terms.length) : groups.map((g) => `(CASE WHEN ${has(g)} THEN 1 ELSE 0 END)`).join(" + ");
-    const sql = `WITH hits AS (
+    const canFallback = !after && groups.length > 1;
+    const all = rsLit(groups.join(" AND ")), some = rsLit(groups.join(" OR "));
+    const source = `artifact_search s JOIN artifact_search_keys k ON k.search_id=s.rowid
+      JOIN artifacts a ON a.id=k.artifact_id JOIN allowed p ON p.id=a.project_id
+      JOIN revisions r ON r.id=a.head_revision_id AND r.artifact_id=a.id AND r.project_id=a.project_id AND r.rev_no=a.head_rev`;
+    const current = `${eligible} AND k.revision_id=r.id AND k.sha256=r.sha256 AND k.indexed_title=a.title`;
+    // Choose the mode in the same snapshot as health. EXISTS stops after the first
+    // eligible all-word hit. An empty choice short-circuits FTS via CROSS JOIN.
+    const choice = canFallback
+      ? `CASE WHEN EXISTS(SELECT 1 FROM ${source} WHERE artifact_search MATCH ${all} AND ${current}) THEN 'all' ELSE 'some' END`
+      : mode === "all" ? "'all'" : "'some'";
+    const matched = groups.map(g => `(CASE WHEN ${has(g)} THEN 1 ELSE 0 END)`).join(" + ");
+    const sql = `WITH ${health}, choice AS MATERIALIZED (
+      SELECT ${choice} AS mode FROM status WHERE gaps=0 ${a.project_ids ? "AND permitted=" + a.project_ids.length : ""}
+    ), hits AS (
     SELECT a.id, a.project_id, p.title AS project_title, a.title, a.kind, a.updated_at, r.rev_no, r.sha256, r.mime, r.id AS revision_id,
-      (${inTitle}) AS title_words, (${matched}) AS matched_words, ${phrase} AS phrase_bonus
-    FROM artifact_search s JOIN artifact_search_keys k ON k.search_id=s.rowid JOIN artifacts a ON a.id=k.artifact_id JOIN projects p ON p.id=a.project_id
-      JOIN revisions r ON r.id=a.head_revision_id AND r.artifact_id=a.id AND r.project_id=a.project_id AND r.rev_no=a.head_rev
-    WHERE artifact_search MATCH ${rsLit(match)} AND ${where.join(" AND ")}
+      choice.mode, (${inTitle}) AS title_words, CASE WHEN choice.mode='all' THEN ${a.terms.length} ELSE ${matched} END AS matched_words,
+      ${phrase} AS phrase_bonus
+    FROM choice CROSS JOIN ${source}
+    WHERE artifact_search MATCH (CASE WHEN choice.mode='all' THEN ${all} ELSE ${some} END) AND ${current}
   ), scored AS (SELECT *, CASE WHEN title_words>0 THEN 'title' ELSE 'body' END AS matched_field,
       (CASE WHEN lower(title)=lower(?) THEN 1000 ELSE 0 END + matched_words*200 + CASE WHEN title_words=${a.terms.length} THEN 100 ELSE 0 END
         + title_words*10 + phrase_bonus) AS score FROM hits
@@ -221,15 +268,29 @@ async function searchArtifacts(ctx, args, transport = "api") {
     ORDER BY score DESC, updated_at DESC, id ASC LIMIT ?)
   -- The index holds no text. Only the returned page reads (below) a bounded prefix of its current text for the excerpt:
   -- legacy inline bodies here, R2 text by a ranged read.
-  SELECT page.*, rv.body_key, CASE WHEN rv.body_key IS NULL AND page.kind<>'binary' THEN substr(rv.body,1,${RS_EXCERPT_PREFIX_CHARS + 1}) END AS inline_prefix
-    FROM page JOIN revisions rv ON rv.id=page.revision_id ORDER BY score DESC, updated_at DESC, id ASC`;
+  SELECT status.permitted, status.gaps, CASE WHEN status.gaps THEN status.rebuilding END AS rebuilding,
+    CASE WHEN status.gaps THEN status.healthy END AS healthy, page.*, rv.body_key, CASE WHEN rv.body_key IS NULL AND page.kind<>'binary' THEN substr(rv.body,1,${RS_EXCERPT_PREFIX_CHARS + 1}) END AS inline_prefix
+    FROM status LEFT JOIN page ON TRUE LEFT JOIN revisions rv ON rv.id=page.revision_id ORDER BY page.score DESC, page.updated_at DESC, page.id ASC`;
     const tail = after ? [after[0], after[0], after[1], after[1], after[2]] : [];
-    return (await db(ctx).prepare(sql).bind(...values, a.query, ...tail, a.limit + 1).all()).results;
+    const rows = (await db(ctx).prepare(sql).bind(...params, ...values, ...(canFallback ? values : []), ...values, a.query, ...tail, a.limit + 1).all()).results;
+    const state = rows[0]; // The status row survives zero hits.
+    if (a.project_ids && state.permitted !== a.project_ids.length) throw new HttpError(404, "not_found", "Project not found");
+    if (state.gaps) {
+      // Project IDs are at most 64 ASCII slug characters. Also enforce the encoded
+      // budget for imported rows in case a legacy identifier exceeds today's limit.
+      const details = { retry_after_seconds: 60, rebuilding_projects: JSON.parse(state.rebuilding),
+        healthy_projects: JSON.parse(state.healthy), rebuilding_truncated: state.gaps > 20,
+        healthy_truncated: state.permitted - state.gaps > 20 };
+      while (new TextEncoder().encode(JSON.stringify(details)).length > 8192) {
+        if (details.rebuilding_projects.length) { details.rebuilding_projects.pop(); details.rebuilding_truncated = true; }
+        else { details.healthy_projects.pop(); details.healthy_truncated = true; }
+      }
+      throw new HttpError(503, "search_initializing", "Search is rebuilding in this scope. Retry later or choose a ready project.", details);
+    }
+    return state.id == null ? [] : rows;
   };
-  let mode = resume?.mode ?? "all";
-  let rows = await run(mode, resume?.after ?? null);
-  // No document has every word: show the ones with most of them instead (said so in the response).
-  if (!resume && !rows.length && a.terms.length > 1) { mode = "some"; rows = await run(mode, null); }
+  const rows = await run(resume?.mode ?? "all", resume?.after ?? null);
+  const mode = rows[0]?.mode ?? resume?.mode ?? (groups.length > 1 ? "some" : "all");
   const origin = appOrigin(ctx.env.APP_HOST);
   const page = rows.slice(0, a.limit);
   // Excerpt sources: at most one ranged R2 read per R2-backed result, a few at a time. A missing object shows the title.

@@ -1,3 +1,4 @@
+import { searchStatus } from "./search/service.js";
 import { accountSummary } from "./account.js";
 import { cleanupDeviceRequests, deviceAction } from "./cli/device.js";
 import { handleAgentConnectPage } from "./cli/agent-connect.js";
@@ -34,7 +35,7 @@ import { deleteProject, listDeletedProjects, purgeDueProjects, purgeProjectNow, 
 import { purgeDeletingWorkspaces } from "./workspace-purge.js";
 import { acceptInvite, createInvite, createWorkspace, deleteWorkspace, listMembers, listWorkspaces, multiUser, previewInvite, removeMember, revokeInvite, setMemberRole, updateWorkspace } from "./workspaces.js";
 import { __name } from "./runtime.js";
-import { IMAGE_TYPES, VIDEO_TYPES, addComment, appConnectEnabled, chQuery, cleanupChanges, createFile, createFolder, createFromTemplate, createGrant, createMarkdown, createProject, updateProject, diffRevisions, getArtifact, history, listArtifacts, listAudit, listChanges, listComments, listFolders, listGrants, listProjects, listTemplates, metaHistory, previewTemplate, readRecords, readTextChunk, requireAppConnect, restoreMetadata, restoreRevision, rsQuery, rsReady, rtQuery, saveAsTemplate, saveFile, saveMarkdown, searchArtifacts, updateGrant, updateMetadata } from "./service.js";
+import { IMAGE_TYPES, VIDEO_TYPES, addComment, appConnectEnabled, chQuery, cleanupChanges, createFile, createFolder, createFromTemplate, createGrant, createMarkdown, createProject, updateProject, diffRevisions, getArtifact, history, listArtifacts, listAudit, listChanges, listComments, listFolders, listGrants, listProjects, listTemplates, metaHistory, previewTemplate, readRecords, readTextChunk, requireAppConnect, restoreMetadata, restoreRevision, rsQuery, rtQuery, saveAsTemplate, saveFile, saveMarkdown, searchArtifacts, updateGrant, updateMetadata } from "./service.js";
 import { APP_CSS, APP_HTML, APP_JS } from "./ui.js";
 import { applyReviewSettings, getReviewSettings, listProposals, listReviewGrants, readProposal, reviewProposal, reviewQueue, reviewRevision, serveProposalContent, setReviewGrant, setReviewMode, setReviewSettings, withdrawProposal } from "./review/service.js";
 import { serveContent, uploadBegin, uploadFinish, uploadPut } from "./uploads.js";
@@ -241,7 +242,7 @@ function legalLinks(env) {
       return json(await deviceAction(ctx, seg[2], seg[3], await body(req, 4096)), seg[3] === "approve" ? 201 : 200);
     throw new HttpError(405, "method_not_allowed", "Method not allowed");
   }
-  if (seg[0] === "search" && seg[1] === "status" && seg.length === 2 && m === "GET") { requireHuman(ctx); return json({ready: await rsReady(env)}); }
+  if (seg[0] === "search" && seg[1] === "status" && seg.length === 2 && m === "GET") { requireHuman(ctx); return json(await searchStatus(env)); }
   if (seg[0] === "search" && seg.length === 1 && m === "GET") { requireHuman(ctx); return json(await searchArtifacts(ctx, rsQuery(url.searchParams))); }
   if (seg[0] === "me" && m === "GET") return json({ principal: ctx.principal, csrf: ctx.csrf ?? null, api_base: ctx.env.MCP_HOST ? originFor(ctx.env.MCP_HOST) + "/v1" : null, multi_user: multiUser(ctx.env) });
   if (seg[0] === "account" && seg.length === 1 && m === "GET") return json(await accountSummary(ctx));
@@ -557,7 +558,7 @@ var coreWorker = {
     } catch (e) {
       if (e instanceof HttpError) {
         const h = { "x-request-id": requestId };
-        if (e.status === 429 && e.extra?.retry_after_seconds) h["retry-after"] = String(e.extra.retry_after_seconds);
+        if ((e.status === 429 || e.code === "search_initializing") && e.extra?.retry_after_seconds) h["retry-after"] = String(e.extra.retry_after_seconds);
         return withSec(json(errorBody(e), e.status, h));
       }
       console.error("unhandled", requestId, ...errorLogFields(e));

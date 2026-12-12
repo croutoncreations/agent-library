@@ -880,7 +880,7 @@ function viewLogin(note) {
 
 function searchEntry() {
   var link = h("a", { class: "btn", href: "#/search", hidden: true }, icon("search"), "Search library");
-  api("GET", "/api/search/status").then(function (r) { link.hidden = !r.ready; }).catch(function () {});
+  api("GET", "/api/search/status").then(function (r) { link.hidden = !(r.scoped_search || r.ready); }).catch(function () {});
   return link;
 }
 // ---------- global ranked search ----------
@@ -1400,7 +1400,7 @@ async function viewSearch() {
   try {
     var availability = await api("GET", "/api/search/status");
     if (!alive) return;
-    if (!availability.ready) {
+    if (!availability.scoped_search && !availability.ready) {
       shell([{t:"Home",href:"#/"},{t:"Search"}], stateBox("", "search", "Search is being prepared", "Existing documents are being indexed in the background. Refresh in a few minutes."));
       return;
     }
@@ -1450,6 +1450,17 @@ async function viewSearch() {
     } catch (e) {
       if (!alive || my !== seq) return;
       status.textContent = "Search couldn't load. " + (e.message || "Try again.");
+      if (e.code === "search_initializing") {
+        var healthy = e.data?.error?.healthy_projects || [];
+        if (e.data?.error?.healthy_truncated) status.append(" More projects may be ready. Use the project filter to choose one.");
+        Array.from(project.options).forEach(function (option) {
+          if (healthy.includes(option.value)) status.append(" ", h("button", {
+            type:"button", class:"btn secondary", dataset:{retryProject:option.value},
+            text:"Search " + option.textContent,
+            onclick:function () { project.value = option.value; query.value = requested.query; load(false); }
+          }));
+        });
+      }
       if (append) more.hidden = false;
     } finally { if (alive && my === seq) { submit.disabled = false; list.removeAttribute("aria-busy"); } }
   }

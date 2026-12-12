@@ -25,7 +25,11 @@ test('upgrade drops the old index, starts unavailable with existing content and 
  INSERT INTO artifacts(id,project_id,kind,title,head_rev,head_revision_id,created_at,updated_at) VALUES('art_inline','fixture','markdown','Inline fixture',1,'rev_inline','2026-01-01','2026-01-01'),('art_r2','fixture','markdown','R2 fixture',1,'rev_r2','2026-01-01','2026-01-01');
  INSERT INTO revisions(id,artifact_id,project_id,rev_no,author_id,body,body_key,size,sha256,mime,created_at) VALUES('rev_inline','art_inline','fixture',1,'owner','bootstrapword',NULL,13,'${'0'.repeat(64)}','text/markdown','2026-01-01'),('rev_r2','art_r2','fixture',1,'owner',NULL,'text/fixture/art_r2/rev_r2',9,'${'1'.repeat(64)}','text/markdown','2026-01-01');`);
  assert.equal(db.prepare("SELECT count(*) AS n FROM artifact_search WHERE artifact_search MATCH 'bootstrapword'").get().n,1,'the old trigger-maintained index held the inline body');
+ const {searchStatus}=await loadWorker({'search/service.js':['searchStatus']});
+ assert.deepEqual(await searchStatus({DB:d1(db)}),{ready:false,scoped_search:false});
  db.exec(upgrade);
+ assert.deepEqual(await searchStatus({DB:d1(db)}),{ready:false,scoped_search:true});
+ assert.deepEqual(await searchStatus({DB:d1(db),SEARCH_SCOPED:"0"}),{ready:false,scoped_search:false});
  for(const old of ['search_artifact_insert','search_artifact_update','search_revision_insert','search_artifact_delete'])assert.equal(db.prepare('SELECT count(*) AS n FROM sqlite_master WHERE name=?').get(old).n,0,old);
  assert.match(db.prepare("SELECT sql FROM sqlite_master WHERE name='artifact_search'").get().sql,/content=''.*contentless_delete=1/s);
  assert.equal(db.prepare("SELECT count(*) AS n FROM artifact_search WHERE artifact_search MATCH 'bootstrapword'").get().n,0);
@@ -82,12 +86,19 @@ test('signed cursors reject payload edits, expiry, other bindings and signing-ke
 
 test('MCP initialize/ping/unrelated calls bypass search; catalogs use only the singleton flag and tolerate search outages',async()=>{
  const ctx=createContext({});runInContext(moduleScript('packages/core/src/search/service.js'),ctx);
- const queries=[],env={DB:{prepare(query){queries.push(query);return {first:async()=>1};}}};
+ const queries=[],env={DB:{prepare(query){queries.push(query);return {first:async()=>({ready:1})};}}};
  for(const msg of [{method:'initialize'},{method:'ping'},{method:'tools/call',params:{name:'read_artifact'}},{method:'tools/call',params:{name:'save_markdown'}}]) assert.equal(await ctx.rsToolReady(env,msg),true);
  assert.deepEqual(queries,[]);
  assert.equal(await ctx.rsToolReady(env,{method:'tools/list'}),true);
  assert.equal(await ctx.rsToolReady(env,{method:'tools/call',params:{name:'search_artifacts'}}),true);
- assert.deepEqual(queries,['SELECT ready FROM artifact_search_state WHERE id=1','SELECT ready FROM artifact_search_state WHERE id=1']);
+ assert.equal(queries.length,2);
+ for (const q of queries) {
+   assert.match(q,/artifact_search_state/);
+   assert.match(q,/indexed_title FROM artifact_search_keys LIMIT 0/);
+   assert.doesNotMatch(q,/artifact_search_missing/);
+ }
+ const disabled={SEARCH_SCOPED:"0",DB:{prepare(q){assert.match(q,/SELECT ready FROM/);return {first:async()=>({ready:0})};}}};
+ assert.equal(await ctx.rsToolReady(disabled,{method:"tools/list"}),false);
  const outage={DB:{prepare(){throw Error('synthetic search-state outage');}}};
  assert.equal(await ctx.rsToolReady(outage,{method:'tools/list'}),false);
  assert.equal(await ctx.rsToolReady(outage,{method:'ping'}),true);
@@ -95,6 +106,6 @@ test('MCP initialize/ping/unrelated calls bypass search; catalogs use only the s
 
 test('owner status reads only the singleton flag, without a corpus scan',async()=>{
  const queries=[],ctx=createContext({});runInContext(moduleScript('packages/core/src/search/service.js'),ctx);
- const env={DB:{prepare(q){queries.push(q);return{first:async()=>1};}}};
- assert.equal(await ctx.rsReady(env),true);assert.deepEqual(queries,['SELECT ready FROM artifact_search_state WHERE id=1']);
+ const env={DB:{prepare(q){queries.push(q);return{first:async()=>({ready:1})};}}};
+ assert.equal(await ctx.rsReady(env),true);assert.equal(queries.length,1);assert.match(queries[0],/artifact_search_keys LIMIT 0/);
 });
