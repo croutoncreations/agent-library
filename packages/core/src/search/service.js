@@ -1,3 +1,4 @@
+import { passage } from "./passages.js";
 import { getTextPrefix, mapContent } from "../content-store.js";
 import { appOrigin, artifactWebUrl, previewWebUrl } from "../links.js";
 import { appConnectEnabled, db, rtReadAuthzSql } from "../service.js";
@@ -10,6 +11,8 @@ const RS_SCHEMA = { type: "object", additionalProperties: false, required: ["que
   query: { type: "string", minLength: 1, maxLength: 200 },
   project_ids: { type: "array", maxItems: 20, items: { type: "string", maxLength: 110, description: "Project IDs or paths (workspace/project)" } },
   kind: { type: "string", enum: ["markdown", "html", "json", "csv", "binary"] },
+  artifact_id: {type:"string",description:"Retrieve source evidence for one result. Repeat its query and mode, supply one project_ids entry, artifact_id, revision and sha256. Follow next_cursor for more bytes."},
+  revision: {type:"integer",minimum:1}, sha256: {type:"string",pattern:"^[a-f0-9]{64}$"},
   match_mode: { type:"string", enum:["all","phrase","title"], description:"all requires every expanded term. phrase matches contiguous tokens without expansion. title equals the stored title including case and punctuation. Omit for ranked search with fallback." },
   projection: { type:"string", enum:["metadata","details"], description:"metadata skips excerpts and body reads. details includes the folder path and excerpt." },
   updated_after: { type: "string" }, updated_before: { type: "string" },
@@ -19,7 +22,8 @@ function rsQuery(params) {
   const out = {};
   for (const [k, v] of params) {
     if (!(k in RS_SCHEMA.properties) || k in out) throw new HttpError(400, "invalid_input", "Unknown or repeated search parameter");
-    out[k] = k === "project_ids" ? v.split(",") : k === "limit" ? Number(v) : v;
+    if (k === "revision" && !/^[1-9]\d*$/.test(v)) rsInvalid("Invalid revision");
+    out[k] = k === "project_ids" ? v.split(",") : (k === "limit" || k === "revision") ? Number(v) : v;
   }
   return out;
 }
@@ -85,7 +89,15 @@ function rsNormalize(a) {
     dates[k] = new Date(a[k]).toISOString();
   }
   if (dates.updated_after && dates.updated_before && dates.updated_after >= dates.updated_before) rsInvalid("Invalid time range");
-  return { query, terms, project_ids: ids === null ? null : [...new Set(ids)].sort(), kind: a.kind ?? null, limit, ...dates, ...(mode ? {match_mode:mode,algorithm:1} : {}), ...(a.projection ? {projection:a.projection} : {}) };
+  let pin;
+  if (a.artifact_id !== undefined || a.revision !== undefined || a.sha256 !== undefined) {
+    if (ids?.length !== 1 || typeof a.artifact_id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(a.artifact_id) ||
+        !Number.isSafeInteger(a.revision) || a.revision < 1 || typeof a.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(a.sha256) ||
+        a.limit !== undefined || a.projection || a.kind || Object.keys(dates).length)
+      rsInvalid("Passages require a single project, artifact_id, revision and sha256 without result filters");
+    pin = {project_id:ids[0],artifact_id:a.artifact_id,revision:a.revision,sha256:a.sha256};
+  }
+  return { ...(pin ? {passage:pin,scanner:1} : {}), query, terms, project_ids: ids === null ? null : [...new Set(ids)].sort(), kind: a.kind ?? null, limit, ...dates, ...(mode ? {match_mode:mode,algorithm:1} : {}), ...(a.projection ? {projection:a.projection} : {}) };
 }
 // The installation-local signing key lives only in D1; pagination consumes no OAuth KV operations.
 async function rsSearchState(env) {
@@ -212,6 +224,8 @@ async function searchArtifacts(ctx, args, transport = "api") {
   const metadata = a.projection === "metadata";
   const exactTitle = a.match_mode === "title", ordered = a.match_mode === "phrase";
   const forms = a.terms.map((t, i) => ordered ? {exact:t,prefixes:[]} : rsForms(t, i === a.terms.length - 1));
+  if (a.passage) return passage(ctx,a,forms,scope,kinds,resume?.after,
+    after => rsCursorEncode(searchState.cursor_key,binding,after,"all"));
   const groups = ordered ? [rsPhrase(a.terms.join(" "))] : forms.map(rsGroup);
   // Materialize permitted projects once per statement. Health and candidates share
   // the same live authorization, kind and time filters, even on the fallback pass.

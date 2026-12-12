@@ -554,3 +554,128 @@ test('judged lexical retrieval by task family across a synthetic project',async(
   }
   console.log('SEARCH_JUDGMENTS',JSON.stringify(totals));
 });
+
+test('passage retrieval verifies byte ranges, continuations, live grants and pinned heads',async()=>{
+  const project_ids='search-notes';
+  const source='😀 café go go home '+ ' '.repeat(131072-Buffer.byteLength('😀 café go go home ')-8)+'red red blue 🍏 lateidentifier';
+  const artifact_id=await create(project_ids,'Passage fixture',source);
+  const pin={project_ids,artifact_id,revision:1,sha256:sha256(source)};
+  const call=async(query,extra={})=>search({...pin,query,...extra});
+  const verify=(r,word)=>{
+    assert.equal(r.status,200,JSON.stringify(r.body));
+    assert.equal(r.body.status,'found');
+    const span=r.body.spans[0];
+    assert.equal(Buffer.from(source).subarray(span.start,span.end).toString(),span.text);
+    assert.ok(span.text.includes(word));
+    assert.ok(r.body.bytes_read<=131072);
+    if(span.start) assert.ok(span.read_cursor.startsWith('rc1.'));
+    else assert.equal(span.read_cursor,undefined);
+    assert.ok(Buffer.byteLength(JSON.stringify(r.body))<32000);
+  };
+  verify(await call('cafe go go',{match_mode:'phrase'}),'café go go');
+  const separated=await call('cafe lateidentifier',{match_mode:'all'});
+  assert.equal(separated.body.status,'continue');
+  assert.equal(separated.body.spans.length,1);
+  verify(await call('cafe lateidentifier',{match_mode:'all',cursor:separated.body.next_cursor}),'lateidentifier');
+  const first=await call('red red blue',{match_mode:'phrase'});
+  assert.equal(first.status,200,JSON.stringify(first.body));
+  assert.equal(first.body.status,'continue');
+  const cursor=first.body.next_cursor;
+  assert.ok(cursor);
+  assert.equal((await call('red blue',{match_mode:'phrase',cursor})).status,400);
+  assert.equal((await call('red red blue',{match_mode:'phrase',cursor:cursor+'a'})).status,400);
+  verify(await call('red red blue',{match_mode:'phrase',cursor}),'red red blue');
+  const late=await call('lateid');
+  verify(await call('lateid',{cursor:late.body.next_cursor}),'lateidentifier');
+  const miss=await call('red go',{match_mode:'phrase'});
+  assert.equal(miss.body.status,'continue');
+  const terminal=await call('red go',{match_mode:'phrase',cursor:miss.body.next_cursor});
+  assert.equal(terminal.body.status,'no_verified_span');
+  assert.deepEqual(terminal.body.spans,[]);
+  assert.equal((await call(Array.from({length:32},(_,i)=>'w'+i).join(' '))).status,400);
+  assert.equal((await call('passage fixture',{match_mode:'title'})).body.status,'no_verified_span');
+  const path=(await sql("SELECT w.handle || '/' || p.slug AS path FROM projects p JOIN workspaces w ON w.id=p.workspace_id WHERE p.id='search-notes'"))[0].results[0].path;
+  verify(await call('cafe',{project_ids:path}),'café');
+  assert.equal((await call('Passage fixture',{match_mode:'title'})).body.status,'title_only');
+  assert.equal((await call('red',{project_ids:'search-private'})).status,404);
+  assert.equal((await call('red',{sha256:'f'.repeat(64)})).status,409);
+  const client=await server.connectMcpAgent({[project_ids]:'read'},{clientName:'citation fixture'});
+  try {
+    const args={...pin,query:'lateid',project_ids:[project_ids]};
+    const other=await create('search-private','Hidden citation','restricted text');
+    const denied=await client.call('search_artifacts',{...args,project_ids:['search-private'],artifact_id:other,sha256:sha256('restricted text')});
+    assert.equal(denied.data.error.status,404);
+    const page=await client.call('search_artifacts',args);
+    assert.equal(page.isError,false,JSON.stringify(page.data));
+    assert.ok(page.data.next_cursor);
+    assert.equal((await call('lateid',{cursor:page.data.next_cursor})).status,400);
+    const conn=(await sql("SELECT id FROM oauth_connections WHERE client_name='citation fixture'"))[0].results[0];
+    assert.ok(conn);
+    assert.equal((await owner.req('POST','/api/connections/'+conn.id+'/revoke',{})).status,200);
+    const revoked=await client.call('search_artifacts',{...args,cursor:page.data.next_cursor});
+    assert.equal(revoked.status,401);
+    assert.ok(!JSON.stringify(revoked.data).includes('lateidentifier'));
+  } finally {await client.close?.();}
+  assert.equal((await owner.req('PUT','/api/projects/'+project_ids+'/artifacts/'+artifact_id,{expected_revision:1,body:'new head'})).status,200);
+  assert.equal((await call('lateid',{cursor:late.body.next_cursor})).status,409);
+});
+
+test('passage parity with FTS across split UTF-8, prefixes, stems and late identifiers',async()=>{
+  const project_ids='search-planning';
+  const source='Start of fixture. '+'é'.repeat(10)+' '+ ' '.repeat(40000)+'ticket8842 mango planning 東京 cold café '+ ' '.repeat(90970)+'🍏 endtoken';
+  const artifact_id=await create(project_ids,'Evidence parity',source);
+  const pin={project_ids,artifact_id,revision:1,sha256:sha256(source)};
+  for(const query of ['ticket8842','mang','planned','東京','cafe','cold cafe','endtoken']){
+    const mode=query.includes(' ')?{match_mode:'phrase'}:{};
+    const hits=await search({project_ids,query,...mode});
+    assert.ok(hits.body.results.some(r=>r.artifact_id===artifact_id),query);
+    const evidence=await search({...pin,query,...mode});
+    assert.equal(evidence.body.status,'found',query);
+    const span=evidence.body.spans[0];
+    assert.equal(Buffer.from(source).subarray(span.start,span.end).toString(),span.text);
+    assert.ok(span.read_cursor.startsWith('rc1.'));
+  }
+  const head=' '.repeat(131071)+'🍏 café boundary';
+  const split=await create(project_ids,'Split byte',head);
+  const args={project_ids,query:'cafe boundary',match_mode:'phrase',artifact_id:split,revision:1,sha256:sha256(head)};
+  const first=await search(args);
+  assert.equal(first.body.status,'continue');
+  const last=await search({...args,cursor:first.body.next_cursor});
+  assert.equal(last.body.status,'found');
+  const span=last.body.spans[0];
+  assert.equal(Buffer.from(head).subarray(span.start,span.end).toString(),span.text);
+  assert.ok(span.text.includes('café boundary'));
+});
+
+test('passage scanning reports oversized phrases and exhausts only the indexed prefix',async()=>{
+  const project_ids='search-private';
+  for(const [body,query,expected] of [
+    ['red'+' '.repeat(131070)+'blue','red blue','span_too_large'],
+    [' '.repeat(1048576)+'unindexed','unindexed','prefix_exhausted']
+  ]){
+    const pin={project_ids,query,artifact_id:await create(project_ids,'Bounded scan',body),revision:1,sha256:sha256(body),match_mode:'phrase'};
+    let cursor, calls=0, r;
+    do {
+      r=await search({...pin,...(cursor?{cursor}:{})});
+      assert.equal(r.status,200,JSON.stringify(r.body));
+      assert.ok(++calls<=10);
+      assert.ok(r.body.bytes_read<=131072);
+      assert.deepEqual(r.body.spans,[]);
+      cursor=r.body.next_cursor;
+    } while(cursor);
+    assert.equal(r.body.status,expected);
+    assert.equal(r.body.unsearched_tail,expected==='prefix_exhausted');
+  }
+});
+
+test('an unrelated long token cannot fabricate oversized evidence or hide partial results',async()=>{
+  const project_ids='search-notes',body='x'.repeat(200000)+' hello';
+  const pin={project_ids,artifact_id:await create(project_ids,'Long token',body),revision:1,sha256:sha256(body),match_mode:'all'};
+  for(const [query,status] of [['missing','no_verified_span'],['hello world','partial'],['xxxx','span_too_large']]){
+    const first=await search({...pin,query});
+    assert.equal(first.body.status,'continue');
+    const last=await search({...pin,query,cursor:first.body.next_cursor});
+    assert.equal(last.body.status,status);
+    assert.equal(last.body.spans.length,Number(status==='partial'));
+  }
+});

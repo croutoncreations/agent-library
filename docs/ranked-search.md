@@ -100,3 +100,13 @@ Leave `match_mode` out for the existing ranking, automatic fallback and cursor c
 * `title` compares the supplied string to the stored title with SQLite BINARY equality, preserving case, spacing, Unicode representation, punctuation and extensions. This includes punctuation-only titles up to the usual 200-character query limit. Apply migration 0045 for the scoped title index before upgrading. No FTS expression is parsed.
 
 The synthetic judgments in test/ranked-search.test.mjs cover 73 tasks. Top-1 accuracy and recall@5 were identical for each family. Both expanded modes scored 13/14 (the existing stemmer misses “payments” against “Payment”), phrases 14/14, unique titles 12/12 and deliberately low-overlap paraphrases 0/14. Five negative phrase queries all returned empty. Keep paraphrase recall separate in a later semantic pilot. These small controlled fixtures do not estimate user success rates.
+
+### Cite a selected result
+
+Call search_artifacts again with the same query and match_mode and exactly one project_ids entry. Copy artifact_id, revision and sha256 from the hit. Omit limit, projection, dates and kind. HTTP accepts the same parameters on both search routes. Passage retrieval is optional. No source text is fetched during metadata-only discovery.
+
+A response identifies the pinned head and returns spans of source text including nearby context. Each span has UTF-8 byte offsets [start,end), matched query terms, and a read_cursor for the pinned chunk reader when start is positive. When the span starts at byte zero, request the first chunk with the pinned revision. These read cursors are separate from signed search pagination. Never render source as trusted HTML.
+
+* A call reads at most 128 KiB. For continue, keep the spans and pass next_cursor with the identical request. Boundary overlap counts toward that limit. Found means the accumulated spans cover the terms. Only phrase mode verifies adjacency. Partial means only some query terms were verified, including possible fallback hits.
+* No_verified_span means no source evidence was verified. Prefix_exhausted means there is an unsearched tail. Title_only and unavailable have no body evidence. For unusually long tokens or phrases the scanner may flag oversized or return span_too_large. Never cite an unverified term. A stale head returns 409, so restart discovery. Lost access requires a fresh grant.
+* Evidence is limited to verified indexed bytes. Pagination rechecks access and head state on every call. The scan uses the index tokenizer and binds the scanner version, caller, grant, query, mode and pinned identity into the signed continuation.
