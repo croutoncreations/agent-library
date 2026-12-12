@@ -28,11 +28,18 @@ test("real search across two synthetic workspaces records scope, ranking, eviden
     assert.equal(row.lateEvidence, false);
     assert.equal(row.legacyGate, 503);
     assert.deepEqual(row.rebuilding, row.distribution === "alone" ? ["visible"] : []);
-    for (const plan of [row.plans.implicit, row.plans.explicit]) {
+    for (const scope of ["explicit","implicit"]) for (const shape of ["plain","fallback","cursor"]) {
+      const plan = row.plans[scope+"-"+shape];
+      assert.ok(plan, scope+"-"+shape);
+      const probe = plan.slice(plan.indexOf("MATERIALIZE health"), plan.indexOf("SCAN health"));
+      assert.ok(probe.some(line => /SEARCH a USING INDEX .*\(id=/.test(line)), probe.join("\n"));
       assert.ok(plan.some(line => /SEARCH a USING INDEX .*project_id=/.test(line)));
-      assert.ok(plan.some(line => /SEARCH a USING INDEX .*\(id=/.test(line)));
       assert.ok(plan.some(line => /SEARCH k USING INDEX .*artifact_id=/.test(line)));
-      assert.ok(!plan.some(line => /^SCAN (a|k|r)\b/.test(line)), plan.join("\n"));
+      for (const line of plan) {
+        assert.doesNotMatch(line, /^MATERIALIZE m\b/);
+        if (line.startsWith("SCAN ")) assert.match(line,
+          /^SCAN (?:(?:p|allowed|health|status|choice|page)\b|\(subquery-\d+\)|(?:json_each|s|artifact_search) (?:EXISTS )?VIRTUAL TABLE INDEX)/);
+      }
     }
     assert.equal(row.afterGap, row.distribution === "alone" ? 503 : 200);
   }

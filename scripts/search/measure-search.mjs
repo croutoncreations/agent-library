@@ -46,8 +46,11 @@ async function scenario(search, distribution, visible, unrelated, samples) {
     const sqlite = db.prepare("SELECT sqlite_version() AS version").get().version;
     const DB = { prepare(sql) {
       const scope = sql.includes("p.id IN") ? "explicit" : "implicit";
-      if (!plans[scope] && sql.includes("health AS MATERIALIZED")) {
-        plans[scope] = db.prepare("EXPLAIN QUERY PLAN " + sql).all().map(r => r.detail);
+      const shape = sql.includes("CASE WHEN EXISTS(SELECT 1 FROM artifact_search s") ? "fallback" :
+        sql.includes("WHERE score <") ? "cursor" : "plain";
+      const key = scope + "-" + shape;
+      if (!plans[key] && sql.includes("health AS MATERIALIZED")) {
+        plans[key] = db.prepare("EXPLAIN QUERY PLAN " + sql).all().map(r => r.detail);
       }
       const stmt = db.prepare(sql);
       const bound = (...args) => ({
@@ -70,6 +73,10 @@ async function scenario(search, distribution, visible, unrelated, samples) {
     const neighborHits = (await search(ctx, {query:"neighboronly"})).results.length;
     const explicitNeighbor = await search(ctx, {query:"neighboronly", project_ids:["neighbor"]})
       .then(() => 200, err => { if (err.code !== "not_found") throw err; return err.status; });
+    // Exercise the implicit forms outside the timed loop too.
+    const broad = await search(ctx, {query:"deployment absentword", limit:10});
+    if (!broad.next_cursor) throw new Error("Expected an implicit fallback cursor");
+    await search(ctx, {query:"deployment absentword", limit:10, cursor:broad.next_cursor});
     const tasks = [];
     let cursor, earlyEvidence, openingPreview, lateEvidence;
     for (const [name, query] of [["rare","raretoken"], ["prefix","depl"], ["next-page","depl"],
