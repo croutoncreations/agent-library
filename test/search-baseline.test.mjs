@@ -26,6 +26,7 @@ test("real search across two synthetic workspaces records scope, ranking, eviden
     assert.equal(row.earlyEvidence, true);
     assert.equal(row.openingPreview, true);
     assert.equal(row.lateEvidence, false);
+    assert.deepEqual(row.warnings, [row.distribution === "alone", row.distribution !== "other-workspace"]);
     assert.equal(row.legacyGate, 503);
     assert.deepEqual(row.rebuilding, row.distribution === "alone" ? ["visible"] : []);
     for (const scope of ["explicit","implicit"]) for (const shape of ["plain","fallback","cursor"]) {

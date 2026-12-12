@@ -35,10 +35,11 @@ test('upgrade drops the old index, starts unavailable with existing content and 
  assert.equal(db.prepare("SELECT count(*) AS n FROM artifact_search WHERE artifact_search MATCH 'bootstrapword'").get().n,0);
  assert.equal(db.prepare('SELECT ready FROM artifact_search_state').get().ready,0);
  assert.equal(db.prepare('SELECT count(*) AS n FROM artifact_search_missing').get().n,2);
+ for(const m of migrations.filter(x=>x.name>'0031_search_contentless.sql'))db.exec(m.sql);
  const key=db.prepare('SELECT cursor_key FROM artifact_search_state').get().cursor_key;
  const objects=new Map([['text/fixture/art_r2/rev_r2',new TextEncoder().encode('r2rebuilt')]]);
  const BLOBS={async get(k,o){let b=objects.get(k);if(!b)return null;if(o?.range)b=b.slice(o.range.offset,o.range.offset+o.range.length);return{async arrayBuffer(){return b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);}};}};
- const lib=await loadWorker({'search/indexing.js':['rebuildSearchIndex']});
+ const lib=await loadWorker({'search/indexing.js':['rebuildSearchIndex'],'search/service.js':['searchArtifacts']});
  const env={DB:d1(db),BLOBS};
  assert.deepEqual(await lib.rebuildSearchIndex(env,{limit:1}),{processed:1,failed:0,ready:false});
  assert.equal(db.prepare('SELECT ready FROM artifact_search_state').get().ready,0);
@@ -57,12 +58,57 @@ test('upgrade drops the old index, starts unavailable with existing content and 
  try{assert.deepEqual(await lib.rebuildSearchIndex(env),{processed:1,failed:0,ready:true});}finally{console.error=logged;}
  assert.equal(db.prepare("SELECT count(*) AS n FROM artifact_search WHERE artifact_search MATCH 'renamed'").get().n,1);
  assert.equal(db.prepare("SELECT count(*) AS n FROM artifact_search WHERE artifact_search MATCH 'r2rebuilt'").get().n,0);
+ const ctx={env,principal:{id:'owner',kind:'human'}};
+ const details=query=>lib.searchArtifacts(ctx,{query,projection:'details'});
+ const degraded=await details('renamed');
+ assert.equal(degraded.incomplete_body,true);
+ const stranger=await lib.searchArtifacts({...ctx,principal:{id:'elsewhere',kind:'human'}},{query:'renamed',projection:'metadata'});
+ assert.equal(stranger.incomplete_body,false);
+ assert.deepEqual(stranger.results,[]);
+ assert.equal((await lib.searchArtifacts(ctx,{query:'renamed',projection:'metadata',kind:'html'})).incomplete_body,false);
+ assert.equal('incomplete_body' in await lib.searchArtifacts(ctx,{query:'renamed'}),false);
+ assert.equal(degraded.results[0].coverage,'unavailable');
+ assert.equal(degraded.results[0].indexed_body,false);
+ assert.equal(degraded.results[0].indexed_bytes,0);
+ assert.equal((await details('nomatch')).incomplete_body,true);
+ assert.equal((await lib.rebuildSearchIndex(env)).processed,0,'degraded source has a retry delay');
+ objects.set('text/fixture/art_r2/rev_r2',new TextEncoder().encode('r2rebuilt'));
+ db.exec("UPDATE artifact_search_keys SET retry_at=0 WHERE artifact_id='art_r2'");
+ assert.equal((await lib.rebuildSearchIndex(env)).processed,1);
+ const repaired=await details('r2rebuilt');
+ assert.equal(repaired.incomplete_body,false);
+ assert.equal(repaired.results[0].coverage,'full');
+ assert.equal(repaired.results[0].indexed_bytes,9);
+ assert.equal(repaired.results[0].excerpt_origin,'match');
+ // Simulate an older writer changing index identity without tracking coverage.
+ db.exec("UPDATE artifact_search_keys SET revision_id=revision_id, indexed_title=indexed_title WHERE artifact_id='art_r2'");
+ assert.equal((await details('renamed')).results[0].coverage,'unknown');
+ assert.equal((await lib.rebuildSearchIndex(env)).processed,1);
+ assert.equal((await details('renamed')).results[0].coverage,'full');
  // Any other read failure leaves the document missing for the next run.
  db.exec("UPDATE artifacts SET title='Renamed again' WHERE id='art_r2'");
  const broken={DB:env.DB,BLOBS:{async get(){throw new Error('synthetic R2 outage');}}};
  console.error=()=>{};
  try{assert.deepEqual(await lib.rebuildSearchIndex(broken),{processed:1,failed:1,ready:true});}finally{console.error=logged;}
  assert.equal(db.prepare('SELECT count(*) AS n FROM artifact_search_missing').get().n,1,'still reported, so searches answer 503 rather than a gap');
+ assert.equal((await lib.rebuildSearchIndex(env)).processed,0,'transient failures back off too');
+ db.exec("UPDATE artifact_search_keys SET indexed_title=NULL WHERE artifact_id='art_inline'");
+ assert.equal((await lib.rebuildSearchIndex(env,{limit:1})).processed,1,'fresh gap is not blocked by delayed failure');
+ assert.equal(db.prepare('SELECT id FROM artifact_search_missing').get().id,'art_r2');
+ db.exec("UPDATE artifact_search_keys SET retry_at=0 WHERE artifact_id='art_r2'");
+ assert.equal((await lib.rebuildSearchIndex(env)).processed,1);
+ const prefix="a ".repeat(524287)+"a"+"😀";
+ objects.set("text/fixture/art_r2/rev_r2",new TextEncoder().encode(prefix));
+ db.exec("UPDATE revisions SET size=1048579 WHERE id='rev_r2'; UPDATE artifact_search_keys SET indexed_bytes=NULL WHERE artifact_id='art_r2'");
+ assert.equal((await lib.rebuildSearchIndex(env)).failed,0);
+ const truncated=(await details("renamed")).results[0];
+ assert.equal(truncated.coverage,'prefix');
+ assert.equal(truncated.indexed_bytes,1048575);
+ assert.equal(truncated.excerpt_origin,'opening');
+ objects.set('text/fixture/art_r2/rev_r2',new Uint8Array([255]));
+ db.exec("UPDATE revisions SET size=1 WHERE id='rev_r2'; UPDATE artifact_search_keys SET indexed_bytes=NULL WHERE artifact_id='art_r2'");
+ assert.equal((await lib.rebuildSearchIndex(env)).failed,0);
+ assert.equal((await details("renamed")).results[0].coverage,'unavailable');
  db.close();
 });
 

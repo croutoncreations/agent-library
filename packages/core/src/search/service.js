@@ -138,7 +138,7 @@ const RS_EXCERPT_TOKENS = 40;
  * text, +100 elsewhere; 1000 per distinct word in the window, 1 per repeat), computed in linear time over a bounded
  * prefix. Matches beyond the prefix are not seen; then the excerpt is the start of the text, as for a title-only hit.
  */
-function rsExcerpt(source, terms, prefixes = []) {
+function rsExcerpt(source, terms, prefixes = [], info = null) {
   // SQL substr() counts characters; a UTF-16 length within the prefix already means at most that many characters.
   const chars = source.length <= RS_EXCERPT_PREFIX_CHARS ? null : Array.from(source);
   const complete = !chars || chars.length <= RS_EXCERPT_PREFIX_CHARS;
@@ -187,6 +187,7 @@ function rsExcerpt(source, terms, prefixes = []) {
   const endToken = start + W - 1;
   let out = start > 0 ? " … " + text.slice(tokens[start].start) : text;
   const cut = (start > 0 ? " … ".length - tokens[start].start : 0);
+  if (info) info.match = inst.some(([i]) => i >= start && i <= endToken && tokens[i].end + cut <= 500);
   if (complete && endToken >= n - 1) return out.slice(0, 500);
   const last = tokens[Math.min(endToken, n - 1)];
   if (!last) return ""; // no complete word in the prefix: the caller shows the title
@@ -204,7 +205,7 @@ async function searchArtifacts(ctx, args, transport = "api") {
   if (a.kind && !kinds.includes(a.kind)) rsInvalid("kind is unavailable on this connection");
   const binding = await sha256Hex(JSON.stringify([ctx.principal.id, ctx.grant?.id ?? null, !!ctx.oauthConnection, !!ctx.apiCredential, kinds, a]));
   const resume = args.cursor === undefined ? null : await rsCursorDecode(searchState.cursor_key,binding,args.cursor);
-  if (a.project_ids?.length === 0) return { results: [], has_more: false, next_cursor: null, match: "all" };
+  if (a.project_ids?.length === 0) return { results: [], ...(a.projection ? {incomplete_body:false} : {}), has_more: false, next_cursor: null, match: "all" };
   const metadata = a.projection === "metadata";
   const forms = a.terms.map((t, i) => rsForms(t, i === a.terms.length - 1)), groups = forms.map(rsGroup);
   // Materialize permitted projects once per statement. Health and candidates share
@@ -224,17 +225,24 @@ async function searchArtifacts(ctx, args, transport = "api") {
   const eligible = filters.join(" AND ");
   // Probe from artifacts_project into the migration's view by primary key. A bounded
   // sample of both sets lets the caller narrow explicitly without inferring health.
+  // Single pass per allowed project. A gap takes precedence over a warning.
+  const severity = a.projection ? `coalesce((SELECT max(CASE
+      WHEN EXISTS(SELECT 1 FROM artifact_search_missing m WHERE m.id=a.id) THEN 2
+      WHEN a.kind<>'binary' AND EXISTS(SELECT 1 FROM artifact_search_keys k INDEXED BY search_unverified
+        WHERE k.artifact_id=a.id AND (k.indexed_bytes IS NULL OR k.indexed_bytes<0)) THEN 1
+      ELSE 0 END) FROM artifacts a WHERE a.project_id=p.id AND ${eligible}),0)`
+    : `2 * EXISTS(SELECT 1 FROM artifacts a WHERE a.project_id=p.id AND ${eligible}
+        AND EXISTS(SELECT 1 FROM artifact_search_missing m WHERE m.id=a.id))`;
+  let incompleteBody = false;
   const health = `allowed AS MATERIALIZED (
       SELECT p.id,p.title FROM projects p WHERE ${projects.join(" AND ")}
     ), health AS MATERIALIZED (
-      SELECT p.id, EXISTS(SELECT 1 FROM artifacts a
-        WHERE a.project_id=p.id AND ${eligible}
-        AND EXISTS(SELECT 1 FROM artifact_search_missing m WHERE m.id=a.id)) AS gap
+      SELECT p.id, ${severity} AS severity
       FROM allowed p
     ), status AS MATERIALIZED (
-      SELECT count(*) AS permitted, coalesce(sum(gap),0) AS gaps,
-        (SELECT json_group_array(id) FROM (SELECT id FROM health WHERE gap=1 ORDER BY id LIMIT 20)) AS rebuilding,
-        (SELECT json_group_array(id) FROM (SELECT id FROM health WHERE gap=0 ORDER BY id LIMIT 20)) AS healthy
+      SELECT max(severity=1) AS incomplete, count(*) AS permitted, coalesce(sum(severity=2),0) AS gaps,
+        (SELECT json_group_array(id) FROM (SELECT id FROM health WHERE severity=2 ORDER BY id LIMIT 20)) AS rebuilding,
+        (SELECT json_group_array(id) FROM (SELECT id FROM health WHERE severity<2 ORDER BY id LIMIT 20)) AS healthy
       FROM health
     )`;
   // Scores use only each document's own title and text (whether a word or the phrase occurs), never statistics over the
@@ -259,7 +267,7 @@ async function searchArtifacts(ctx, args, transport = "api") {
     const sql = `WITH ${health}, choice AS MATERIALIZED (
       SELECT ${choice} AS mode FROM status WHERE gaps=0 ${a.project_ids ? "AND permitted=" + a.project_ids.length : ""}
     ), hits AS (
-    SELECT a.id, a.project_id, p.title AS project_title, a.title, a.folder, a.kind, a.updated_at, r.rev_no, r.sha256, r.mime, r.id AS revision_id,
+    SELECT a.id, a.project_id, p.title AS project_title, a.title, a.folder, a.kind, a.updated_at, r.rev_no, r.sha256, r.mime, r.size, k.indexed_bytes, r.id AS revision_id,
       choice.mode, (${inTitle}) AS title_words, CASE WHEN choice.mode='all' THEN ${a.terms.length} ELSE ${matched} END AS matched_words,
       ${phrase} AS phrase_bonus
     FROM choice CROSS JOIN ${source}
@@ -271,7 +279,7 @@ async function searchArtifacts(ctx, args, transport = "api") {
     ORDER BY score DESC, updated_at DESC, id ASC LIMIT ?)
   -- The index holds no text. Only the returned page reads (below) a bounded prefix of its current text for the excerpt:
   -- legacy inline bodies here, R2 text by a ranged read.
-  SELECT status.permitted, status.gaps, CASE WHEN status.gaps THEN status.rebuilding END AS rebuilding,
+  SELECT status.incomplete, status.permitted, status.gaps, CASE WHEN status.gaps THEN status.rebuilding END AS rebuilding,
     CASE WHEN status.gaps THEN status.healthy END AS healthy, page.*${metadata ? "" : `, rv.body_key, CASE WHEN rv.body_key IS NULL AND page.kind<>'binary' THEN substr(rv.body,1,${RS_EXCERPT_PREFIX_CHARS + 1}) END AS inline_prefix`}
     FROM status LEFT JOIN page ON TRUE ${metadata ? "" : "LEFT JOIN revisions rv ON rv.id=page.revision_id"} ORDER BY page.score DESC, page.updated_at DESC, page.id ASC`;
     const tail = after ? [after[0], after[0], after[1], after[1], after[2]] : [];
@@ -290,6 +298,7 @@ async function searchArtifacts(ctx, args, transport = "api") {
       }
       throw new HttpError(503, "search_initializing", "Search is rebuilding in this scope. Retry later or choose a ready project.", details);
     }
+    incompleteBody = !!state.incomplete;
     return state.id == null ? [] : rows;
   };
   const rows = await run(resume?.mode ?? "all", resume?.after ?? null);
@@ -298,24 +307,34 @@ async function searchArtifacts(ctx, args, transport = "api") {
   const page = rows.slice(0, a.limit);
   // Excerpt sources: at most one ranged R2 read per R2-backed result, a few at a time. A missing object shows the title.
   const sources = metadata ? [] : await mapContent(page, async (r) => {
-    if (r.kind === "binary") return "";
+    if (r.kind === "binary" || r.indexed_bytes === -1) return "";
     if (!r.body_key) return r.inline_prefix ?? "";
     try { return await getTextPrefix(ctx.env, { body_key: r.body_key }, RS_EXCERPT_PREFIX_CHARS + 1); }
-    catch (error) { if (error?.code === "blob_missing") return ""; throw error; }
+    catch (error) { if (error?.code === "blob_missing") return null; throw error; }
   });
-  const results = page.map((r, n) => ({
+  const results = page.map((r, n) => {
+    const binary = r.kind === "binary", info = { match:false };
+    const coverage = binary ? "title_only" : r.indexed_bytes == null ? "unknown" :
+      r.indexed_bytes < 0 ? "unavailable" : r.indexed_bytes < r.size ? "prefix" : "full";
+    const excerpt = metadata || binary ? "" : rsExcerpt(sources[n] ?? "", a.terms, a.terms.map((t, i) => [t, forms[i].prefixes]), info);
+    const originLabel = sources[n] === null || coverage === "unavailable" ? "unavailable" :
+      !excerpt ? "title" : info.match ? "match" : "opening";
+    return {
     project_id: r.project_id, project_title: r.project_title, artifact_id: r.id, title: r.title, kind: r.kind,
-    matched_field: r.matched_field, ...(a.projection ? {folder:r.folder} : {}),
-    ...(metadata ? {} : {snippet: (r.kind === "binary" ? r.title : rsExcerpt(sources[n], a.terms, a.terms.map((t, i) => [t, forms[i].prefixes])) || r.title).slice(0,500)}), indexed_body: r.kind !== "binary",
+    matched_field: r.matched_field, indexed_body: !binary && coverage !== "unavailable",
+    ...(a.projection ? {folder:r.folder, coverage, indexed_bytes:binary ? 0 : r.indexed_bytes === -1 ? 0 : r.indexed_bytes} : {}),
+    ...(metadata ? {} : {snippet:(excerpt || r.title).slice(0,500)}),
+    ...(a.projection === "details" ? {excerpt_origin:originLabel} : {}),
     revision: r.rev_no, sha256: r.sha256, updated_at: r.updated_at, ...(ctx.principal?.kind === "human" && !ctx.oauthConnection && !ctx.apiCredential ? { mime: r.mime } : {}),
     web_url: origin ? artifactWebUrl(origin,r.project_id,r.id) + "?v=" + r.rev_no : null,
     preview_url: origin ? previewWebUrl(origin,r.project_id,r.id) + "?v=" + r.rev_no : null
-  }));
+    };
+  });
   // Browser links use project paths (results are already limited to readable projects); before the size budget below.
   await addressLinks(ctx.env, { results }, new Set(results.map((r) => r.project_id)));
   const token = "x".repeat(512); // Conservative reservation for the signed cursor in both encoded copies.
   // match "some": no document had every word; these have some of them. highlight: words and word starts to mark.
-  const out = { results, has_more: rows.length > a.limit, next_cursor: null, match: mode, highlight: [...new Set(forms.flatMap((f) => [f.exact, ...f.prefixes]))] };
+  const out = { results, ...(a.projection ? {incomplete_body:incompleteBody} : {}), has_more: rows.length > a.limit, next_cursor: null, match: mode, highlight: [...new Set(forms.flatMap((f) => [f.exact, ...f.prefixes]))] };
   // Budget the complete duplicated JSON MCP envelope (including JSON escaping and the echoed ID), not just snippets.
   const wire = () => new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id: "", result: { content: [{ type: "text", text: JSON.stringify({ ...out, next_cursor: token }) }], structuredContent: { ...out, next_cursor: token }, isError: false } })).length + (ctx.rpcIdBytes ?? 1024);
   while (results.length && wire() > 65536) { results.pop(); out.has_more = true; }

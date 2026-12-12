@@ -1,10 +1,10 @@
-import { getTextPrefix, mapContent } from "../content-store.js";
+import { getTextRange, mapContent } from "../content-store.js";
 
 // The one module that writes the full-text index (artifact_search, a contentless FTS5 table; migration 0031). D1 keeps
 // only the inverted index: no title or body is stored, so a document's entries change only by inserting its complete
 // text again. Every function takes a D1 handle (not the Worker env, so the index can move to its own database) and
 // returns prepared statements for the caller to put in the SAME batch as the change that moves a current head, a title
-// or a trash state. There are no triggers. A search joins artifact_search_keys (the stable search id, plus the
+// or a trash state. A compatibility trigger clears coverage for older writers. A search joins artifact_search_keys (the stable search id, plus the
 // revision, hash and title that were indexed) and ignores any entry that no longer matches the current head, so a stale
 // entry is never returned; artifact_search_missing reports it until it is rebuilt.
 
@@ -16,7 +16,7 @@ function indexableText(text) {
   const bytes = new TextEncoder().encode(text.slice(0, INDEX_TEXT_MAX_BYTES));
   let end = Math.min(bytes.length, INDEX_TEXT_MAX_BYTES);
   while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
-  return new TextDecoder().decode(bytes.subarray(0, end));
+  return new TextDecoder("utf-8", {ignoreBOM:true}).decode(bytes.subarray(0, end));
 }
 
 // A published artifact that is not in the trash (?1 is its id): the only kind of artifact the index holds.
@@ -29,17 +29,22 @@ const IS_HEAD = "EXISTS (SELECT 1 FROM artifacts a WHERE a.id = ?1 AND a.head_re
  * at that point of the batch, the artifact's untrashed head, so a save that lost its race, or one that is not
  * authorized, leaves the previous entry in place. Put them after the statements that insert the artifact or revision.
  * @param {D1Database} db
- * @param {{ artifactId: string, revisionId: string, sha256: string, text: string }} doc
+ * @param {{ artifactId: string, revisionId: string, sha256: string, text: string|null }} doc
  */
 export function indexDocument(db, { artifactId, revisionId, sha256, text }) {
+  const indexed = indexableText(text ?? "");
+  const bytes = text === null ? -1 : new TextEncoder().encode(indexed).length;
   return [
     db.prepare(`INSERT OR IGNORE INTO artifact_search_keys (artifact_id) SELECT ?1 WHERE ${IS_HEAD}`).bind(artifactId, revisionId),
     db.prepare(`DELETE FROM artifact_search WHERE rowid = (SELECT search_id FROM artifact_search_keys WHERE artifact_id = ?1) AND ${IS_HEAD}`).bind(artifactId, revisionId),
     db.prepare(`INSERT INTO artifact_search (rowid, title, body)
       SELECT k.search_id, a.title, ?3 FROM artifacts a JOIN artifact_search_keys k ON k.artifact_id = a.id
-      WHERE a.id = ?1 AND a.head_rev > 0 AND a.trashed_at IS NULL AND a.head_revision_id = ?2`).bind(artifactId, revisionId, indexableText(text)),
-    db.prepare(`UPDATE artifact_search_keys SET revision_id = ?2, sha256 = ?3, indexed_title = (SELECT title FROM artifacts WHERE id = ?1)
-      WHERE artifact_id = ?1 AND ${IS_HEAD}`).bind(artifactId, revisionId, sha256)
+      WHERE a.id = ?1 AND a.head_rev > 0 AND a.trashed_at IS NULL AND a.head_revision_id = ?2`).bind(artifactId, revisionId, indexed),
+    db.prepare(`UPDATE artifact_search_keys SET indexed_bytes=?4, coverage_epoch=coverage_epoch+1,
+        retry_at=CASE WHEN ?4<0 THEN unixepoch()+60*(1 << min(6,failure_count)) ELSE 0 END,
+        failure_count=CASE WHEN ?4<0 THEN min(7,failure_count+1) ELSE 0 END,
+        revision_id = ?2, sha256 = ?3, indexed_title = (SELECT title FROM artifacts WHERE id = ?1)
+      WHERE artifact_id = ?1 AND ${IS_HEAD}`).bind(artifactId, revisionId, sha256, bytes)
   ];
 }
 
@@ -70,27 +75,40 @@ export function unindexMany(db, condition, params, limitParam) {
 }
 
 /**
- * The text to index for a head revision row ({ body_key, body } or a file's { blob_key }): "" for a file, and for a text
+ * The text to index for a head revision row ({ body_key, body } or a file's { blob_key }): "" for a file, and null for a text
  * object that is gone (logged), so one broken document is still found by its title and cannot stop a rebuild.
  */
 async function indexTextOf(env, row) {
   if (row.blob_key) return "";
-  try { return await getTextPrefix(env, row, INDEX_TEXT_MAX_BYTES); }
+  try {
+    if (!row.body_key) return row.body ?? "";
+    const bytes = await getTextRange(env, row, 0, INDEX_TEXT_MAX_BYTES);
+    if (bytes.length !== Math.min(row.size, INDEX_TEXT_MAX_BYTES)) {
+      console.error(JSON.stringify({ event:"search_index_length_mismatch" }));
+      return null;
+    }
+    try {
+      return new TextDecoder("utf-8", {ignoreBOM:true, fatal:true}).decode(bytes, {stream:row.size > bytes.length});
+    } catch {
+      console.error(JSON.stringify({ event:"search_index_invalid_utf8" }));
+      return null;
+    }
+  }
   catch (error) {
     if (error?.code !== "blob_missing") throw error;
     console.error(JSON.stringify({ event: "search_index_text_missing" }));
-    return "";
+    return null;
   }
 }
 
 // Inline (legacy) bodies are cut in SQL, so a 10 MiB legacy body is not read into the Worker for a 1 MiB index.
-const HEAD_TEXT_SQL = `r.blob_key, r.body_key, CASE WHEN r.body_key IS NULL THEN substr(r.body, 1, ${INDEX_TEXT_MAX_BYTES}) END AS body`;
+const HEAD_TEXT_SQL = `r.size, r.blob_key, r.body_key, CASE WHEN r.body_key IS NULL THEN substr(r.body, 1, ${INDEX_TEXT_MAX_BYTES}) END AS body`;
 
 /**
  * The indexed text of an artifact's current head (trashed or not), for a change that is not a new version (a title or
  * trash change: an artifact leaving the trash is read before it is back in it). The statements from indexDocument are
  * gated on this head, so a head that moves meanwhile makes them no-ops.
- * @returns {Promise<{ revisionId: string, sha256: string, text: string, trashed: boolean } | null>} null when it has no head
+ * @returns {Promise<{ revisionId: string, sha256: string, text: string|null, trashed: boolean } | null>} null when it has no head
  */
 export async function headIndexInput(env, artifactId) {
   const row = await env.DB.prepare(`SELECT r.id AS revision_id, r.sha256, a.trashed_at, ${HEAD_TEXT_SQL}
@@ -119,22 +137,53 @@ export async function repairIfStale(env, artifactId) {
   }
 }
 
-/**
- * Bootstrap and repair (cron, every run): re-index up to `limit` documents the completeness probe reports
- * missing or stale, then mark search ready once none is (the probe is the same metadata-only scan every search runs). After migration 0031 every existing document is missing, so
- * repeated runs rebuild the whole index from R2 (or legacy inline) text. Safe to repeat and to run concurrently: each
- * document is one atomic batch. A text object that is gone is indexed by title only; any other failure leaves the document missing for the next run. The limit keeps a run
- * within a Free plan Worker's 50 subrequests (a read and a batch per document, at most one R2 read each).
- * @returns {Promise<{ processed: number, failed: number, ready: boolean }>}
- */
+// Prioritize gaps over legacy reconciliation. Within each class rotate after the
+// last attempt, including failures. At most 15 MiB of index input per tick and
+// three subrequests per head (lookup, optional object, batch) plus three fixed.
 export async function rebuildSearchIndex(env, { limit = 15 } = {}) {
-  const rows = (await env.DB.prepare("SELECT id FROM artifact_search_missing LIMIT ?").bind(limit).all()).results;
-  let failed = 0;
+  const db = env.DB;
+  // Seek in two disjoint halves of each queue. Only the existing missing
+  // view must inspect healthy rows. Never materialize the entire backlog.
+  const gaps = op => `SELECT m.id,1 AS gap FROM artifact_search_missing m
+    LEFT JOIN artifact_search_keys k ON k.artifact_id=m.id
+    WHERE m.artifact_rowid ${op} (SELECT repair_cursor FROM artifact_search_state WHERE id=1)
+      AND coalesce(k.retry_at,0)<=unixepoch() ORDER BY m.artifact_rowid LIMIT 60`;
+  const unknown = op => `SELECT k.artifact_id AS id,0 AS gap FROM artifact_search_keys k INDEXED BY search_unverified
+    CROSS JOIN artifacts a ON a.id=k.artifact_id
+    WHERE (k.indexed_bytes IS NULL OR k.indexed_bytes<0) AND k.retry_at<=unixepoch()
+      AND k.artifact_id ${op} (SELECT coverage_cursor FROM artifact_search_state WHERE id=1)
+      AND a.head_rev>0 AND a.trashed_at IS NULL
+      AND (a.generation_id IS NULL OR EXISTS(SELECT 1 FROM publisher_generations pg
+        WHERE pg.id=a.generation_id AND pg.publisher_id=a.publisher_id AND pg.state='committed'))
+    ORDER BY k.artifact_id LIMIT 60`;
+  const rows = (await db.prepare(`WITH candidates AS MATERIALIZED (
+    SELECT * FROM (${gaps(">")}) UNION ALL SELECT * FROM (${gaps("<=")})
+    UNION ALL SELECT * FROM (${unknown(">")}) UNION ALL SELECT * FROM (${unknown("<=")})
+  ), pending AS (
+    SELECT a.id,a.project_id,a.rowid AS pos,a.head_revision_id AS rev,a.title,max(c.gap) AS gap
+    FROM candidates c CROSS JOIN artifacts a ON a.id=c.id GROUP BY a.id
+  ), rotated AS (
+    SELECT *, CASE WHEN gap THEN pos ELSE id END AS queue_key, CASE WHEN gap THEN pos <= repair_cursor ELSE id <= coverage_cursor END AS wrapped
+    FROM pending CROSS JOIN (SELECT repair_cursor,coverage_cursor FROM artifact_search_state WHERE id=1)
+  ) SELECT id,pos,rev,title,gap FROM rotated
+    ORDER BY gap DESC, row_number() OVER (PARTITION BY gap,project_id ORDER BY wrapped,queue_key), wrapped,queue_key LIMIT ?`)
+    .bind(Math.max(1, Math.min(15, limit))).all()).results;
+  const failures = [];
   await mapContent(rows, async (row) => {
     try { await reindexArtifact(env, row.id); }
-    catch (error) { failed++; console.error(JSON.stringify({ event: "search_rebuild_failed", code: error?.code ?? null })); }
+    catch (error) {
+      console.error(JSON.stringify({ event: "search_rebuild_failed", code: error?.code ?? null }));
+      // Preserve the last known coverage on transient errors. Even a missing
+      // key can carry backoff without creating a valid search entry.
+      failures.push(db.prepare(`INSERT INTO artifact_search_keys(artifact_id,retry_at,failure_count)
+        SELECT id,unixepoch()+60,1 FROM artifacts WHERE id=? AND head_revision_id=? AND title=? AND trashed_at IS NULL
+        ON CONFLICT(artifact_id) DO UPDATE SET retry_at=unixepoch()+60*(1 << min(2,failure_count)),
+          failure_count=min(7,failure_count+1)`).bind(row.id,row.rev,row.title));
+    }
   });
-  await env.DB.prepare("UPDATE artifact_search_state SET ready = 1 WHERE id = 1 AND NOT EXISTS (SELECT 1 FROM artifact_search_missing)").run();
-  const ready = !!await env.DB.prepare("SELECT ready FROM artifact_search_state WHERE id = 1").first("ready");
-  return { processed: rows.length, failed, ready };
+  await db.batch([...failures, db.prepare(`UPDATE artifact_search_state SET repair_cursor=coalesce(?,repair_cursor), coverage_cursor=coalesce(?,coverage_cursor),
+    ready=CASE WHEN ready=1 OR NOT EXISTS (SELECT 1 FROM artifact_search_missing) THEN 1 ELSE 0 END
+    WHERE id=1`).bind(rows.findLast(r => r.gap)?.pos ?? null,rows.findLast(r => !r.gap)?.id ?? null)]);
+  const ready = !!await db.prepare("SELECT ready FROM artifact_search_state WHERE id = 1").first("ready");
+  return { processed: rows.length, failed: failures.length, ready };
 }
