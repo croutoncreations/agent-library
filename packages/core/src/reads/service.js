@@ -160,4 +160,4 @@ async function readTextChunk(ctx, projectId, artifactId, opts = {}) {
   return out;
 }
 
-export { RT_ID_TOO_LONG, RT_KINDS_ALL, RT_KINDS_DOCS, readTextChunk, rtChunkLimit, rtFit, rtIdBytes, rtQuery, rtReadAuthzSql };
+export { rtEncodedSize, rtCursorEncode, RT_ID_TOO_LONG, RT_KINDS_ALL, RT_KINDS_DOCS, readTextChunk, rtChunkLimit, rtFit, rtIdBytes, rtQuery, rtReadAuthzSql };
