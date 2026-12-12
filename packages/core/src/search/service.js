@@ -255,12 +255,12 @@ async function searchArtifacts(ctx, args, transport = "api") {
   // A non-correlated IN (SELECT rowid … MATCH …) is evaluated once per query.
   const has = (expr) => `s.rowid IN (SELECT rowid FROM artifact_search WHERE artifact_search MATCH ${rsLit(expr)})`;
   const inTitle = exactTitle ? "1" : groups.map((g) => `(CASE WHEN ${has("title : " + g)} THEN 1 ELSE 0 END)`).join(" + ");
-  const phrase = a.terms.length > 1 ? `(CASE WHEN ${has(rsPhrase(a.terms.join(" ")))} THEN 30 ELSE 0 END)` : "0";
+  const phrase = !ordered && a.terms.length > 1 ? `(CASE WHEN ${has(rsPhrase(a.terms.join(" ")))} THEN 30 ELSE 0 END)` : "0";
   const run = async (mode, after) => {
     const canFallback = !a.match_mode && !after && groups.length > 1;
     const all = exactTitle ? null : rsLit(groups.join(" AND ")), some = exactTitle ? null : rsLit(groups.join(" OR "));
     const source = (exactTitle
-      ? "allowed p JOIN artifacts a ON a.project_id=p.id JOIN artifact_search_keys k ON k.artifact_id=a.id"
+      ? "allowed p CROSS JOIN artifacts a INDEXED BY artifacts_exact_title ON a.project_id=p.id JOIN artifact_search_keys k ON k.artifact_id=a.id"
       : "artifact_search s JOIN artifact_search_keys k ON k.search_id=s.rowid JOIN artifacts a ON a.id=k.artifact_id JOIN allowed p ON p.id=a.project_id") + `
       JOIN revisions r ON r.id=a.head_revision_id AND r.artifact_id=a.id AND r.project_id=a.project_id AND r.rev_no=a.head_rev`;
     const current = `${eligible} AND k.revision_id=r.id AND k.sha256=r.sha256 AND k.indexed_title=a.title`;
@@ -279,7 +279,7 @@ async function searchArtifacts(ctx, args, transport = "api") {
     FROM choice CROSS JOIN ${source}
     WHERE ${exactTitle ? "a.title = ? COLLATE BINARY" : `artifact_search MATCH (CASE WHEN choice.mode='all' THEN ${all} ELSE ${some} END)`} AND ${current}
   ), scored AS (SELECT *, CASE WHEN title_words>0 THEN 'title' ELSE 'body' END AS matched_field,
-      (CASE WHEN lower(title)=lower(?) THEN 1000 ELSE 0 END + matched_words*200 + CASE WHEN title_words=${a.terms.length} THEN 100 ELSE 0 END
+      (CASE WHEN lower(title)=lower(?) THEN 1000 ELSE 0 END + matched_words*200 + CASE WHEN title_words=${ordered || exactTitle ? 1 : a.terms.length} THEN 100 ELSE 0 END
         + title_words*10 + phrase_bonus) AS score FROM hits
   ), page AS (SELECT * FROM scored ${after ? "WHERE score < ? OR (score = ? AND (updated_at < ? OR (updated_at = ? AND id > ?)))" : ""}
     ORDER BY score DESC, updated_at DESC, id ASC LIMIT ?)

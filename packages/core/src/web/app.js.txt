@@ -1470,7 +1470,7 @@ async function viewSearch() {
       submit.disabled = false; list.removeAttribute("aria-busy"); list.replaceChildren(); more.hidden = true;
       status.textContent = "Use four-digit years and choose an end date on or after the start date."; return;
     }
-    if (!requested || !requested.query) return;
+    if (!requested || !requested.query.trim()) return;
     if (!append) {
       active = requested; cursor = null; list.replaceChildren();
       searchMemory = Object.assign({id:id,user:S.me.id},requested);
@@ -1525,7 +1525,7 @@ async function viewSearch() {
       if (append) more.hidden = false;
     } finally { if (alive && my === seq) { submit.disabled = false; list.removeAttribute("aria-busy"); } }
   }
-  shell([{ t: "Home", href: "#/" }, { t: "Search" }], pageHead("Search library", { sub: "Find documents across your projects by the words in their titles and text. Word forms count (plan, plans, planning); title matches come first. This does not interpret questions." }), form, status, list, more);
+  shell([{ t: "Home", href: "#/" }, { t: "Search" }], pageHead("Search library", { sub: "Find documents across your projects by the words in their titles and text. Best matches and All words include word forms. Exact phrase matches consecutive words. Exact title includes case and punctuation." }), form, status, list, more);
   status.textContent = "Enter words to search all your projects.";
   if (saved) {
     query.value = saved.query; match.value = saved.mode || ""; kind.value = saved.kind || "";

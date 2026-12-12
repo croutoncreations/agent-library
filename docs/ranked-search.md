@@ -97,6 +97,6 @@ Leave `match_mode` out for the existing ranking, automatic fallback and cursor c
 
 * `all` requires every expanded word, including the usual prefixes and English stems.
 * `phrase` requires contiguous tokens in one indexed field. Word order and repetitions matter. Tokenization ignores punctuation and uses the index’s case and diacritic folding. There is no prefix or stem expansion.
-* `title` compares the supplied string to the stored title with SQLite BINARY equality, preserving case, spacing, Unicode representation, punctuation and extensions. This includes punctuation-only titles. No FTS expression is parsed.
+* `title` compares the supplied string to the stored title with SQLite BINARY equality, preserving case, spacing, Unicode representation, punctuation and extensions. This includes punctuation-only titles up to the usual 200-character query limit. Apply migration 0045 for the scoped title index before upgrading. No FTS expression is parsed.
 
 The synthetic judgments in test/ranked-search.test.mjs cover 73 tasks. Top-1 accuracy and recall@5 were identical for each family. Both expanded modes scored 13/14 (the existing stemmer misses “payments” against “Payment”), phrases 14/14, unique titles 12/12 and deliberately low-overlap paraphrases 0/14. Five negative phrase queries all returned empty. Keep paraphrase recall separate in a later semantic pilot. These small controlled fixtures do not estimate user success rates.

@@ -480,6 +480,9 @@ test('strict lexical modes preserve repetitions, title bytes and cursor boundari
     return r.body.results.map(x=>x.artifact_id);
   };
   assert.deepEqual(await ids('cafe go go home','phrase'),[first]);
+  assert.deepEqual(await ids('go hom','phrase'),[]);
+  assert.deepEqual((await ids('go hom','all')).sort(),[first,second].sort());
+  assert.deepEqual(await ids('cafe_go go','phrase'),[first]);
   assert.deepEqual(await ids('go go garage','phrase'),[]);
   assert.deepEqual(await ids('go garage','all'),[]);
   assert.equal((await search({project_ids,query:'go garage'})).body.match,'some');
@@ -492,8 +495,12 @@ test('strict lexical modes preserve repetitions, title bytes and cursor boundari
   assert.ok(next_cursor);
   assert.equal((await get('cafe','phrase',{limit:1,cursor:next_cursor})).status,400);
   assert.equal((await ids('cafe','all',{limit:1,cursor:next_cursor})).length,1);
+  await create('search-private','C++  Spec.md','ungranted');
   const g=await grant(owner,project_ids,'precise reader',false), m=await mcpClient(APP,g.token);
   try {
+    const literal={query:'C++  Spec.md',match_mode:'title'};
+    assert.deepEqual((await m.call('search_artifacts',literal)).data.results.map(r=>r.artifact_id),[first]);
+    assert.equal((await m.call('search_artifacts',{...literal,project_ids:['search-private']})).data.error.status,404);
     const hit=await m.call('search_artifacts',{query:'go go home',match_mode:'phrase'});
     assert.equal(hit.isError,false);
     assert.deepEqual(hit.data.results.map(x=>x.artifact_id),[first]);
@@ -524,7 +531,7 @@ test('judged lexical retrieval by task family across a synthetic project',async(
   for(const [title,body] of corpus) ids.push(await create(project_ids,title,body));
   const totals={};
   for(const [i,[title,,expanded,phrase,intent]] of corpus.entries()){
-    for(const [family,query,mode] of [['expanded',expanded],['all',expanded,'all'],['phrase',phrase,'phrase'],['paraphrase',intent],...(i<12 ? [['title',title,'title']] : [])]){
+    for(const [family,query,mode] of [['expanded',expanded],['all',expanded+' '+phrase.split(' ').at(-1),'all'],['phrase',phrase,'phrase'],['paraphrase',intent],...(i<12 ? [['title',title,'title']] : [])]){
       const r=await search({project_ids,query,limit:5,...(mode?{match_mode:mode}:{})});
       assert.equal(r.status,200,JSON.stringify(r.body));
       if(mode) assert.notEqual(r.body.match,'some');
@@ -533,12 +540,17 @@ test('judged lexical retrieval by task family across a synthetic project',async(
       stat.tasks++;stat.top1+=Number(rank===0);stat.recall5+=Number(rank>=0);
       if(family!=='paraphrase'){
         // Freeze the pre-existing short stem miss alongside the successful queries.
-        assert.equal(rank,query==='payments' ? -1 : 0,family+' '+query);
+        assert.equal(rank,query.startsWith('payments') ? -1 : 0,family+' '+query);
       }
     }
   }
   for(const query of ['ghostneedle','ZZZ99999','2021-01-01','不存在','blue red red']){
     assert.deepEqual((await search({project_ids,query,match_mode:'phrase'})).body.results,[]);
+  }
+  for(const family of ['expanded','all','phrase','paraphrase','title']){
+    const n=family==='title'?12:14;
+    const correct=family==='paraphrase'?0:['all','expanded'].includes(family)?13:n;
+    assert.deepEqual(totals[family],{tasks:n,top1:correct,recall5:correct});
   }
   console.log('SEARCH_JUDGMENTS',JSON.stringify(totals));
 });
