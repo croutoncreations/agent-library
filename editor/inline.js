@@ -39,7 +39,7 @@ function tablesIn(doc) {
   }
   return ranges;
 }
-function cellSelection(line, index) {
+function cellEdit(line, index) {
   const text = line.text;
   let i = text.match(/^\s*\|/)?.[0].length || 0,
     ticks = 0;
@@ -60,9 +60,16 @@ function cellSelection(line, index) {
       start = i + 1;
     }
   }
+  // The renderer pads short rows with empty cells. Never select the last
+  // existing value when the requested column has no source yet.
+  if (index > 0) {
+    // An unmatched code span would swallow new pipes. Reveal the source only.
+    const insert = ticks ? "" : " | ".repeat(index);
+    return { changes: { from: line.to, insert }, selection: { anchor: line.to + insert.length } };
+  }
   while (start < i && /\s/.test(text[start])) start++;
   while (i > start && /\s/.test(text[i - 1])) i--;
-  return { anchor: line.from + start, head: line.from + i };
+  return { selection: { anchor: line.from + start, head: line.from + i } };
 }
 class TablePreview extends WidgetType {
   constructor(range, active) {
@@ -96,9 +103,10 @@ class TablePreview extends WidgetType {
     };
     wrap.append(action, scroll);
     const edit = (row, col) => {
+      if (view.state.readOnly) return;
       const line = view.state.doc.line(this.range.start + (row ? row + 1 : 0));
       view.focus();
-      view.dispatch({ selection: cellSelection(line, col), scrollIntoView: true });
+      view.dispatch({ ...cellEdit(line, col), scrollIntoView: true });
     };
     action.onclick = () => (this.active ? finishTable(view, this.range) : edit(0, 0));
     scroll.onclick = (e) => {

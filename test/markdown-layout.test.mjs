@@ -137,18 +137,27 @@ test(
     await p.waitForSelector(".rich-heading");
     await p.waitForSelector(".rich-image");
     assert.ok(!(await p.$eval(".cm-content", (el) => el.innerText)).includes("art_"));
-    await restore(source);
+    const shortRow = source.replace("Open beta | Friday | 150", "Alice | keep");
+    await restore(shortRow);
     await p.evaluate(() => {
       window.__alActiveEditor().readOnly = true;
     });
     assert.equal(await p.$$(".md-tools button:enabled").then((x) => x.length), 0);
     await p.waitForSelector(".inline-table td", { visible: true });
-    await p.click(".inline-table td");
+    const padded = ".inline-table tbody tr:last-child td:last-child";
+    await p.click(padded);
     await p.keyboard.type("locked");
-    assert.equal(await value(), source);
+    assert.equal(await value(), shortRow);
     await p.evaluate(() => {
       window.__alActiveEditor().readOnly = false;
     });
+    await p.click(padded);
+    await p.keyboard.type("new");
+    const filled = shortRow.replace("Alice | keep", "Alice | keep | new");
+    assert.equal(await value(), filled);
+    assert.equal(await p.$eval(padded, (el) => el.textContent), "new");
+    await p.waitForFunction(() => document.body.innerText.includes("Saved - rev 4"));
+    assert.equal((await h.req("GET", path + "/" + id)).body.body, filled);
     await edit(html);
     await p.waitForFunction(
       () => location.hash.includes("/edit") && document.querySelector('[aria-label="HTML source"]'),
