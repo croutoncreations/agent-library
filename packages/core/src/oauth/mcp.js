@@ -141,7 +141,12 @@ async function handleOAuthMcp(req, env, ctx) {
           return reply(rpc(msg.id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false }));
         } catch(e) {
           if (!(e instanceof HttpError)) throw e;
-          return reply(rpc(msg.id, toolError({ status: e.status, code: e.code, message: e.message })));
+          const error = { status: e.status, code: e.code, message: e.message };
+          if (e.code === "search_initializing") {
+            for (const key of ["retry_after_seconds","healthy_projects","rebuilding_projects","healthy_truncated","rebuilding_truncated"])
+              if (e.extra?.[key] !== undefined) error[key] = e.extra[key];
+          }
+          return reply(rpc(msg.id, toolError(error)));
         }
       }
       if (tool.name === "list_changes" && !args.project_id) return reply(rpc(msg.id, toolError({ status: 400, code: "project_required", message: "Pass one explicit project_id" })));

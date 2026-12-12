@@ -271,8 +271,12 @@ test('during backfill only scopes with gaps fail, and healthy projects remain di
  const {createRequire}=await import('node:module'),require=createRequire(import.meta.url),puppeteer=require(process.env.HOME+'/.npm-packages/lib/node_modules/puppeteer');
  const browser=await puppeteer.launch({executablePath:process.env.CHROME_PATH??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
  try {
+  const beforeGap=await search({query:'annual absentword',limit:1});
+  assert.equal(beforeGap.body.match,'some');
+  assert.ok(beforeGap.body.next_cursor);
   await sql(`UPDATE artifact_search_state SET ready=0; UPDATE artifact_search_keys SET revision_id=NULL WHERE artifact_id IN (SELECT id FROM artifacts WHERE project_id='search-notes' AND kind='markdown' AND trashed_at IS NULL ORDER BY rowid DESC LIMIT 1);`);
   assert.equal((await owner.req('GET','/api/search/status')).body.ready,false);
+  assert.equal((await search({query:'annual absentword',limit:1,cursor:beforeGap.body.next_cursor})).status,503);
   const gap=await search({query:'annual'});
   assert.equal(gap.status,503);
   assert.deepEqual(gap.body.error.rebuilding_projects,['search-notes']);
@@ -285,6 +289,11 @@ test('during backfill only scopes with gaps fail, and healthy projects remain di
   assert.ok((await m.client.listTools()).tools.some(x=>x.name==='search_artifacts'));
   const failed=await m.call('search_artifacts',{query:'annual'});
   assert.ok(failed.isError);
+  assert.equal(failed.data.error.code,'search_initializing');
+  assert.deepEqual(failed.data.error.rebuilding_projects,['search-notes']);
+  assert.deepEqual(failed.data.error.healthy_projects,[]);
+  const oauthGap=await c.call('search_artifacts',{query:'annual'});
+  assert.deepEqual(oauthGap.data.error.rebuilding_projects,['search-notes']);
   assert.ok(!JSON.stringify(failed).includes('search-private'));
   const reader=await grant(owner,'search-planning','healthy reader',false);
   const healthy=await mcpClient(APP,reader.token);
@@ -292,8 +301,11 @@ test('during backfill only scopes with gaps fail, and healthy projects remain di
     const page=await healthy.call('search_artifacts',{query:'annual'});
     assert.equal(page.isError,false);
     assert.ok(page.data.results.length);
+    assert.ok(page.data.results.every(x=>x.project_id==='search-planning'));
   } finally { await healthy.close(); }
-  assert.equal((await fetch(API+'/v1/search?query=annual',{headers:{authorization:'Bearer '+k.secret}})).status,503);
+  const keyGap=await fetch(API+'/v1/search?query=annual',{headers:{authorization:'Bearer '+k.secret}});
+  assert.equal(keyGap.status,503);
+  assert.equal(keyGap.headers.get('retry-after'),'60');
   // Not ready stays not ready until the cron's rebuild has indexed what is missing.
   assert.equal((await owner.req('GET','/api/search/status')).body.ready,false);
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
@@ -313,6 +325,10 @@ test('during backfill only scopes with gaps fail, and healthy projects remain di
   assert.ok((await c.list()).some(x=>x.name==='search_artifacts'));
   assert.ok((await m.client.listTools()).tools.some(x=>x.name==='search_artifacts'));
   assert.equal((await search({query:'annual'})).status,200);
+  const resumed=await search({query:'annual absentword',limit:1,cursor:beforeGap.body.next_cursor});
+  assert.equal(resumed.status,200);
+  assert.equal(resumed.body.match,'some');
+  assert.notEqual(resumed.body.results[0].artifact_id,beforeGap.body.results[0].artifact_id);
   await page.reload();await page.waitForSelector('a[href="#/search"]',{visible:true});
  } finally {await browser.close();await m.close();}
 });

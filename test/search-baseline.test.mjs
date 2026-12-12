@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { measureSearch } from "../scripts/search/measure-search.mjs";
 
 test("real search across two synthetic workspaces records scope, ranking, evidence and gap behavior", async () => {
-  const report = await measureSearch({ visible: 24, unrelated: 48, samples: 2 });
+  const report = await measureSearch({ visible: 300, unrelated: 300, samples: 2 });
   assert.deepEqual(report.map(r => r.distribution), ["alone", "same-workspace", "other-workspace"]);
   for (const row of report) {
     assert.deepEqual(row.tasks.map(t => t.name), ["rare", "prefix", "next-page", "fallback", "miss", "late-id"]);
@@ -26,6 +26,14 @@ test("real search across two synthetic workspaces records scope, ranking, eviden
     assert.equal(row.earlyEvidence, true);
     assert.equal(row.openingPreview, true);
     assert.equal(row.lateEvidence, false);
+    assert.equal(row.legacyGate, 503);
+    assert.deepEqual(row.rebuilding, row.distribution === "alone" ? ["visible"] : []);
+    for (const plan of [row.plans.implicit, row.plans.explicit]) {
+      assert.ok(plan.some(line => /SEARCH a USING INDEX .*project_id=/.test(line)));
+      assert.ok(plan.some(line => /SEARCH a USING INDEX .*\(id=/.test(line)));
+      assert.ok(plan.some(line => /SEARCH k USING INDEX .*artifact_id=/.test(line)));
+      assert.ok(!plan.some(line => /^SCAN (a|k|r)\b/.test(line)), plan.join("\n"));
+    }
     assert.equal(row.afterGap, row.distribution === "alone" ? 503 : 200);
   }
 });
