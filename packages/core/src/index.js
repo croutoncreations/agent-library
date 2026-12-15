@@ -247,7 +247,8 @@ function legalLinks(env) {
   if (seg[0] === "account" && seg.length === 1 && m === "GET") return json(await accountSummary(ctx));
   if (seg[0] === "logout" && m === "POST") {
     requireHuman(ctx);
-    await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL").bind(nowMs(), ctx.principal.id).run();
+    // Only this browser's session: the person's other devices stay signed in.
+    await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE id_hash = ? AND revoked_at IS NULL").bind(nowMs(), ctx.sessionHash).run();
     return withCookies(json({ ok: true }), [...sessionCookie(url, "", 0), "al_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"]);
   }
   if (seg[0] === "workspaces") {

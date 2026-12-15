@@ -299,7 +299,7 @@ test("loading skeleton: screen-reader text stays visually hidden; every row is a
 
 
 test("reader connections show until disconnected instead of the storage sentinel date", { skip: !haveChrome && "Chrome not installed" }, async () => {
-  // Its own sign-in: the sign-out test above revokes every session of this person, including the shared page's.
+  // Its own sign-in (its own browser context), independent of the other tests' sessions and sign-outs.
   const ctx = await browser.createBrowserContext(); const p = await ctx.newPage();
   try {
     await p.setViewport({ width: 1440, height: 900 });
