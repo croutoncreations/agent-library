@@ -194,6 +194,9 @@ async function passwordSet(req, env, url, up, params) {
   }
   await env.OAUTH_KV.delete(key);
   const who = await personFor(env, rec.ident, rec.method ?? null, rec.source ?? null);
+  // A new password ends every other session of this person (a lost device, a stolen cookie): sign-out only ends the
+  // browser it's pressed in, so this is how someone takes back their account.
+  await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL").bind(nowMs(), who.principalId).run();
   return sessionRedirect(env, url, who.principalId, rec.next);
 }
 
@@ -344,7 +347,9 @@ export function callbackError(url) {
  * The same return URL loaded again after its sign-in claimed the transaction (an installed app capturing the provider's
  * redirect, back, reload): back to where that sign-in was going. The record (signin-done:<sha256(state)>, 10 minutes)
  * holds only that already-validated hash route; this response sets and clears no cookie and signs nobody in. Whoever
- * holds the used URL (its state is 32 random bytes, only in the person's own callback URL or email) learns that route.
+ * holds the used URL (its state is 32 random bytes, only in the person's own callback URL or email) learns that route
+ * (it can be an invitation link, #/invite/<token>; accepting one still needs the invited address).
+ * Each record carries the id of the attempt that wrote it, so a failed parallel attempt removes only its own record.
  */
 const doneKey = async (state) => `signin-done:${await sha256Hex(state)}`;
 const repeatRedirect = (url, done) => new Response(null, { status: 302,
@@ -392,8 +397,15 @@ export async function signinCallback(req, env, url) {
   }
   // Written before the upstream is asked, so a near-simultaneous second load sees it; removed again if this first
   // attempt fails, so a failed sign-in loaded again still gets the error page rather than the app.
-  if (!recovery && !earlier) await env.OAUTH_KV.put(done, JSON.stringify({ next: safeNext(tx.next) }), { expirationTtl: TX_TTL });
-  const failed = async () => { if (!recovery && !earlier) await env.OAUTH_KV.delete(done); };
+  const attempt = randomToken(16);
+  if (!recovery && !earlier) await env.OAUTH_KV.put(done, JSON.stringify({ next: safeNext(tx.next), attempt }), { expirationTtl: TX_TTL });
+  // Best effort (KV has no compare-and-swap): remove the record only while it is still this attempt's, so a parallel
+  // load that lost the race (its code already spent) doesn't take away the record of the one that signed in.
+  const failed = async () => {
+    if (recovery || earlier) return;
+    const cur = await env.OAUTH_KV.get(done, "json");
+    if (cur?.attempt === attempt) await env.OAUTH_KV.delete(done);
+  };
   let ident, who;
   try {
     if (tx.kind === "recovery") return await recoveryLanded(env, url, adapters(env).identity.upstream(env), tx);
@@ -412,5 +424,6 @@ export async function signinCallback(req, env, url) {
     }
     throw e;
   }
-  return sessionRedirect(env, url, who.principalId, tx.next);
+  try { return await sessionRedirect(env, url, who.principalId, tx.next); }
+  catch (e) { await failed(); throw e; }
 }

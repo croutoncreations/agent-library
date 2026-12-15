@@ -105,7 +105,7 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null, dur
     assert.equal(r.status, 302); assert.equal(r.headers.get("location"), "http://127.0.0.1/auth/check-email");
     return lastState;
   };
-  return { world, env, go, mcp, jar, mjar, askLink, me, calls, links, holds, consent, consentLink, lastState: () => lastState };
+  return { world, env, worker, go, mcp, jar, mjar, askLink, me, calls, links, holds, consent, consentLink, lastState: () => lastState };
 }
 
 test("a new address's confirm-sign-up link (token_hash, no code) lands signed in, once, as type signup by default", async () => {
@@ -570,4 +570,59 @@ test("a password recovery link loaded again never skips 'Set a new password' or 
     assert.equal(r.headers.getSetCookie().some((c) => /al_session=/.test(c)), false, label);
   }
   assert.equal(sessions(t), 0, "nobody signed in");
+});
+
+test("setting a new password from a recovery link ends the person's other sessions (a stolen or forgotten session stops working)", async () => {
+  const t = setup();
+  // Signed in elsewhere first (another device, or a stolen cookie).
+  await t.askLink("victim@example.test");
+  assert.equal((await t.go(`/auth/callback?state=${t.lastState()}&code=code-victim@example.test`)).status, 302);
+  const other = t.jar.get("al_session");
+  assert.ok(other, "the other device has a session");
+  t.jar.clear();
+  // This browser resets the password.
+  await t.go("/auth/password", { method: "POST", headers: { origin: APP, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ mode: "reset", email: "victim@example.test", next: "#/projects" }).toString() });
+  const page = await t.go(`/auth/callback?state=${t.lastState()}&code=rec_victimexampletest`);
+  const handle = (await page.text()).match(/name="handle" value="([^"]+)"/)[1];
+  const set = await t.go("/auth/password", { method: "POST", headers: { origin: APP, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ mode: "set", handle, password: "a long synthetic passphrase" }).toString() });
+  assert.equal(set.status, 302, await set.clone().text());
+  assert.equal((await t.me())?.kind, "human", "this browser is signed in with its new session");
+  const elsewhere = await t.worker.fetch(new Request(APP + "/api/me", { headers: { cookie: `al_session=${other}` } }), t.env, { waitUntil() {} });
+  assert.equal(elsewhere.status, 401, "the other session no longer works");
+});
+
+test("a repeat load of a sign-in that failed at the session step still gets the error page, not a redirect into the app", async () => {
+  const t = setup();
+  const state = await t.askLink("dbfail@example.test");
+  const real = t.world.DB.prepare.bind(t.world.DB);
+  t.world.DB.prepare = (q) => { if (/^INSERT INTO sessions/.test(q)) throw new Error("synthetic D1 failure"); return real(q); };
+  assert.equal((await t.go(`/auth/callback?state=${state}&code=code-dbfail@example.test`)).status, 500);
+  t.world.DB.prepare = real;
+  t.jar.clear();
+  const again = await t.go(`/auth/callback?state=${state}&code=code-dbfail@example.test`);
+  assert.equal(again.status, 400, "no stale record sends this browser into the app as if it had signed in");
+});
+
+test("a parallel load that fails because the first one spent the code doesn't remove the record the first one wrote", async () => {
+  const t = setup();
+  const state = await t.askLink("race@example.test");
+  const txKey = [...t.env.OAUTH_KV.rows.keys()].find((k) => k.startsWith("signin:"));
+  const txRow = t.env.OAUTH_KV.rows.get(txKey), bind = t.jar.get("al_signin");
+  const doneKeys = () => [...t.env.OAUTH_KV.rows.keys()].filter((k) => k.startsWith("signin-done:"));
+  // Load B sees the transaction too (KV lag) but no record yet: simulate by hiding A's record while B starts.
+  const real = t.env.OAUTH_KV.get.bind(t.env.OAUTH_KV);
+  assert.equal((await t.go(`/auth/callback?state=${state}&code=code-race@example.test`)).status, 302, "A signs in");
+  const [doneKey] = doneKeys(), doneRow = t.env.OAUTH_KV.rows.get(doneKey);
+  t.env.OAUTH_KV.rows.set(txKey, txRow); t.jar.clear(); t.jar.set("al_signin", bind);
+  let hidden = true;
+  t.env.OAUTH_KV.get = async (k, o) => (hidden && k === doneKey ? (hidden = false, null) : real(k, o));
+  t.env.OAUTH_KV.rows.delete(doneKey);
+  // B's write lands on A's key; restore A's record as it would be, then B's upstream refuses (spent code).
+  const put = t.env.OAUTH_KV.put.bind(t.env.OAUTH_KV);
+  t.env.OAUTH_KV.put = async (k, v, o) => { await put(k, v, o); if (k === doneKey) t.env.OAUTH_KV.rows.set(doneKey, doneRow); };
+  const b = await t.go(`/auth/callback?state=${state}&code=spent`);
+  assert.notEqual(b.status, 302);
+  t.env.OAUTH_KV.get = real; t.env.OAUTH_KV.put = put; t.jar.clear();
+  const c = await t.go(`/auth/callback?state=${state}&code=code-race@example.test`);
+  assert.equal(c.status, 302, "a third load still goes to the destination"); assert.equal(c.headers.get("location"), `${APP}/#/projects`);
 });
