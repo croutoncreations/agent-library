@@ -634,14 +634,14 @@ test("parallel loads where the losing load wrote last: the successful sign-in st
   const txRow = t.env.OAUTH_KV.rows.get(txKey), bind = t.jar.get("al_signin");
   // A and B both claim the transaction before either writes (neither sees a record); B writes after A; then A finishes
   // its sign-in and B's upstream refuses the spent code.
-  let releaseA; const aHold = new Promise((r) => { releaseA = r; });
+  let releaseA, aWaiting; const aHold = new Promise((r) => { releaseA = r; }), aReached = new Promise((r) => { aWaiting = r; });
   const realFinish = t.upstream.finish.bind(t.upstream);
   let calls = 0;
-  t.upstream.finish = async (o) => { if (++calls === 1) await aHold; return realFinish(o); };
+  t.upstream.finish = async (o) => { if (++calls === 1) { aWaiting(); await aHold; } return realFinish(o); };
   const cookie = `al_signin=${bind}`;
   const call = (code) => t.worker.fetch(new Request(`${APP}/auth/callback?state=${state}&code=${code}`, { headers: { cookie }, redirect: "manual" }), t.env, { waitUntil() {} });
   const a = call("code-race2@example.test");
-  await new Promise((r) => setTimeout(r, 5));
+  await aReached; // A has claimed the transaction, written its record and is waiting at the provider
   assert.equal(calls, 1, "A is waiting at the provider");
   t.env.OAUTH_KV.rows.set(txKey, txRow); // KV lag: B still sees the transaction
   const doneKey = [...t.env.OAUTH_KV.rows.keys()].find((k) => k.startsWith("signin-done:"));
