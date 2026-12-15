@@ -56,9 +56,10 @@ before(async () => {
     vars: { MCP_HOST: `127.0.0.1:${PORT}`, APP_HOST: `localhost:${PORT}`,
       OIDC_ISSUER: IDP, OIDC_CLIENT_ID: CLIENT, OIDC_CLIENT_SECRET: SECRET,
       OIDC_AUTHORIZATION_URL: `${IDP}/authorize`, OIDC_TOKEN_URL: `${IDP}/token`, OIDC_JWKS_URL: `${IDP}/jwks`,
-      SIGNUP_ALLOWLIST: "@example.test, invitee-host@example.org", RATE_SIGNIN_PER_MIN: "40",
-      // Multiplier 1: the sign-in rate limit itself is under test here (OAuth-host limits are ample for this file).
-      RATE_READS_PER_MIN: "100000", RATE_WRITES_PER_MIN: "100000", RATE_AUTHFAIL_PER_MIN: "100000", OAUTH_RATE_MULTIPLIER: "1" },
+      SIGNUP_ALLOWLIST: "@example.test, invitee-host@example.org", RATE_SIGNIN_PER_MIN: "30",
+      // Multiplier 2: sign-in starts are limited to 30 x 2 = 60 a minute (under test at the end), and the callback's own
+      // per-IP limit (30 x multiplier) has room for this file's callbacks, which can all land in the same minute.
+      RATE_READS_PER_MIN: "100000", RATE_WRITES_PER_MIN: "100000", RATE_AUTHFAIL_PER_MIN: "100000", OAUTH_RATE_MULTIPLIER: "2" },
   });
 });
 after(async () => { await s?.stop(); idp?.close(); });
@@ -136,8 +137,8 @@ test("the callback only completes in the browser that started it, once", async (
   const mr = await mallory.go(`${APP}/auth/signin`);
   void (await fetch(mr.headers.get("location"), { redirect: "manual" }));
   assert.equal((await mallory.go(back)).status, 400);
-  // The starter can; a replay of the same callback can't, even if the provider would accept the code again. The starter
-  // is signed in now, so the replay just goes into the app (fixed root, no new session); signed out it is refused.
+  // The starter can; a replay of the same callback can't sign in again, even if the provider would accept the code
+  // again: it only goes back to where the sign-in was going (here the default #/), with no new session.
   assert.equal((await starter.go(back)).status, 302);
   const again = await starter.go(back);
   assert.equal(again.status, 302); assert.equal(again.headers.get("location"), `${APP}/#/`);
@@ -149,11 +150,56 @@ test("the callback only completes in the browser that started it, once", async (
   const back2 = (await fetch(r2.headers.get("location"), { redirect: "manual" })).headers.get("location");
   const first = await s2.go(back2);
   assert.equal(first.status, 302);
-  // Re-present the binding cookie the first callback cleared, as an attacker who copied it would.
+  // Re-present the binding cookie the first callback cleared, as an attacker who copied it would: no sign-in, only the
+  // redirect to the stored destination (a hash route; no cookie, no session).
+  const sessionsBefore = sql("SELECT COUNT(*) AS n FROM sessions")[0].n;
   const replay = await fetch(back2, { redirect: "manual", headers: { cookie: bindCookie } });
-  assert.equal(replay.status, 400);
+  assert.equal(replay.status, 302); assert.equal(replay.headers.get("location"), `${APP}/#/`);
+  assert.deepEqual(replay.headers.getSetCookie(), []);
+  assert.equal(sql("SELECT COUNT(*) AS n FROM sessions")[0].n, sessionsBefore);
   // A forged state is refused.
   assert.equal((await browser().go(`${APP}/auth/callback?code=x&state=${"A".repeat(43)}`)).status, 400);
+});
+
+test("the same sign-in return URL loaded a second time (an installed app capturing it, back, reload) goes to the original destination and creates nothing", async () => {
+  const ada = { sub: "u-ada", email: "ada@example.test", email_verified: true };
+  const dest = "#/p/prj_synth/a/art_synth";
+  next = ada;
+  const b = browser();
+  const r = await b.go(`${APP}/auth/signin?next=${encodeURIComponent(dest)}`);
+  const bindCookie = r.headers.getSetCookie().find((c) => c.startsWith("al_signin=")).split(";")[0];
+  const back = (await fetch(r.headers.get("location"), { redirect: "manual" })).headers.get("location");
+  const first = await b.go(back);
+  assert.equal(first.status, 302); assert.equal(first.headers.get("location"), `${APP}/${dest}`);
+  const count = () => sql("SELECT COUNT(*) AS n FROM sessions")[0].n;
+  const n = count();
+  // The second load comes without the app's session cookie (SameSite=Strict; the request is from the provider, cross-site),
+  // with or without this browser's binding cookie, and may carry a next= of its own: it goes to the stored destination.
+  for (const [label, headers, url] of [["no cookies", {}, back], ["binding cookie", { cookie: bindCookie }, back],
+    ["request next ignored", {}, back + "&next=" + encodeURIComponent("#/settings")]]) {
+    const again = await fetch(url, { redirect: "manual", headers });
+    assert.equal(again.status, 302, label);
+    assert.equal(again.headers.get("location"), `${APP}/${dest}`, label);
+    assert.deepEqual(again.headers.getSetCookie(), [], `${label}: no cookie set or cleared`);
+  }
+  assert.equal(count(), n, "no session created");
+  // A state no sign-in ever claimed still gets the error page.
+  const unknown = await fetch(`${APP}/auth/callback?code=x&state=${"C".repeat(43)}`, { redirect: "manual" });
+  assert.equal(unknown.status, 400); assert.match(await unknown.text(), /can(&#39;|')t be used here/);
+});
+
+test("signing out ends only this browser's session: the same person's other device stays signed in", async () => {
+  const ada = { sub: "u-ada", email: "ada@example.test", email_verified: true };
+  const laptop = await signIn(ada), phone = await signIn(ada);
+  assert.equal(laptop.me.principal.id, phone.me.principal.id);
+  const laptopCookie = laptop.res.headers.getSetCookie().find((c) => c.startsWith("al_session=")).split(";")[0];
+  const out = await laptop.b.go(`${APP}/api/logout`, { method: "POST", headers: { "x-csrf-token": laptop.me.csrf } });
+  assert.equal(out.status, 200);
+  assert.ok(out.headers.getSetCookie().some((c) => c.startsWith("al_session=;") && /max-age=0/i.test(c)), "the cookie is cleared");
+  // The signed-out session is revoked on the server (its old cookie no longer works); the phone's still does.
+  assert.equal((await fetch(`${APP}/api/me`, { headers: { cookie: laptopCookie } })).status, 401);
+  assert.equal((await phone.b.go(`${APP}/api/me`)).status, 200);
+  assert.equal(sql(`SELECT COUNT(*) AS n FROM sessions WHERE principal_id = '${laptop.me.principal.id}' AND revoked_at IS NOT NULL`)[0].n, 1, "only one session revoked");
 });
 
 test("a token signed by another key, or with the wrong nonce/audience/issuer, is refused and creates nothing", async () => {
@@ -228,7 +274,7 @@ test("check-email page is served on the app host and the OAuth host", async () =
 test("starting a sign-in is rate limited per IP (RATE_SIGNIN_PER_MIN), with a page (not JSON)", async () => {
   // Last test: wrangler dev ignores a client-sent cf-connecting-ip, so every request here counts as the same client.
   let last;
-  for (let i = 0; i < 42; i++) last = await fetch(`${APP}/auth/signin`, { redirect: "manual" });
+  for (let i = 0; i < 62; i++) last = await fetch(`${APP}/auth/signin`, { redirect: "manual" });
   assert.equal(last.status, 429);
   assert.match(last.headers.get("content-type"), /text\/html/);
   assert.match(await last.text(), /Too many sign-in attempts/);

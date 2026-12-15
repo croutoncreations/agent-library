@@ -42,6 +42,14 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null, dur
       if (!code.startsWith("code-")) throw new lib.HttpError(401, "upstream_denied", "Unknown code");
       return ident(code.slice(5));
     },
+    async passwordResetStart({ email, state }) { lastState = state; links.set("rec_" + email.replace(/[^a-z0-9]/g, ""), email); },
+    async passwordRecoveryFinish({ url }) {
+      const code = url.searchParams.get("code") ?? "", email = links.get(code);
+      if (!email) throw new lib.HttpError(401, "upstream_denied", "This link has expired or was already used.");
+      links.delete(code);
+      return { ident: ident(email), token: "synthetic-recovery-" + code };
+    },
+    async passwordSet() {},
     ...(withTokenHash ? {
       async finishTokenHash({ tokenHash, type }) {
         calls.push({ tokenHash, type });
@@ -97,7 +105,7 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null, dur
     assert.equal(r.status, 302); assert.equal(r.headers.get("location"), "http://127.0.0.1/auth/check-email");
     return lastState;
   };
-  return { world, env, go, mcp, jar, mjar, askLink, me, calls, links, holds, consent, consentLink };
+  return { world, env, go, mcp, jar, mjar, askLink, me, calls, links, holds, consent, consentLink, lastState: () => lastState };
 }
 
 test("a new address's confirm-sign-up link (token_hash, no code) lands signed in, once, as type signup by default", async () => {
@@ -108,11 +116,14 @@ test("a new address's confirm-sign-up link (token_hash, no code) lands signed in
   assert.equal(r.headers.get("location"), `${APP}/#/projects`);
   assert.equal((await t.me())?.kind, "human");
   assert.deepEqual(t.calls, [{ tokenHash: "pkce_newbieexampletest", type: "signup" }]);
-  // The sign-in transaction is used up: another browser is refused; this one, signed in, just goes into the app.
+  // The sign-in transaction is used up: loading the link again, with no cookies (an installed app capturing it) or in
+  // this browser, only goes back to that sign-in's destination; nobody is signed in and the upstream isn't asked.
   const saved = new Map(t.jar); t.jar.clear();
-  assert.equal((await t.go(`/auth/callback?state=${state}&token_hash=pkce_newbieexampletest`)).status, 400);
+  const bare = await t.go(`/auth/callback?state=${state}&token_hash=pkce_newbieexampletest`);
+  assert.equal(bare.status, 302); assert.equal(bare.headers.get("location"), `${APP}/#/projects`);
+  assert.equal(await t.me(), null);
   for (const [k, v] of saved) t.jar.set(k, v);
-  assert.equal((await t.go(`/auth/callback?state=${state}&token_hash=pkce_newbieexampletest`)).headers.get("location"), `${APP}/#/`);
+  assert.equal((await t.go(`/auth/callback?state=${state}&token_hash=pkce_newbieexampletest`)).headers.get("location"), `${APP}/#/projects`);
   assert.equal(t.calls.length, 1);
 });
 
@@ -314,9 +325,13 @@ test("an upstream that verified a token but can't say for which address (confirm
 });
 
 // The same sign-in link opened again (second tab, the email clicked twice, a double click whose first answer never
-// reached the browser): the transaction is gone. A browser with a valid app session goes into the app as itself,
-// with nothing verified, spent or created; a browser without one gets a page that's true and has a way on.
+// reached the browser, an installed app capturing the return URL): the transaction is gone. Within 10 minutes of the
+// sign-in that used it, the repeat goes to that sign-in's own stored destination (here #/projects), signed in or not,
+// with nothing verified, spent or created (the signin-done record, identity/browser.js). Once that record has expired,
+// a browser with a valid app session goes into the app as itself at the fixed #/; one without gets a true page.
 const sessions = (t) => W.one(t.world, "SELECT COUNT(*) AS n FROM sessions").n;
+/** signin-done records last 10 minutes: drop them, as if that much time had passed. */
+const doneExpired = (t) => { for (const k of [...t.env.OAUTH_KV.rows.keys()]) if (k.startsWith("signin-done:")) t.env.OAUTH_KV.rows.delete(k); };
 
 test("a used sign-in link opened again in a signed-in browser lands in the app, still signed in, with nothing spent or created", async () => {
   const t = setup();
@@ -325,10 +340,19 @@ test("a used sign-in link opened again in a signed-in browser lands in the app, 
   const link = `/auth/callback?state=${state}&token_hash=pkce_againexampletest`;
   assert.equal((await t.go(link)).status, 302);
   const who = await t.me(), n = sessions(t), calls = t.calls.length;
-  for (const reopen of [link, `/auth/callback?state=${state}&token_hash=pkce_againspare`, `/auth/callback?state=${state}&code=code-again@example.test`]) {
+  const reopens = [link, `/auth/callback?state=${state}&token_hash=pkce_againspare`, `/auth/callback?state=${state}&code=code-again@example.test&next=%23%2Fsettings`];
+  for (const reopen of reopens) {
     const r = await t.go(reopen);
     assert.equal(r.status, 302, reopen);
-    assert.equal(r.headers.get("location"), `${APP}/#/`, "the default route, nothing from the request (a fixed fragment, so the URL's own isn't carried over)");
+    assert.equal(r.headers.get("location"), `${APP}/#/projects`, "the sign-in's stored destination, nothing from the request");
+    assert.deepEqual(r.headers.getSetCookie(), [], "no cookie set or cleared");
+  }
+  // Once the record has expired: the signed-in shortcut, at the default route (a fixed fragment, so the URL's own isn't carried over).
+  doneExpired(t);
+  for (const reopen of reopens) {
+    const r = await t.go(reopen);
+    assert.equal(r.status, 302, reopen);
+    assert.equal(r.headers.get("location"), `${APP}/#/`);
     assert.equal(r.headers.getSetCookie().some((c) => /al_session=/.test(c)), false, "no new session cookie");
   }
   assert.equal((await t.me())?.id, who.id, "still signed in as the same person");
@@ -337,13 +361,18 @@ test("a used sign-in link opened again in a signed-in browser lands in the app, 
   assert.ok(t.links.has("pkce_againspare"), "the unspent token was not used");
 });
 
-test("a used sign-in link opened in a browser with no session: 400 that says what may have happened and links to the app root", async () => {
+test("a used sign-in link opened in a browser with no session: the stored destination; once that expired, 400 that says what may have happened and links to the app root", async () => {
   const t = setup();
   const state = await t.askLink("nosess@example.test");
   const link = `/auth/callback?state=${state}&token_hash=pkce_nosessexampletest`;
   assert.equal((await t.go(link)).status, 302);
   const sid = t.jar.get("al_session");
   t.jar.clear();
+  const repeat = await t.go(link + "&next=%2F%2Fevil.example");
+  assert.equal(repeat.status, 302); assert.equal(repeat.headers.get("location"), `${APP}/#/projects`);
+  assert.deepEqual(repeat.headers.getSetCookie(), []);
+  assert.equal(await t.me(), null, "the repeat signs nobody in");
+  doneExpired(t);
   const r = await t.go(link + "&next=%2F%2Fevil.example");
   assert.equal(r.status, 400);
   const html = (await r.text()).replace(/&#39;/g, "'");
@@ -374,6 +403,11 @@ test("someone else's used link opened in a signed-in browser lands in that brows
   const bs = await alice.askLink("bob@example.test");
   assert.equal((await alice.go(`/auth/callback?state=${bs}&token_hash=pkce_bobexampletest`)).status, 302);
   const bobMe = await alice.me(), n = sessions(alice);
+  // Within 10 minutes: Alice's sign-in's destination, a hash route only (no cookie; nothing of hers reaches Bob's browser).
+  const early = await alice.go(link);
+  assert.equal(early.status, 302); assert.equal(early.headers.get("location"), `${APP}/#/projects`);
+  assert.deepEqual(early.headers.getSetCookie(), []);
+  doneExpired(alice);
   const r = await alice.go(link);
   assert.equal(r.status, 302);
   assert.equal(r.headers.get("location"), `${APP}/#/`);
@@ -476,7 +510,64 @@ test("an expired app session counts as none: the used link gets the 400 page", a
   const link = `/auth/callback?state=${s}&token_hash=pkce_expiredexampletest`;
   assert.equal((await t.go(link)).status, 302);
   W.run(t.world, "UPDATE sessions SET expires_at = ?", Date.now() - 1000);
+  doneExpired(t);
   const r = await t.go(link);
   assert.equal(r.status, 400);
   assert.match(await r.text(), /Go to Agent Library/);
+});
+
+// KV is eventually consistent: a second load of the return URL may still see the transaction (its delete not yet
+// visible) and fail at the upstream because the code or token was already redeemed. Local KV is consistent, so the
+// lag is reproduced here by putting the transaction (and the binding cookie) back after the first load.
+test("KV lag: a second load that still sees the used transaction and is refused upstream goes to the stored destination", async () => {
+  const t = setup();
+  const state = await t.askLink("lag@example.test");
+  const txKey = [...t.env.OAUTH_KV.rows.keys()].find((k) => k.startsWith("signin:"));
+  const txRow = t.env.OAUTH_KV.rows.get(txKey), bind = t.jar.get("al_signin");
+  const link = `/auth/callback?state=${state}&token_hash=pkce_lagexampletest`;
+  assert.equal((await t.go(link)).status, 302);
+  const n = sessions(t), calls = t.calls.length;
+  t.jar.clear();
+  for (const [label, path] of [["spent token", link], ["error params", `/auth/callback?state=${state}&error=access_denied&error_code=otp_expired`]]) {
+    t.env.OAUTH_KV.rows.set(txKey, txRow); t.jar.set("al_signin", bind);
+    const r = await t.go(path);
+    assert.equal(r.status, 302, label);
+    assert.equal(r.headers.get("location"), `${APP}/#/projects`, label);
+    assert.equal(r.headers.getSetCookie().some((c) => /al_session=/.test(c)), false, `${label}: no session cookie`);
+  }
+  assert.equal(sessions(t), n, "no session created");
+  assert.equal(t.calls.length, calls + 1, "the stale transaction reached the upstream once (spent token, refused)");
+});
+
+test("a first attempt that fails still shows its error, and loading it again isn't sent into the app", async () => {
+  const t = setup();
+  const state = await t.askLink("fails@example.test");
+  const link = `/auth/callback?state=${state}&code=not-a-code`;
+  const r = await t.go(link);
+  assert.equal(r.status, 401); assert.match(await r.text(), /Can(&#39;|')t sign you in/);
+  assert.equal((await t.go(link)).status, 400);
+  // Cancelled at the provider: the same.
+  const s2 = await t.askLink("fails@example.test");
+  assert.equal((await t.go(`/auth/callback?state=${s2}&error=access_denied`)).status, 401);
+  assert.equal((await t.go(`/auth/callback?state=${s2}&error=access_denied`)).status, 400);
+  assert.equal(sessions(t), 0);
+});
+
+test("a password recovery link loaded again never skips 'Set a new password' or reaches the app", async () => {
+  const t = setup();
+  const r0 = await t.go("/auth/password", { method: "POST", headers: { origin: APP, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ mode: "reset", email: "reset@example.test", next: "#/projects" }).toString() });
+  assert.equal(r0.status, 302, await r0.clone().text());
+  const txKey = [...t.env.OAUTH_KV.rows.keys()].find((k) => k.startsWith("signin:"));
+  const txRow = t.env.OAUTH_KV.rows.get(txKey), bind = t.jar.get("al_signin");
+  // The recovery email's link: the state passed to passwordResetStart, and the upstream's recovery code.
+  const link = `/auth/callback?state=${t.lastState()}&code=rec_resetexampletest`;
+  const first = await t.go(link);
+  assert.equal(first.status, 200); assert.match(await first.text(), /name="handle"/);
+  for (const [label, restore] of [["used", false], ["KV lag", true]]) {
+    if (restore) { t.env.OAUTH_KV.rows.set(txKey, txRow); t.jar.set("al_signin", bind); }
+    const r = await t.go(link);
+    assert.notEqual(r.status, 302, label);
+    assert.equal(r.headers.getSetCookie().some((c) => /al_session=/.test(c)), false, label);
+  }
+  assert.equal(sessions(t), 0, "nobody signed in");
 });
