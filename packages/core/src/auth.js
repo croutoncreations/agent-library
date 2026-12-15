@@ -103,7 +103,11 @@ async function authenticateInner(req, env, requestId) {
         const id = await identity.session(req, env);
         if (!id) throw new HttpError(401, "unauthenticated", "Sign-in provider identity required");
         const p = await env.DB.prepare("SELECT issuer, subject FROM principals WHERE id = ?").bind(row.id).first();
-        if (!p || p.issuer !== id.issuer || p.subject !== id.subject) throw new HttpError(401, "unauthenticated", "Session does not match Access identity");
+        const directMatch = !!p && p.issuer === id.issuer && p.subject === id.subject;
+        const linkedMatch = directMatch || !!(await env.DB.prepare(
+          "SELECT 1 FROM upstream_identities WHERE principal_id = ? AND issuer = ? AND subject = ? LIMIT 1"
+        ).bind(row.id, id.issuer, id.subject).first());
+        if (!linkedMatch) throw new HttpError(401, "unauthenticated", "Session does not match provider identity");
       }
       return { env, requestId, principal: { id: row.id, kind: "human", label: row.label }, csrf: row.csrf, sessionHash };
     }

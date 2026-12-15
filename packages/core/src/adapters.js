@@ -39,7 +39,11 @@ export const noIdentity = {
   /** May a first sign-in create an account (multi-user installs; SIGNUP_ALLOWLIST still applies)? */
   createAccounts: () => false,
   /** Only for upstreams that admit a single configured owner: link an unknown identity to the one existing person. */
-  linkSoleOwner: () => false
+  linkSoleOwner: () => false,
+  /** Optional shared-account logout hook: revokes external session and returns any extra Set-Cookie headers to clear it. */
+  async logout() { return []; },
+  /** Optional external central account portal metadata { signInUrl, signUpUrl?, accountUrl?, brandName?, brandTagline? }. */
+  externalAccount: () => null
 };
 
 /** Unlimited: every operation is allowed (core's own hard limits still apply). */
