@@ -105,7 +105,7 @@ function setup({ withTokenHash = true, rotationFails = false, rotate = null, dur
     assert.equal(r.status, 302); assert.equal(r.headers.get("location"), "http://127.0.0.1/auth/check-email");
     return lastState;
   };
-  return { world, env, worker, go, mcp, jar, mjar, askLink, me, calls, links, holds, consent, consentLink, lastState: () => lastState };
+  return { world, env, worker, upstream, go, mcp, jar, mjar, askLink, me, calls, links, holds, consent, consentLink, lastState: () => lastState };
 }
 
 test("a new address's confirm-sign-up link (token_hash, no code) lands signed in, once, as type signup by default", async () => {
@@ -625,4 +625,32 @@ test("a parallel load that fails because the first one spent the code doesn't re
   t.env.OAUTH_KV.get = real; t.env.OAUTH_KV.put = put; t.jar.clear();
   const c = await t.go(`/auth/callback?state=${state}&code=code-race@example.test`);
   assert.equal(c.status, 302, "a third load still goes to the destination"); assert.equal(c.headers.get("location"), `${APP}/#/projects`);
+});
+
+test("parallel loads where the losing load wrote last: the successful sign-in still leaves its record for later loads", async () => {
+  const t = setup();
+  const state = await t.askLink("race2@example.test");
+  const txKey = [...t.env.OAUTH_KV.rows.keys()].find((k) => k.startsWith("signin:"));
+  const txRow = t.env.OAUTH_KV.rows.get(txKey), bind = t.jar.get("al_signin");
+  // A and B both claim the transaction before either writes (neither sees a record); B writes after A; then A finishes
+  // its sign-in and B's upstream refuses the spent code.
+  let releaseA; const aHold = new Promise((r) => { releaseA = r; });
+  const realFinish = t.upstream.finish.bind(t.upstream);
+  let calls = 0;
+  t.upstream.finish = async (o) => { if (++calls === 1) await aHold; return realFinish(o); };
+  const cookie = `al_signin=${bind}`;
+  const call = (code) => t.worker.fetch(new Request(`${APP}/auth/callback?state=${state}&code=${code}`, { headers: { cookie }, redirect: "manual" }), t.env, { waitUntil() {} });
+  const a = call("code-race2@example.test");
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(calls, 1, "A is waiting at the provider");
+  t.env.OAUTH_KV.rows.set(txKey, txRow); // KV lag: B still sees the transaction
+  const doneKey = [...t.env.OAUTH_KV.rows.keys()].find((k) => k.startsWith("signin-done:"));
+  t.env.OAUTH_KV.rows.delete(doneKey); // ...and no record yet
+  const b = await call("spent");
+  assert.notEqual(b.status, 302);
+  releaseA();
+  assert.equal((await a).status, 302, "A signs in");
+  t.jar.clear();
+  const c = await t.go(`/auth/callback?state=${state}&code=code-race2@example.test`);
+  assert.equal(c.status, 302, "a third load goes to the destination"); assert.equal(c.headers.get("location"), `${APP}/#/projects`);
 });

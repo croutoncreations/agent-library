@@ -424,6 +424,13 @@ export async function signinCallback(req, env, url) {
     }
     throw e;
   }
-  try { return await sessionRedirect(env, url, who.principalId, tx.next); }
+  let res;
+  try { res = await sessionRedirect(env, url, who.principalId, tx.next); }
   catch (e) { await failed(); throw e; }
+  // Signed in: if a parallel load that lost the race removed the record (it carried that load's id), write it back so
+  // later loads of this URL still go to the destination. Usually the record is there and nothing is written. Best
+  // effort (KV limits writes to one key to about one a second): a KV error must not lose the session this response sets.
+  try { if (!await env.OAUTH_KV.get(done, "json")) await env.OAUTH_KV.put(done, JSON.stringify({ next: safeNext(tx.next), attempt }), { expirationTtl: TX_TTL }); }
+  catch (e) { console.log("signin_done_rewrite_failed", e?.name ?? "error"); }
+  return res;
 }
