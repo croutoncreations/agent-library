@@ -194,8 +194,8 @@ async function passwordSet(req, env, url, up, params) {
   }
   await env.OAUTH_KV.delete(key);
   const who = await personFor(env, rec.ident, rec.method ?? null, rec.source ?? null);
-  // A new password ends every other session of this person (a lost device, a stolen cookie): sign-out only ends the
-  // browser it's pressed in, so this is how someone takes back their account.
+  // A new password ends every other browser session of this person (a lost device, a stolen cookie): sign-out only ends
+  // the browser it's pressed in. Agent connections and API keys are separate; they're ended in Connections.
   await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL").bind(nowMs(), who.principalId).run();
   return sessionRedirect(env, url, who.principalId, rec.next);
 }
