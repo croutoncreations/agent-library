@@ -584,7 +584,7 @@ function cxExternalSignIn(ext, handle, origin) {
     ? `<p class="fine cx-links">New here? <a href="${esc(`${ext.signUpUrl}${ext.signUpUrl.includes("?") ? "&" : "?"}next=${encodeURIComponent(resume)}`)}">Create a ${esc(brand)} account</a></p>`
     : "";
   const tagline = ext.brandTagline ? `<p class="fine cx-links">${esc(ext.brandTagline)}</p>` : "";
-  return `<div class="cx-signin"><a class="btn primary" href="${esc(signInHref)}" style="display:block;text-align:center;text-decoration:none">Sign in with ${esc(brand)}</a>${signUp}${tagline}</div>
+  return `<div class="cx-signin"><a class="btn primary" href="${esc(signInHref)}" style="display:block;text-align:center;text-decoration:none">Continue to sign in</a>${signUp}${tagline}</div>
 <form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signin"><div class="bar"><button name="decision" value="deny">Cancel</button></div></form>`;
 }
 function externalAccountFor(env) {
