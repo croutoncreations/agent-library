@@ -263,7 +263,9 @@ function legalLinks(env) {
     requireHuman(ctx);
     // Only this browser's session: the person's other devices stay signed in.
     await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE id_hash = ? AND revoked_at IS NULL").bind(nowMs(), ctx.sessionHash).run();
-    const extraCookies = (await adapters(env).identity.logout?.(req, env)) ?? [];
+    let extraCookies = [];
+    try { extraCookies = (await adapters(env).identity.logout?.(req, env)) ?? []; }
+    catch (err) { console.error("identity_logout_failed", err?.message ?? String(err)); }
     return withCookies(json({ ok: true }), [...sessionCookie(url, "", 0), "al_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0", ...extraCookies]);
   }
   if (seg[0] === "workspaces") {

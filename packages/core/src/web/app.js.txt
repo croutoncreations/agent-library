@@ -867,7 +867,7 @@ function viewLogin(note) {
   var ext = externalAccount();
   if (ext) {
     var extTitle = h("h1", { text: "Sign in to Agent Library", tabindex: "-1" });
-    var brand = ext.brandName || "Crouton HQ";
+    var brand = ext.brandName || "your account";
     var extBtn = h("a", { class: "btn", href: externalSignInHref(false) }, "Sign in with " + brand);
     shell([], h("div", { class: "signin-wrap" },
       note ? h("p", { class: "banner", role: "status", text: note }) : null,

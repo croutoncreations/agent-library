@@ -574,7 +574,7 @@ async function cxHop(env, consent, origin) {
   h.set("cache-control", "no-store"); h.set("referrer-policy", "no-referrer");
   return new Response(null, { status: 302, headers: h });
 }
-/** External central account sign-in block for the consent page (e.g. Crouton HQ). */
+/** External central account sign-in block for the consent page (e.g. a shared parent-domain account service). */
 function cxExternalSignIn(ext, handle, origin) {
   const resume = `${origin}/authorize/resume?h=${encodeURIComponent(handle)}`;
   const sep = ext.signInUrl.includes("?") ? "&" : "?";
@@ -720,11 +720,11 @@ ${cxStart(consent2.handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(
   const view = { clientName: details.clientName, clientDomain: details.clientDomain ?? null, redirectHost: details.redirectHost, redirectUri: details.redirectUri, redirectIsLoopback: details.redirectIsLoopback };
   await env.OAUTH_KV.put(`cxrisk:${await sha(consent.handle)}`, JSON.stringify({ state: gated ? "gated" : "clear", view }), { expirationTtl: 600 });
   if (gated) console.log("oauth_impersonation_warning " + JSON.stringify({ shown: true, client_name: String(details.clientName).slice(0, 100), redirect_host: details.redirectHost }));
-  if (ext && !gated) {
+  if (ext) {
     return page("Connect an app to Agent Library", cxShell(`${cxPair(details.clientName)}
 <h1>Connect ${esc(details.clientName)}</h1><p class="lede">It wants to use documents in your library. Sign in to pick which projects. Nothing is shared yet.</p>
 ${clientFacts(details)}
-${cxExternalSignIn(ext, consent.handle, origin)}`), consent.headers, 200);
+${gated ? cxStart(consent.handle, [], null, true, cxAppOrigin(env)) : cxExternalSignIn(ext, consent.handle, origin)}`), consent.headers, 200);
   }
   // Not flagged: check for an app session first (cxHop). A flagged app always shows its warning and the sign-in options.
   const hop = gated ? null : await cxHop(env, consent, origin);
