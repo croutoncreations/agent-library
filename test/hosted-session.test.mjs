@@ -262,7 +262,8 @@ test("sign-out after another tab renewed the session (this page's CSRF token is 
   await openHome();
   // Another tab of the same browser signs in again: the shared cookie now names a session this page has no token for.
   assert.equal(await page.evaluate(async () => (await fetch("/auth/access-login", { method: "POST", headers: { "x-requested-with": "XMLHttpRequest" } })).status), 200);
-  assert.ok(liveSessions() >= 2, "this page's session and the other tab's are live");
+  const before = liveSessions();
+  assert.ok(before >= 2, "this page's session and the other tab's are live");
   const logoutStatuses = [];
   const onLogout = (r) => { if (new URL(r.url()).pathname === "/api/logout") logoutStatuses.push(r.status()); };
   page.on("response", onLogout);
@@ -270,7 +271,10 @@ test("sign-out after another tab renewed the session (this page's CSRF token is 
     await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => /Sign out/.test(b.textContent)).click());
     await page.waitForFunction(() => /Signed out/.test(document.body.innerText), { timeout: 20000 });
   } finally { page.off("response", onLogout); }
-  assert.equal(liveSessions(), 0, "no session survives sign-out");
+  // Sign-out ends only the session the cookie names (the other tab's). The page's earlier session is no longer named
+  // by any cookie in this browser (the renewal replaced it), so it stays live in the table until it expires.
+  assert.equal(liveSessions(), before - 1, "the session the cookie named was revoked");
+  assert.equal(await page.evaluate(async () => (await fetch("/api/me", { headers: { "x-requested-with": "XMLHttpRequest" } })).status), 401, "this browser is signed out");
   assert.deepEqual(logoutStatuses, [403, 200], "sign-out was refused for the stale token and sent again");
 });
 

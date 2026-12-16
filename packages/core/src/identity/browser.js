@@ -194,6 +194,9 @@ async function passwordSet(req, env, url, up, params) {
   }
   await env.OAUTH_KV.delete(key);
   const who = await personFor(env, rec.ident, rec.method ?? null, rec.source ?? null);
+  // A new password ends every other browser session of this person (a lost device, a stolen cookie): sign-out only ends
+  // the browser it's pressed in. Agent connections and API keys are separate; they're ended in Connections.
+  await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL").bind(nowMs(), who.principalId).run();
   return sessionRedirect(env, url, who.principalId, rec.next);
 }
 
@@ -340,6 +343,18 @@ export function callbackError(url) {
   return { title: "Sign-in didn't complete", msg: "The sign-in service couldn't finish signing you in. Try again." };
 }
 
+/**
+ * The same return URL loaded again after its sign-in claimed the transaction (an installed app capturing the provider's
+ * redirect, back, reload): back to where that sign-in was going. The record (signin-done:<sha256(state)>, 10 minutes)
+ * holds only that already-validated hash route; this response sets and clears no cookie and signs nobody in. Whoever
+ * holds the used URL (its state is 32 random bytes, only in the person's own callback URL or email) learns that route
+ * (it can be an invitation link, #/invite/<token>; accepting one still needs the invited address).
+ * Each record carries the id of the attempt that wrote it, so a failed parallel attempt removes only its own record.
+ */
+const doneKey = async (state) => `signin-done:${await sha256Hex(state)}`;
+const repeatRedirect = (url, done) => new Response(null, { status: 302,
+  headers: { location: `${url.origin}/${safeNext(done.next)}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+
 export async function signinCallback(req, env, url) {
   if (!browserSignInEnabled(env)) throw new HttpError(404, "not_found", "Not found");
   const state = url.searchParams.get("state") ?? "";
@@ -347,10 +362,14 @@ export async function signinCallback(req, env, url) {
   // A sign-up confirmation link (identity/signup-wait.js) carries the waiting tab's id as its state.
   const landed = await signupLinkLanded(req, env, url, "/auth/callback");
   if (landed) return landed;
-  const key = `signin:${await sha256Hex(state)}`;
+  const key = `signin:${await sha256Hex(state)}`, done = await doneKey(state);
   const tx = await env.OAUTH_KV.get(key, "json");
   const bind = cookie(req, TX_COOKIE);
   if (!tx || !bind || await sha256Hex(bind) !== tx.bind) {
+    // A sign-in already claimed this state: its destination (this request can come with no cookies at all: the app
+    // session cookie is SameSite=Strict and the provider's redirect is cross-site).
+    const repeat = await env.OAUTH_KV.get(done, "json");
+    if (repeat) return repeatRedirect(url, repeat);
     // No transaction for this browser: the link was used (a second tab, the email clicked again, a double click whose
     // first answer never arrived), expired, or belongs to another browser. A browser signed in to the app goes into the
     // app as itself: nothing is verified, spent or created, and the destination is fixed: the default route
@@ -362,13 +381,31 @@ export async function signinCallback(req, env, url) {
     return page(400, "This sign-in link can't be used here", "It may have been opened in a different browser, may have expired, or was already used. If you're already signed in, go to your library; if not, ask for a new link from the sign-in page.", url,
       { actions: [{ href: "/", label: "Go to Agent Library", primary: true }], keepSignin: true });
   }
+  // KV is eventually consistent: a repeat load may still see the transaction (its delete not yet visible). Read before
+  // this request writes its own record, so a record seen here means an earlier load claimed the transaction; that
+  // load's provider code or token is spent, so a refusal below means "already signed in", not a failed sign-in.
+  // Recovery links keep no record: "Set a new password" is never skipped.
+  const recovery = tx.kind === "recovery";
+  const earlier = recovery ? null : await env.OAUTH_KV.get(done, "json");
   await env.OAUTH_KV.delete(key);
   // An email link with a token hash instead of a code (identity/email-link.js), for the address it was asked for.
-  const viaTokenHash = tx.kind !== "recovery" && tokenHashLink(env, url);
+  const viaTokenHash = !recovery && tokenHashLink(env, url);
   if (!viaTokenHash && (url.searchParams.get("error") || !url.searchParams.get("code"))) {
+    if (earlier) return repeatRedirect(url, earlier);
     const f = callbackError(url);
     return page(401, f.title, f.msg, url, { next: tx.next });
   }
+  // Written before the upstream is asked, so a near-simultaneous second load sees it; removed again if this first
+  // attempt fails, so a failed sign-in loaded again still gets the error page rather than the app.
+  const attempt = randomToken(16);
+  if (!recovery && !earlier) await env.OAUTH_KV.put(done, JSON.stringify({ next: safeNext(tx.next), attempt }), { expirationTtl: TX_TTL });
+  // Best effort (KV has no compare-and-swap): remove the record only while it is still this attempt's, so a parallel
+  // load that lost the race (its code already spent) doesn't take away the record of the one that signed in.
+  const failed = async () => {
+    if (recovery || earlier) return;
+    const cur = await env.OAUTH_KV.get(done, "json");
+    if (cur?.attempt === attempt) await env.OAUTH_KV.delete(done);
+  };
   let ident, who;
   try {
     if (tx.kind === "recovery") return await recoveryLanded(env, url, adapters(env).identity.upstream(env), tx);
@@ -377,6 +414,8 @@ export async function signinCallback(req, env, url) {
     await retryPasswordRotation(env, ident);
     who = await personFor(env, ident, tx.method ?? null, tx.source ?? null);
   } catch (e) {
+    if (earlier && e instanceof HttpError && e.status < 500) return repeatRedirect(url, earlier);
+    await failed();
     if (e instanceof HttpError && e.code === "password_not_set") return page(502, ALMOST_DONE.title, ALMOST_DONE.msg, url, { next: tx.next });
     if (e instanceof HttpError && e.status < 500) {
       console.log("browser_signin_refused", e.code);
@@ -385,5 +424,13 @@ export async function signinCallback(req, env, url) {
     }
     throw e;
   }
-  return sessionRedirect(env, url, who.principalId, tx.next);
+  let res;
+  try { res = await sessionRedirect(env, url, who.principalId, tx.next); }
+  catch (e) { await failed(); throw e; }
+  // Signed in: if a parallel load that lost the race removed the record (it carried that load's id), write it back so
+  // later loads of this URL still go to the destination. Usually the record is there and nothing is written. Best
+  // effort (KV limits writes to one key to about one a second): a KV error must not lose the session this response sets.
+  try { if (!await env.OAUTH_KV.get(done, "json")) await env.OAUTH_KV.put(done, JSON.stringify({ next: safeNext(tx.next), attempt }), { expirationTtl: TX_TTL }); }
+  catch (e) { console.log("signin_done_rewrite_failed", e?.name ?? "error"); }
+  return res;
 }

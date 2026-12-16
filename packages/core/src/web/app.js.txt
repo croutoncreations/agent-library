@@ -653,6 +653,8 @@ async function resolvePathRoute(p) {
 var pathSeq = 0;
 
 async function logout() {
+  // Sign-out ends only the session this browser's cookie names (other devices stay signed in). signingOut stops new
+  // renewals; waiting for one in flight means the cookie already names its new session when sign-out is sent.
   signingOut = true;
   if (renewing) await renewing;
   try { await api("POST", "/api/logout", {}, { noAuthRedirect: true }); }
