@@ -59,7 +59,7 @@ export async function principalForIdentity(env, ident) {
   if (id) {
     // Keep the verified email current when this provider is how the person signs in to the app (invitations match it).
     // An owner-only consent link (self-host Access for SaaS) leaves the email from the app's own sign-in alone.
-    if (ident.email && ident.emailVerified && adapters(env).identity.browserSignIn(env)) {
+    if (ident.email && ident.emailVerified && (adapters(env).identity.browserSignIn(env) || !!adapters(env).identity.externalAccount?.(env))) {
       await DB.prepare("UPDATE principals SET email = ? WHERE id = ? AND email IS NOT ?").bind(ident.email, id, ident.email).run();
       // The link records the verified address too, so a later sign-in from another provider can match it (linkableByEmail).
       if (adapters(env).identity.linkVerifiedEmail?.(env)) await DB.prepare("UPDATE upstream_identities SET email = ? WHERE issuer = ? AND subject = ? AND email <> ?").bind(ident.email, ident.issuer, ident.subject, ident.email).run();

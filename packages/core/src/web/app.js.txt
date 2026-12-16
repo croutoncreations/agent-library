@@ -265,6 +265,16 @@ async function authMethods(signal) {
   return AUTH;
 }
 function redirectSignIn() { return !!(AUTH && AUTH.redirect); }
+function externalAccount() { return (AUTH && AUTH.external_account) || null; }
+function externalReturnUrl() {
+  var h = location.hash && location.hash !== "#/" ? location.hash : "";
+  return location.origin + "/" + h;
+}
+function externalSignInHref(signUp) {
+  var ext = externalAccount(); if (!ext) return "/";
+  var base = (signUp && ext.signUpUrl) ? ext.signUpUrl : ext.signInUrl;
+  return base + (base.indexOf("?") >= 0 ? "&" : "?") + "next=" + encodeURIComponent(externalReturnUrl());
+}
 // Loads Cloudflare's Turnstile script once (allowed by the shell's CSP only when the installation enables it) and
 // renders the widget into el. The submit button stays enabled: the server decides (an installation may exempt its own
 // test addresses, which the page can't know), and without a passed check it answers "Complete the human check".
@@ -294,7 +304,7 @@ function signInHref() {
 var renewing = null, signingOut = false;
 // The app session ended but Access may still be signed in: get a new app session for the same user.
 function renewSession() {
-  if (!hostedApp() || redirectSignIn() || !S.me || signingOut) return Promise.resolve(false);
+  if ((!hostedApp() && !sharedAccountSignIn()) || redirectSignIn() || !S.me || signingOut) return Promise.resolve(false);
   if (!renewing) {
     var uid = S.me.id;
     renewing = (async function () {
@@ -344,7 +354,7 @@ function onUnauthenticated() {
   HOME.cacheClear(null); HOME.favClear(); thumbClear();
   S.me = null; S.csrf = null;
   runCleanups(true);
-  if (wasIn && hostedApp() && !redirectSignIn() && !signingOut && reloadForSignIn()) return;
+  if (wasIn && hostedApp() && !redirectSignIn() && !externalAccount() && !signingOut && reloadForSignIn()) return;
   viewLogin(wasIn ? "Your session ended. Any unsaved text was kept in this browser and will be offered again after you sign in as the same user. Log out to clear it." : "");
 }
 
@@ -405,9 +415,11 @@ function setWho() {
   whoEl.replaceChildren();
   if (!S.me) return;
   var name = S.me.label || S.me.id;
+  var ext = externalAccount();
   var menu = h("div", { class: "menu", role: "menu", hidden: true },
-    h("div", { class: "who-label" }, "Signed in to Agent Library as", h("strong", { text: name })),
+    h("div", { class: "who-label" }, "Signed in to Agent Library as", h("strong", { text: name }), ext && ext.brandTagline ? h("span", { class: "small muted", text: ext.brandTagline }) : null),
     h("a", { href: "#/settings/account", role: "menuitem", onclick: closeMenu }, icon("user"), S.multiUser ? "Account and plan" : "Account"),
+    ext && ext.accountUrl ? h("a", { href: ext.accountUrl, role: "menuitem", onclick: closeMenu }, icon("user"), (ext.brandName ? ext.brandName + " account" : "Central account")) : null,
     h("a", { href: "#/settings/apps", role: "menuitem", onclick: closeMenu }, icon("plug"), "Connected apps"),
     h("a", { href: "#/settings/api-keys", role: "menuitem", onclick: closeMenu }, icon("key"), "API keys"),
     h("a", { href: "#/settings/tokens", role: "menuitem", onclick: closeMenu }, icon("key"), "Agent tokens"),
@@ -850,6 +862,25 @@ function viewLogin(note) {
     // Focus the heading (no ring on an option, which would look pre-selected); Tab reaches the options in order.
     title.focus({ preventScroll: true });
     void first;
+    return;
+  }
+  var ext = externalAccount();
+  if (ext) {
+    var extTitle = h("h1", { text: "Sign in to Agent Library", tabindex: "-1" });
+    var brand = ext.brandName || "your account";
+    var extBtn = h("a", { class: "btn", href: externalSignInHref(false) }, "Sign in with " + brand);
+    shell([], h("div", { class: "signin-wrap" },
+      note ? h("p", { class: "banner", role: "status", text: note }) : null,
+      h("div", { class: "card signin" },
+        h("div", { class: "signin-head" }, brandLogo(52), extTitle,
+          h("p", { class: "signin-sub", text: "One home for everything your agents make." }),
+          ext.brandTagline ? h("p", { class: "small muted", text: ext.brandTagline }) : null),
+        h("div", { class: "signin-body" }, extBtn),
+        ext.signUpUrl
+          ? h("p", { class: "signin-foot" }, "New here? ", h("a", { href: externalSignInHref(true), text: "Create a " + brand + " account" }), ".")
+          : null,
+        legalFoot())));
+    extTitle.focus({ preventScroll: true });
     return;
   }
   if (hostedApp()) {
@@ -6150,7 +6181,8 @@ function bootSignal(attempt) {
 }
 // Cloudflare Access in front of the app (self-hosted): signing in means an Access session plus /auth/access-login.
 // Installations with their own sign-in page (GET /auth/methods redirect:true, e.g. hosted) use /auth/signin instead.
-function accessSignIn() { return hostedApp() && !redirectSignIn(); }
+function accessSignIn() { return hostedApp() && !redirectSignIn() && !externalAccount(); }
+function sharedAccountSignIn() { return !!externalAccount() && !redirectSignIn(); }
 // Access: an expired session answers with a redirect to its (cross-origin) sign-in page, which a fetch reports as a
 // network error, exactly like being offline. Tell the two apart without following the redirect.
 async function accessWantsSignIn(attempt) {
@@ -6175,9 +6207,10 @@ function bootSignIn(attempt) {
       return bootMe(await api("GET", "/api/me", undefined, { noAuthRedirect: true, signal: bootSignal(attempt) }));
     } catch (e1) {
       if (e1.status === 0 && await accessWantsSignIn(attempt)) throw new ApiError(401, { error: { code: "access_signin", message: "Sign in with Cloudflare Access" } });
-      // Access: exchange the verified Cloudflare Access identity for an app session (no passphrase).
-      if (e1.status !== 401 || !accessSignIn() || /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw e1;
-      await api("POST", "/auth/access-login", {}, { noAuthRedirect: true, signal: bootSignal(attempt) });
+      // Access or shared central account: exchange the verified identity cookie for an app session (no passphrase).
+      if (e1.status !== 401 || (!sharedAccountSignIn() && (!accessSignIn() || /^(localhost|127\.0\.0\.1)$/.test(location.hostname)))) throw e1;
+      var src = signupSource();
+      await api("POST", "/auth/access-login", src ? { src: src } : {}, { noAuthRedirect: true, signal: bootSignal(attempt) });
       return bootMe(await api("GET", "/api/me", undefined, { noAuthRedirect: true, signal: bootSignal(attempt) }));
     }
   })();

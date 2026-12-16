@@ -6,7 +6,8 @@ import { onboardingStatus, refreshWelcome, startOnboarding, updateOnboarding } f
 import { TEXT_WRITE_BODY_BYTES } from "./text-limits.js";
 import { adapters, afterResponse, notify, resolveAdapters, withAdapters, withWaitUntil } from "./adapters.js";
 import { PASSWORD_MIN } from "./identity/password.js";
-import { UTM } from "./identity/signup-source.js";
+import { principalForIdentity } from "./identity/accounts.js";
+import { UTM, parseSignupSource, recordSignup } from "./identity/signup-source.js";
 import { appSignupRoute, browserSignInEnabled, checkEmailPage, consentSession, passwordStart, signinCallback, signinChoices, signinStart } from "./identity/browser.js";
 import { TURNSTILE_ORIGIN, turnstileSiteKey } from "./identity/turnstile.js";
 import { disableAppClient, listAppClients, registerAppClient, revokePublisher, setPublisherSharing, updateAppClient } from "./api/app-clients.js";
@@ -134,25 +135,38 @@ async function devLogin(req, env, url) {
 async function accessLogin(req, env, url) {
   const origin = req.headers.get("origin");
   if (origin && origin !== url.origin) throw new HttpError(403, "bad_origin", "Cross-origin requests are not allowed");
-  const id = await adapters(env).identity.login(req, env);
+  const identity = adapters(env).identity;
+  const id = await identity.login(req, env);
   if (!id) throw new HttpError(401, "access_not_configured", "Hosted identity is not configured");
-  let p = await env.DB.prepare("SELECT id, kind FROM principals WHERE issuer = ? AND subject = ?").bind(id.issuer, id.subject).first();
-  if (p && p.kind !== "human") throw new HttpError(403, "forbidden", "Not a human principal");
-  if (!p) {
-    const owners = (await env.DB.prepare("SELECT id FROM principals WHERE kind = 'human' AND issuer = ?").bind(id.issuer).all()).results;
-    if (owners.length > 1) throw new HttpError(409, "identity_changed", "This sign-in has a new Access user ID and the owner account is ambiguous. No account was created.");
-    if (owners.length === 1) {
-      await env.DB.prepare("UPDATE principals SET subject = ? WHERE id = ?").bind(id.subject, owners[0].id).run();
-      console.log("owner_subject_relinked", owners[0].id);
-      p = { id: owners[0].id };
+  let p;
+  if (identity.multiUser?.(env) && id.emailVerified !== undefined) {
+    let source = null;
+    try {
+      const b = await body(req);
+      source = parseSignupSource(b?.src);
+    } catch {}
+    const who = await principalForIdentity(env, id);
+    if (who.created) await recordSignup(env, who.principalId, id.email, { method: "account", surface: "app", source });
+    p = { id: who.principalId };
+  } else {
+    p = await env.DB.prepare("SELECT id, kind FROM principals WHERE issuer = ? AND subject = ?").bind(id.issuer, id.subject).first();
+    if (p && p.kind !== "human") throw new HttpError(403, "forbidden", "Not a human principal");
+    if (!p) {
+      const owners = (await env.DB.prepare("SELECT id FROM principals WHERE kind = 'human' AND issuer = ?").bind(id.issuer).all()).results;
+      if (owners.length > 1) throw new HttpError(409, "identity_changed", "This sign-in has a new Access user ID and the owner account is ambiguous. No account was created.");
+      if (owners.length === 1) {
+        await env.DB.prepare("UPDATE principals SET subject = ? WHERE id = ?").bind(id.subject, owners[0].id).run();
+        console.log("owner_subject_relinked", owners[0].id);
+        p = { id: owners[0].id };
+      }
     }
+    if (!p) {
+      p = { id: randomId("hum") };
+      await env.DB.prepare("INSERT INTO principals (id, kind, issuer, subject, label, created_at) VALUES (?, 'human', ?, ?, 'Owner', ?)").bind(p.id, id.issuer, id.subject, nowIso()).run();
+    }
+    // Keep the verified sign-in email current (matches workspace invitations). Never used for authorization.
+    if (id.email) await env.DB.prepare("UPDATE principals SET email = ? WHERE id = ? AND email IS NOT ?").bind(String(id.email).toLowerCase(), p.id, String(id.email).toLowerCase()).run();
   }
-  if (!p) {
-    p = { id: randomId("hum") };
-    await env.DB.prepare("INSERT INTO principals (id, kind, issuer, subject, label, created_at) VALUES (?, 'human', ?, ?, 'Owner', ?)").bind(p.id, id.issuer, id.subject, nowIso()).run();
-  }
-  // Keep the verified sign-in email current (matches workspace invitations). Never used for authorization.
-  if (id.email) await env.DB.prepare("UPDATE principals SET email = ? WHERE id = ? AND email IS NOT ?").bind(String(id.email).toLowerCase(), p.id, String(id.email).toLowerCase()).run();
   const sid = randomId("ses", 32);
   const csrf = randomId("csrf", 18);
   await env.DB.prepare("INSERT INTO sessions (id_hash, principal_id, csrf, expires_at) VALUES (?, ?, ?, ?)").bind(await sha256Hex(sid), p.id, csrf, nowMs() + 30 * 864e5).run();
@@ -201,7 +215,7 @@ function legalLinks(env) {
   return privacy || terms ? { privacy, terms } : null;
 }
 // How this installation signs people in (public; the browser app picks its sign-in screen from it).
-  if (m === "GET" && path === "/auth/methods") return json({ redirect: browserSignInEnabled(env), choices: signinChoices(env), password_min: PASSWORD_MIN, turnstile_site_key: emailTurnstile(env), legal: legalLinks(env), access: adapters(env).identity.enabled(env), local: !!env.LOCAL_DEV_LOGIN && ["localhost", "127.0.0.1"].includes(url.hostname) }, 200, { "cache-control": "no-store" });
+  if (m === "GET" && path === "/auth/methods") return json({ redirect: browserSignInEnabled(env), choices: signinChoices(env), password_min: PASSWORD_MIN, turnstile_site_key: emailTurnstile(env), legal: legalLinks(env), access: adapters(env).identity.enabled(env), external_account: adapters(env).identity.externalAccount?.(env) ?? null, local: !!env.LOCAL_DEV_LOGIN && ["localhost", "127.0.0.1"].includes(url.hostname) }, 200, { "cache-control": "no-store" });
   if ((m === "GET" || m === "POST") && path === "/auth/signin") return signinStart(req, env, url);
   if (m === "GET" && path === "/auth/callback") { await authRate(env, req, "authcb"); return signinCallback(req, env, url); }
   if (m === "POST" && path === "/auth/password") return passwordStart(req, env, url);
@@ -249,7 +263,10 @@ function legalLinks(env) {
     requireHuman(ctx);
     // Only this browser's session: the person's other devices stay signed in.
     await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE id_hash = ? AND revoked_at IS NULL").bind(nowMs(), ctx.sessionHash).run();
-    return withCookies(json({ ok: true }), [...sessionCookie(url, "", 0), "al_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"]);
+    let extraCookies = [];
+    try { extraCookies = (await adapters(env).identity.logout?.(req, env)) ?? []; }
+    catch (err) { console.error("identity_logout_failed", err?.message ?? String(err)); }
+    return withCookies(json({ ok: true }), [...sessionCookie(url, "", 0), "al_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0", ...extraCookies]);
   }
   if (seg[0] === "workspaces") {
     if (seg.length === 1 && m === "GET") return json(await listWorkspaces(ctx));

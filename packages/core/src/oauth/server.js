@@ -574,12 +574,52 @@ async function cxHop(env, consent, origin) {
   h.set("cache-control", "no-store"); h.set("referrer-policy", "no-referrer");
   return new Response(null, { status: 302, headers: h });
 }
-/** Back from the app host (cxHop): signed in -> the grant page; otherwise the sign-in options, as before. */
+/** External central account sign-in block for the consent page (e.g. a shared parent-domain account service). */
+function cxExternalSignIn(ext, handle, origin) {
+  const resume = `${origin}/authorize/resume?h=${encodeURIComponent(handle)}`;
+  const sep = ext.signInUrl.includes("?") ? "&" : "?";
+  const signInHref = `${ext.signInUrl}${sep}next=${encodeURIComponent(resume)}`;
+  const brand = ext.brandName || "your account";
+  const signUp = ext.signUpUrl
+    ? `<p class="fine cx-links">New here? <a href="${esc(`${ext.signUpUrl}${ext.signUpUrl.includes("?") ? "&" : "?"}next=${encodeURIComponent(resume)}`)}">Create a ${esc(brand)} account</a></p>`
+    : "";
+  const tagline = ext.brandTagline ? `<p class="fine cx-links">${esc(ext.brandTagline)}</p>` : "";
+  return `<div class="cx-signin"><a class="btn primary" href="${esc(signInHref)}" style="display:block;text-align:center;text-decoration:none">Sign in with ${esc(brand)}</a>${signUp}${tagline}</div>
+<form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><input type="hidden" name="step" value="signin"><div class="bar"><button name="decision" value="deny">Cancel</button></div></form>`;
+}
+function externalAccountFor(env) {
+  const id = adapters(env).identity;
+  return id.enabled(env) ? (id.externalAccount?.(env) ?? null) : null;
+}
+function upstreamOrigins(env) {
+  const u = adapters(env).identity.upstream(env);
+  return u ? u.origins() : [];
+}
+/** Back from the app host (cxHop) or external central sign-in: signed in -> the grant page; otherwise sign-in options. */
 async function authorizeResume(req, env, as, origin, url) {
   const oauth = as.getOAuthApi(env);
   const handle = url.searchParams.get("h") ?? "";
   const risk = /^[A-Za-z0-9_-]{20,200}$/.test(handle) ? await env.OAUTH_KV.get(`cxrisk:${await sha(handle)}`, "json") : null;
-  if ((risk?.state !== "clear" && risk?.state !== "accepted") || !risk.view) return errorPage("This consent page expired. Start connecting again from the app.");
+  if ((risk?.state !== "clear" && risk?.state !== "accepted") || (!risk.view && !risk.pubName)) return errorPage("This consent page expired. Start connecting again from the app.");
+  const ext = externalAccountFor(env);
+  if (ext) {
+    const id = await adapters(env).identity.session(req, env);
+    if (id) {
+      const approved = await oauth.approveConsent(req, handle, { scope: [risk.isPub ? SCOPES.publish : SCOPES.read] });
+      return signedInConsent(env, oauth, { request: approved.request, data: { risk_accepted: risk.state === "accepted", method: "account" }, headers: approved.headers }, id, origin);
+    }
+    if (risk.isPub) {
+      return page("Connect an app to Agent Library", cxShell(`${cxPair(risk.pubName)}
+<h1>Connect ${esc(risk.pubName)}</h1><p class="lede">It wants to publish its own files to your library. Sign in to choose where they go. Nothing is shared yet.</p>
+<div class="chips">${cxChip("ok", "check", "Registered by you")}${risk.pubRedirectHost ? cxChip("", "back", `Returns to ${esc(risk.pubRedirectHost)}`) : ""}</div>
+${cxExternalSignIn(ext, handle, origin)}`), new Headers({ "cache-control": "no-store" }), 200);
+    }
+    const d = risk.view;
+    return page("Connect an app to Agent Library", cxShell(`${cxPair(d.clientName)}
+<h1>Connect ${esc(d.clientName)}</h1><p class="lede">It wants to use documents in your library. Sign in to pick which projects. Nothing is shared yet.</p>
+${clientFacts(d)}
+${cxExternalSignIn(ext, handle, origin)}`), new Headers({ "cache-control": "no-store" }), 200);
+  }
   const code = url.searchParams.get("c") ?? "";
   // Only an unflagged app skips sign-in (a flagged one never hops; "accepted" arrives here only from Sign in links).
   if (risk.state === "clear" && /^[A-Za-z0-9_-]{20,100}$/.test(code)) {
@@ -595,7 +635,7 @@ async function authorizeResume(req, env, as, origin, url) {
   return page("Connect an app to Agent Library", cxShell(`${cxPair(d.clientName)}
 <h1>Connect ${esc(d.clientName)}</h1><p class="lede">It wants to use documents in your library. Sign in to pick which projects. Nothing is shared yet.</p>
 ${clientFacts(d)}
-${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${cxTurnstileScript(env)}`), new Headers({ "cache-control": "no-store" }), 200, upstreamFor(env).origins(), { turnstile: !!cxTurnstile(env) });
+${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${cxTurnstileScript(env)}`), new Headers({ "cache-control": "no-store" }), 200, upstreamOrigins(env), { turnstile: !!cxTurnstile(env) });
 }
 // Create an account without leaving the consent page (Create an account under the password form; the page runs no
 // script, so it's a plain page of its own). It posts step=signup to /authorize.
@@ -639,17 +679,28 @@ async function authorizeGet(req, env, as, origin) {
     throw new AuthorizationError("invalid_request", { description: "PKCE S256 is required", redirectUri: parsed.redirectUri, state: parsed.state, issuer: parsed.issuer });
   const pubCheck = await checkPublisherRequest(env, parsed, origin);
   if (pubCheck?.error) return errorPage(pubCheck.error);
+  const ext = externalAccountFor(env);
   if (pubCheck?.app) {
     if (!parsed.state) return errorPage("state is required.");
     // Optional destination hint from the app (agentlib_project / agentlib_folder). It only pre-fills the owner's
     // choices; keyed by the request's unique PKCE challenge so it survives the owner sign-in round trip.
     const hint = cxPublishHint(new URL(req.url).searchParams);
     if (hint) await env.OAUTH_KV.put(`pubhint:${await sha(parsed.clientId + " " + parsed.codeChallenge)}`, JSON.stringify(hint), { expirationTtl: 900 });
+    const app = pubCheck.app;
+    if (ext) {
+      const id = await adapters(env).identity.session(req, env);
+      if (id) return signedInConsent(env, oauth, { request: parsed, data: { risk_accepted: false, method: "account" }, headers: new Headers({ "cache-control": "no-store" }) }, id, origin);
+      const consent2 = await oauth.beginConsent(parsed);
+      await env.OAUTH_KV.put(`cxrisk:${await sha(consent2.handle)}`, JSON.stringify({ state: "clear", isPub: true, pubName: app.display_name, pubRedirectHost: new URL(parsed.redirectUri).host }), { expirationTtl: 600 });
+      return page("Connect an app to Agent Library", cxShell(`${cxPair(app.display_name)}
+<h1>Connect ${esc(app.display_name)}</h1><p class="lede">It wants to publish its own files to your library. Sign in to choose where they go. Nothing is shared yet.</p>
+<div class="chips">${cxChip("ok", "check", "Registered by you")}${cxChip("", "back", `Returns to ${esc(new URL(parsed.redirectUri).host)}`)}</div>
+${cxExternalSignIn(ext, consent2.handle, origin)}`), consent2.headers, 200);
+    }
     const consent2 = await oauth.beginConsent(parsed);
     // Owner-registered publisher: never gated (its name and callbacks were set by the owner).
     await env.OAUTH_KV.put(`cxrisk:${await sha(consent2.handle)}`, JSON.stringify({ state: "clear" }), { expirationTtl: 600 });
     const targets2 = upstreamFor(env).origins();
-    const app = pubCheck.app;
     return page("Connect an app to Agent Library", cxShell(`${cxPair(app.display_name)}
 <h1>Connect ${esc(app.display_name)}</h1><p class="lede">It wants to publish its own files to your library. Sign in to choose where they go. Nothing is shared yet.</p>
 <div class="chips">${cxChip("ok", "check", "Registered by you")}${cxChip("", "back", `Returns to ${esc(new URL(parsed.redirectUri).host)}`)}</div>
@@ -657,14 +708,24 @@ ${cxStart(consent2.handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(
   }
   if (!allowedRedirect(parsed.redirectUri)) return errorPage("This app's callback address is not allowed to connect.");
   const details = await cxDescribe(oauth, parsed);
-  const consent = await oauth.beginConsent(parsed);
-  const targets = upstreamFor(env).origins();
   const gated = cxTrust(details).kind === "impersonation";
+  if (ext && !gated) {
+    const id = await adapters(env).identity.session(req, env);
+    if (id) return signedInConsent(env, oauth, { request: parsed, data: { risk_accepted: false, method: "account" }, headers: new Headers({ "cache-control": "no-store" }) }, id, origin);
+  }
+  const consent = await oauth.beginConsent(parsed);
+  const targets = ext ? [] : upstreamFor(env).origins();
   // Every reader consent gets a record: "gated" (sign-in refused until "continue anyway", step=risk) or "clear". A
   // missing record refuses sign-in, so a lost write fails closed.
   const view = { clientName: details.clientName, clientDomain: details.clientDomain ?? null, redirectHost: details.redirectHost, redirectUri: details.redirectUri, redirectIsLoopback: details.redirectIsLoopback };
   await env.OAUTH_KV.put(`cxrisk:${await sha(consent.handle)}`, JSON.stringify({ state: gated ? "gated" : "clear", view }), { expirationTtl: 600 });
   if (gated) console.log("oauth_impersonation_warning " + JSON.stringify({ shown: true, client_name: String(details.clientName).slice(0, 100), redirect_host: details.redirectHost }));
+  if (ext) {
+    return page("Connect an app to Agent Library", cxShell(`${cxPair(details.clientName)}
+<h1>Connect ${esc(details.clientName)}</h1><p class="lede">It wants to use documents in your library. Sign in to pick which projects. Nothing is shared yet.</p>
+${clientFacts(details)}
+${gated ? cxStart(consent.handle, [], null, true, cxAppOrigin(env)) : cxExternalSignIn(ext, consent.handle, origin)}`), consent.headers, 200);
+  }
   // Not flagged: check for an app session first (cxHop). A flagged app always shows its warning and the sign-in options.
   const hop = gated ? null : await cxHop(env, consent, origin);
   if (hop) return hop;
@@ -700,10 +761,22 @@ async function authorizePost(req, env, as, origin) {
     await env.OAUTH_KV.put(key, JSON.stringify({ ...risk, state: "accepted" }), { expirationTtl: 600 });
     const d = risk.view;
     console.log("oauth_impersonation_warning " + JSON.stringify({ accepted: true, client_name: d ? String(d.clientName).slice(0, 100) : null, redirect_host: d?.redirectHost ?? null }));
+    const ext = externalAccountFor(env);
+    if (ext) {
+      const id = await adapters(env).identity.session(req, env);
+      if (id) {
+        const approved = await oauth.approveConsent(req, handle, { scope: [SCOPES.read] });
+        return signedInConsent(env, oauth, { request: approved.request, data: { risk_accepted: true, method: "account" }, headers: approved.headers }, id, origin);
+      }
+      return page("Connect an app to Agent Library", cxShell(`${d ? cxPair(d.clientName) : ""}
+<h1>${d ? `Connect ${esc(d.clientName)}` : "Connect an app"}</h1><p class="lede">You chose to continue. Sign in to pick which projects. Nothing is shared yet.</p>
+${d ? clientFacts(d) : ""}
+${cxExternalSignIn(ext, handle, origin)}`), new Headers({ "cache-control": "no-store" }), 200);
+    }
     return page("Connect an app to Agent Library", cxShell(`${d ? cxPair(d.clientName) : ""}
 <h1>${d ? `Connect ${esc(d.clientName)}` : "Connect an app"}</h1><p class="lede">You chose to continue. Sign in to pick which projects. Nothing is shared yet.</p>
 ${d ? clientFacts(d) : ""}
-${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${cxTurnstileScript(env)}`), new Headers({ "cache-control": "no-store" }), 200, upstreamFor(env).origins(), { turnstile: !!cxTurnstile(env) });
+${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${cxTurnstileScript(env)}`), new Headers({ "cache-control": "no-store" }), 200, upstreamOrigins(env), { turnstile: !!cxTurnstile(env) });
   }
   if (step === "signin") {
     // An impersonation warning must be passed (step=risk) before signing in; no record (expired, lost) refuses too.
