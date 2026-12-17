@@ -59,7 +59,11 @@ The deployable Worker is a committed, byte-pinned bundle. `npm run build:design`
 - `src/file-tools/*` (files for OAuth connections, `build-file-tools-fixes.mjs`);
 - `src/review/*` (optional review per document, `build-review.mjs`);
 - `src/offline/*` (installed app shell and offline launch, [offline.md](offline.md), `build-offline-shell.mjs`);
-- `src/auth.ts` (the per-project document cap, `PROJECT_ARTIFACT_LIMIT`, `build-artifact-limits.mjs`, the last step).
+- `src/auth.ts` (the per-project document cap, `PROJECT_ARTIFACT_LIMIT`, `build-artifact-limits.mjs`);
+- `src/diagrams/*` plus the pinned Mermaid bundle from `node_modules/mermaid` (diagrams in Markdown, [diagrams.md](diagrams.md), `build-diagrams.mjs`);
+- the rendered HTML page wrapper (`build-html-page-fixes.mjs`, the last step).
+
+Diagrams are drawn in the reader's browser, never on the server: a same-origin Web Worker runs Mermaid and returns SVG text, which the app shows as an `<img>` from a `blob:` URL. Nothing in a diagram can run script, and the app CSP is unchanged.
 
 Each step must leave every other byte unchanged and records hashes in a `*-preservation.json` manifest. CI's `npm run check:bundle` rebuilds in a temporary copy and fails on any difference. Because of this, every change to what ships is a reviewable source diff, and the shipped bytes are reproducible.
 

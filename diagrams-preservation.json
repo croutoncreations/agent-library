@@ -1,0 +1,66 @@
+{
+  "base_app_connect_files_sha256": "efc13b7672aa3521c89a518ed6f657667dc02eb37f5cb2bfa9746ecb8ee55af3",
+  "integrated_sha256": "a409fffb21b77e93fb11554fb6e6759c0be5d22183d3630a2143eb27c46926f4",
+  "preserved_outside_patches_sha256": "599a2a3670931f693611af6e437f50f8bfa45acf1a821f6b8d4b74336d5f711e",
+  "mermaid": {
+    "version": "13.0.0",
+    "file": "node_modules/mermaid/dist/mermaid.min.js",
+    "sha256": "bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5"
+  },
+  "diagram_js_sha256": "a40e848a2b1e4946869030dc9cbc1a7b6ec458978f1650668ff4e8eca460eb24",
+  "sources_sha256": {
+    "src/diagrams/worker.js": "b5c23abac60fbc37814cb7cbb95eab850ead3e22b07b66026a70183d54df7da5",
+    "src/diagrams/browser.js": "063139b542372dc338d82bfa127c8a5daaee19b80f43268f27ac4c0809922540",
+    "src/diagrams/browser.css": "6bac67be37ea473b3f4e41115ffc623bc4053542c6319747c60c5d872d1d524a"
+  },
+  "patches": [
+    {
+      "name": "mcp (documents): instructions mention diagrams",
+      "module": "// src/oauth/mcp.ts",
+      "find_sha256": "0018f72fad8088c268c5c7ade13c8a2ce65065277eabc2841ee5450f3d6e62df",
+      "replace_sha256": "b3165a44d47f9401cab27856ead71acc221bf4616f9dd10bc102530e8f334cb9"
+    },
+    {
+      "name": "mcp (files): instructions mention diagrams",
+      "module": "// src/oauth/mcp.ts",
+      "find_sha256": "d26830dd23c6a01dc1382bf5012e2d3ef863e26e223ee57f9e9762a19d17a9ce",
+      "replace_sha256": "601ac5de1e368ffc17ae5791fb5d5593e4e0acba2372ceaea9bd1f1fdb57a006"
+    },
+    {
+      "name": "legacy mcp: instructions mention diagrams",
+      "module": "// src/mcp.ts",
+      "find_sha256": "5ededab864ff4b049d62c3e5dcfb81633d0ef1364deb9d6b1d5d7747f5ec70d9",
+      "replace_sha256": "cb9acd46aff2830d82eb1a14f5053143b1e4802715b760412ef94ff75297fe71"
+    },
+    {
+      "name": "diagram module (before src/ui.ts)",
+      "module": "// src/diagrams.ts",
+      "find_sha256": "2c6fabe4533a00ccc36ecdd6d52c7489094bf846b8b51cd831f568308228c99a",
+      "replace_sha256": "955b3b025fd297d4f5a69044649846236c56561dcdebd53c9bcf1c33c46bc4f9"
+    },
+    {
+      "name": "ui: diagram styles",
+      "module": "// src/ui.ts",
+      "find_sha256": "dbf4cdd569563992bd40313f20a86bcb55703a554eed9585301382dce9e6ee4e",
+      "replace_sha256": "8cfc9e749b4c96e6ac9f478a8f725c1524413a28f3f71945b43e7fdb89398dbf"
+    },
+    {
+      "name": "ui: the diagram worker URL",
+      "module": "// src/ui.ts",
+      "find_sha256": "7d714dcaf826c55aada3a535e8401e38bac7ed972738da1a6b88e4d55a31b2e0",
+      "replace_sha256": "acadc5beb1adb4228198569637203a88bf52b77450f8a57e84718bc13e4bda3e"
+    },
+    {
+      "name": "ui: diagram helpers",
+      "module": "// src/ui.ts",
+      "find_sha256": "1adf56d98ada63fd86c70df02a6f3ee52a32c0b6b078cd4dbe0fecbf17bcab60",
+      "replace_sha256": "199f9c7771d3393573d8e42a68905823f624a39ab8d39aeb9556b564ff6d8d9e"
+    },
+    {
+      "name": "route: the diagram worker script (immutable, hash-named)",
+      "module": "// src/index.ts",
+      "find_sha256": "2b2aa14df6ba2a8c5f3561456b41dd53a9f9882ddbaf3d02b776f51d91993894",
+      "replace_sha256": "f930285514868d77fbf9913c24b682bd7eb60430041bb2ae9c913ada428ea767"
+    }
+  ]
+}

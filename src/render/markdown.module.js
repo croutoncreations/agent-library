@@ -130,6 +130,16 @@ function renderTable(lines, i, inline_, budget) {
   return { html: out.join(""), next: j };
 }
 __name(renderTable, "renderTable");
+// Diagram fences. A fenced block whose info string's first word is "mermaid" (any case) is still rendered as escaped
+// source, exactly like any other code block, but marked with data-diagram so the browser can draw it (docs/diagrams.md).
+// The marker is a fixed attribute value chosen by the server; the info string itself is never copied into the output.
+// Every other fence keeps its exact <pre><code> output. Without the browser renderer (or on error) the source stays.
+var DIAGRAM_LANGS = { mermaid: "mermaid" };
+function fenceLang(line) {
+  const word = line.slice(3).trim().split(/[\s{]/)[0].toLowerCase();
+  return Object.prototype.hasOwnProperty.call(DIAGRAM_LANGS, word) ? DIAGRAM_LANGS[word] : null;
+}
+__name(fenceLang, "fenceLang");
 function renderMarkdown(src, image) {
   const inline_ = /* @__PURE__ */ __name((s) => inline(s, image), "inline_");
   const tableBudget = { cells: TABLE_MAX_CELLS };
@@ -150,9 +160,9 @@ function renderMarkdown(src, image) {
     if (/^```/.test(line)) {
       flush();
       closeList();
-      const code = [];
+      const code = [], lang = fenceLang(line);
       while (++i < lines.length && !/^```/.test(lines[i])) code.push(lines[i]);
-      out2.push(`<pre><code>${esc2(code.join("\n"))}</code></pre>`);
+      out2.push(lang ? `<pre data-diagram="${lang}"><code>${esc2(code.join("\n"))}</code></pre>` : `<pre><code>${esc2(code.join("\n"))}</code></pre>`);
       continue;
     }
     if (isTableStart(lines, i, tableBudget)) {

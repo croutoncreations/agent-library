@@ -1,6 +1,6 @@
 {
-  "base_icon_fixes_sha256": "b04ff0ffee5eb3663cabc3a294442cc649967b3c17d63035ae9bb78994dccd89",
-  "integrated_sha256": "cf072a395334ddb4d2fdd647f3e2bda39f0a5f399bb21aaba8680bbcbbba09a7",
+  "base_icon_fixes_sha256": "cbe12ad24469a22e34129faa83a3526417dd0c3e0211ce6923d5977f9e17fa0b",
+  "integrated_sha256": "58e805b1a6197f9c0a6d60203272b24658892b38694039349d2796a4f8767fe0",
   "sources_sha256": {
     "service.js": "8b1c74c4d7a99af0b5aaad18fb02584d28249e743ebd28b5d5e961734892c49f",
     "oauth-tools.js": "abc5f4eb6d87826363a6c865388eeee5073435d65f531db0f0e429b594daf473",

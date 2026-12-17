@@ -1,4 +1,4 @@
-// Rendered HTML page fixes (runs last, after build-app-connect-files.mjs; no migration).
+// Rendered HTML page fixes (runs last, after build-diagrams.mjs; no migration).
 // The page wrapper written around a sanitized HTML document (renderHtmlDocument, in the bundle's "// src/html.ts"
 // module; there is no maintained source file for it, it comes from baseline/index.js) declared
 // html{color-scheme:light dark}. The app shows the page on a white canvas (iframe.htmlview, and the offline copy),
@@ -11,8 +11,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const input = readFileSync('src/index.js', 'utf8');
-const base = JSON.parse(readFileSync('app-connect-files-preservation.json', 'utf8')).integrated_sha256;
-if (sha(input) !== base) throw Error('Run build-app-connect-files.mjs before build-html-page-fixes.mjs');
+const base = JSON.parse(readFileSync('diagrams-preservation.json', 'utf8')).integrated_sha256;
+if (sha(input) !== base) throw Error('Run build-diagrams.mjs before build-html-page-fixes.mjs');
 const once = (needle, what) => { const i = input.indexOf(needle); if (i < 0 || input.indexOf(needle, i + 1) >= 0) throw Error('Expected exactly one ' + what); return i; };
 const moduleOf = (i) => { const m = input.lastIndexOf('\n// src/', i); return input.slice(m + 1, input.indexOf('\n', m + 1)); };
 const PATCHES = [
@@ -30,7 +30,7 @@ const gaps = [];
 for (const s of spans) { gaps.push(input.slice(pos, s.a)); out += input.slice(pos, s.a) + s.replace; pos = s.b; }
 gaps.push(input.slice(pos)); out += input.slice(pos);
 writeFileSync('src/index.js', out);
-const meta = { base_app_connect_files_sha256: base, integrated_sha256: sha(out), preserved_outside_patches_sha256: sha(gaps.join('\u0000')),
+const meta = { base_diagrams_sha256: base, integrated_sha256: sha(out), preserved_outside_patches_sha256: sha(gaps.join('\u0000')),
   patches: spans.map((s) => ({ name: s.name, module: s.module, find_sha256: sha(s.find), replace_sha256: sha(s.replace) })) };
 writeFileSync('html-page-fixes-preservation.json', JSON.stringify(meta, null, 2) + '\n');
 console.log('HTML page fixes bundle: ' + sha(out));

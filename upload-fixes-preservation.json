@@ -1,7 +1,7 @@
 {
-  "base_session_fixes_sha256": "731bdcfa2a65bfd445ce53a9ab08bdd3b5641c9acb60dfbd91e956b29521274b",
-  "integrated_sha256": "87c35ec924857b49df5b7d1b91247bcfd844f5d67de5a3fb3e560ef91c32ae3d",
-  "preserved_outside_regions_sha256": "b5392cf4c4ffccb47dd9afcb78193f4a3f7a4e2b26ef0dfe5d7cd0f86f058639",
+  "base_session_fixes_sha256": "7b9dcae1e17c8775df8c07458b499718001c701e330c0569f5b061f7cc129e12",
+  "integrated_sha256": "fac48eea3b1e0c12491fd4af160455af70c254855d801cd26954a050a7bbd44b",
+  "preserved_outside_regions_sha256": "5bf4a8083e40f47d03586ff00dd1aee092dcf8a102b16f2552e33c93ac69c6e3",
   "regions": [
     {
       "name": "service: publishRevision accepts a fence predicate on the revision insert",
