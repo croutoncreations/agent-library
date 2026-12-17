@@ -60,7 +60,8 @@
       "@cloudflare/workers-types": "$@cloudflare/workers-types"
     },
     "miniflare": {
-      "undici": "7.30.1"
+      "undici": "7.30.1",
+      "ws": "8.23.1"
     }
   }
 }
