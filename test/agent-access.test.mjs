@@ -372,7 +372,13 @@ test("Connections page: name, host, project chips, Edit projects, Rename and Dis
     await page.setViewport({ width: 1280, height: 900 });
     const [cn, cv] = owner.cookie.split("=");
     await page.setCookie({ name: cn, value: cv, url: h.appUi });
-    page.on("dialog", (d) => d.accept());
+    const nativeDialogs = []; page.on("dialog", (d) => { nativeDialogs.push(d.message()); d.dismiss(); });
+    // Saving new access, stopping all sharing and Disconnect ask in the page: confirm the open box.
+    const confirmBox = async (sel, title) => {
+      await page.waitForSelector(`${sel} .inline-confirm button.confirm-go`);
+      assert.equal(await page.$eval(`${sel} .inline-confirm`, (b) => document.getElementById(b.getAttribute("aria-labelledby")).textContent), title);
+      await page.click(`${sel} .inline-confirm button.confirm-go`);
+    };
     await page.goto(`${h.appUi}/#/settings/apps`);
     const card = `article.conn[aria-label="Browser agent"]`;
     await page.waitForSelector(card);
@@ -408,6 +414,7 @@ test("Connections page: name, host, project chips, Edit projects, Rename and Dis
       }
     }, card);
     await click("Save projects");
+    await confirmBox(card, "Give \u201CBrowser agent\u201D new access to 2 project(s)?");
     await page.waitForFunction((sel) => /Alpha\s*read & edit/.test(document.querySelector(sel).innerText) && /Beta\s*read/.test(document.querySelector(sel).innerText), {}, card)
       .catch(async (e) => { throw new Error(`${e.message}: ${await page.evaluate(() => document.body.innerText.slice(0, 1500))}`); });
     assert.deepEqual((await connection("Browser agent")).projects.map((p) => [p.id, p.access]).sort(), [[A, "read+write"], [B, "read"]]);
@@ -427,12 +434,15 @@ test("Connections page: name, host, project chips, Edit projects, Rename and Dis
     await page.waitForSelector(`${card2} .scope-row`);
     await page.evaluate((sel) => { for (const s of document.querySelector(sel).querySelectorAll(".scope-row select")) { s.value = ""; s.dispatchEvent(new Event("change", { bubbles: true })); } }, card2);
     await page.evaluate((sel) => [...document.querySelector(sel).querySelectorAll("button")].find((b) => b.textContent === "Save projects").click(), card2);
+    await confirmBox(card2, "Stop sharing every project with \u201CRenamed in UI\u201D?");
     await page.waitForFunction((sel) => /No projects shared yet/.test(document.querySelector(sel).innerText), {}, card2);
     assert.equal((await connection("Renamed in UI")).projects.length, 0);
     assert.equal((await read(agent, A, DOCA)).isError, true);
     // Disconnect is a separate button and revokes the connection.
     await page.evaluate((sel) => [...document.querySelector(sel).querySelectorAll("button")].find((b) => b.textContent === "Disconnect").click(), card2);
+    await confirmBox(card2, "Disconnect Renamed in UI?");
     await page.waitForFunction((sel) => !document.querySelector(sel), {}, card2);
+    assert.deepEqual(nativeDialogs, [], "no native dialog");
     assert.equal((await access()).find((x) => x.id === c.id).status, "revoked");
     assert.equal((await mcp(agent.access_token, "tools/list")).status, 401);
     await page.screenshot({ path: new URL("../tmp/test-evidence/agent-access-connections.png", import.meta.url).pathname, fullPage: true });

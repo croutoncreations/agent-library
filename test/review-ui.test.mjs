@@ -223,10 +223,13 @@ test("Chrome: Home hides Needs review when empty and shows it when an edit waits
     await shot(page, "project-review-mobile");
     // Apply uses what the page shows (not a stale saved value), and says what it changes before it does.
     assert.equal(await pick("off"), true);
-    let applyMsg = ""; page.once("dialog", (d) => { applyMsg = d.message(); d.dismiss(); });
     await page.evaluate(() => [...document.querySelectorAll(".rv-settings button")].find((b) => b.textContent.startsWith("Save and apply")).click());
-    await new Promise((r) => setTimeout(r, 300));
+    // It asks in the page; Cancel.
+    await page.waitForSelector(".rv-settings .inline-confirm button.confirm-go");
+    const applyMsg = await page.$eval(".rv-settings .inline-confirm", (b) => b.textContent);
     assert.match(applyMsg, /^Turn review off for 1 document currently requiring review/); assert.match(applyMsg, /go live without approval/);
+    await page.evaluate(() => [...document.querySelectorAll(".rv-settings .inline-confirm button")].find((b) => b.textContent === "Cancel").click());
+    await page.waitForFunction(() => !document.querySelector(".rv-settings .inline-confirm"));
     assert.equal((await owner.req("GET", base + "/review-settings")).body.default, "required", "dismissed: nothing saved");
     assert.equal((await owner.req("GET", base + "/artifacts/" + doc)).body.artifact.review.mode, "required");
     // New document: Review starts at the project default (required, set above) and can be changed before creating.

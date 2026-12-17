@@ -107,7 +107,6 @@ test("conflict: real 409 keeps the local draft, announces, focuses 'Your text', 
 });
 
 test("connections: reader apps show the server's saved per-project access; revoking updates from the server", { skip: !haveChrome && "Chrome not installed" }, async () => {
-  page.on("dialog", (d) => d.accept());
   await page.goto(`${APP}/#/settings/apps`); await page.waitForSelector("article.conn");
   const card = await page.$eval("article.conn", (c) => ({ name: c.getAttribute("aria-label"), access: [...c.querySelectorAll(".conn-access li")].map((l) => l.textContent), badge: c.querySelector(".badge").textContent }));
   assert.equal(card.name, "synthetic agent");
@@ -115,6 +114,9 @@ test("connections: reader apps show the server's saved per-project access; revok
   assert.equal(card.badge, "Active");
   assert.equal(await page.$eval("#nav a[aria-current=page]", (a) => a.dataset.nav), "connections");
   await page.evaluate(() => [...document.querySelectorAll("article.conn button")].find((b) => b.textContent === "Disconnect").click());
+  // Disconnect asks in the page.
+  await page.waitForSelector("article.conn .inline-confirm button.confirm-go");
+  await page.click("article.conn .inline-confirm button.confirm-go");
   await page.waitForFunction(() => document.body.innerText.includes("No active reader apps"));
   const api = await owner.req("GET", "/api/access");
   assert.equal(api.body.connections[0].status, "revoked");

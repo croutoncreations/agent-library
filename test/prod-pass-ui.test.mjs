@@ -19,6 +19,9 @@ const PHONE_390 = { width: 390, height: 844, deviceScaleFactor: 3, isMobile: tru
 const PHONE_320 = { width: 320, height: 658, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 let h, owner, browser, page, APP, DOC;
 const nativeDialogs = [], pageErrors = [];
+// A native dialog is recorded (and dismissed) so a test can assert none fired; the editor's leave-page prompt
+// (beforeunload) is accepted and not recorded, so text one test leaves unsaved can't abort the next test's navigation.
+const onDialog = (d) => { if (d.type() === "beforeunload") { d.accept(); return; } nativeDialogs.push(d.message()); d.dismiss(); };
 
 before(async () => {
   h = await startAppConnectServer({ port: SERVER_PORTS["prod-pass-ui"] });
@@ -30,7 +33,7 @@ before(async () => {
   browser = await require(PUPPETEER).launch({ executablePath: CHROME, headless: true, args: ["--no-first-run"] });
   page = await browser.newPage();
   await page.setViewport(DESKTOP);
-  page.on("dialog", (d) => { nativeDialogs.push(d.message()); d.dismiss(); });
+  page.on("dialog", onDialog);
   page.on("pageerror", (e) => pageErrors.push(String(e)));
   const [cn, cv] = owner.cookie.split("=");
   await page.setCookie({ name: cn, value: cv, url: APP });
@@ -290,39 +293,53 @@ test("touch, 390/600/760 wide: a document 8 folders deep keeps its breadcrumb cl
 
 // In-page confirmation contract for one action (inlineConfirm): opening it fires no native dialog; the box names the
 // action, focus moves to its confirm button; Cancel (and Escape) close it, return focus to the opener and change
-// nothing; confirming performs the action. opener: in-page function returning the button that asks.
-async function confirmsInPage(opener, { title, text, go, unchanged, performed }) {
-  const before = nativeDialogs.length;
+// nothing; confirming performs the action. opener: in-page function returning the button that asks (called with
+// `args`). `on`: the page (default: the owner's page).
+// focusBack: after confirming, focus is back on the opener (views that don't redraw).
+async function confirmsInPage(opener, { title, text, go, unchanged, performed, on = page, focusBack = false, args = [] }) {
+  const pg = on;
+  const before = nativeDialogs.length, errorsBefore = pageErrors.length;
   const open = async () => {
-    const b = await page.evaluateHandle(opener);
+    const b = await pg.evaluateHandle(opener, ...args);
     assert.ok(await b.evaluate((x) => x instanceof HTMLElement), "the opener exists");
-    await b.evaluate((x) => { window.__opener = x; x.click(); });
-    await page.waitForSelector(".inline-confirm button.confirm-go");
-    return page.$eval(".inline-confirm", (box) => ({
+    // The opener's place when it was clicked: a second tap there must not reach the confirm button.
+    const was = await b.evaluate((x) => { window.__opener = x; const r = x.getBoundingClientRect().toJSON(); x.click(); return r; });
+    assert.ok(was.width > 0 && was.height > 0, `the opener was on screen when clicked ${JSON.stringify(was)}`);
+    await pg.waitForSelector(".inline-confirm button.confirm-go");
+    const box = await pg.$eval(".inline-confirm", (box) => ({
       title: document.getElementById(box.getAttribute("aria-labelledby"))?.textContent,
       text: document.getElementById(box.getAttribute("aria-describedby"))?.textContent,
       buttons: [...box.querySelectorAll("button")].map((x) => x.textContent),
+      go: box.querySelector("button.confirm-go").textContent,
+      goRect: box.querySelector("button.confirm-go").getBoundingClientRect().toJSON(),
       focused: document.activeElement === box.querySelector("button.confirm-go"),
     }));
+    // The second-tap guard may put Cancel first, or move or stack the buttons: assert what they are, not their order.
+    assert.equal(box.go, go, "the confirm button names the action");
+    assert.equal(box.buttons.length, 2); assert.ok(box.buttons.includes("Cancel"), "there is a Cancel button");
+    const g = box.goRect, overlap = was.left < g.right && g.left < was.right && was.top < g.bottom && g.top < was.bottom;
+    assert.equal(overlap, false, `confirm ${JSON.stringify(g)} lies under the opener's place ${JSON.stringify(was)}`);
+    return box;
   };
   const closed = async () => {
-    await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
-    assert.equal(await page.evaluate(() => document.activeElement === window.__opener), true, "focus returns to the opener");
+    await pg.waitForFunction(() => !document.querySelector(".inline-confirm"));
+    assert.equal(await pg.evaluate(() => document.activeElement === window.__opener), true, "focus returns to the opener");
     await unchanged();
   };
   const box = await open();
   assert.equal(box.title, title); assert.equal(box.text, text);
-  assert.deepEqual(box.buttons, [go, "Cancel"]);
   assert.equal(box.focused, true, "focus moves to the confirm button");
-  await page.evaluate(() => [...document.querySelectorAll(".inline-confirm button")].find((x) => x.textContent === "Cancel").click());
+  await pg.evaluate(() => [...document.querySelectorAll(".inline-confirm button")].find((x) => x.textContent === "Cancel").click());
   await closed();
   await open();
-  await page.keyboard.press("Escape");
+  await pg.keyboard.press("Escape");
   await closed();
   await open();
-  await page.click(".inline-confirm button.confirm-go");
+  await pg.click(".inline-confirm button.confirm-go");
   await performed();
+  if (focusBack) assert.equal(await pg.evaluate(() => document.activeElement === window.__opener), true, "focus returns to the opener after confirming");
   assert.deepEqual(nativeDialogs.slice(before), [], "no native dialog");
+  assert.deepEqual(pageErrors.slice(errorsBefore), [], "no page errors");
 }
 
 test("Move to trash (document Details) asks in the page", { skip }, async () => {
@@ -394,6 +411,95 @@ test("holding Enter or Space on Move to trash or History's Restore opens the con
       performed: async () => { await page.waitForFunction(() => /Restored version 2 as version 4/.test(document.querySelector(".vh .msg")?.textContent || "")); assert.equal(await rev(), 4); },
     });
   }
+});
+
+// Confirming with Enter held: the key's repeats must not press the button that asked (focus goes back to it after
+// confirming). Puppeteer sends a keyboard.down of a key already down as a repeat (autoRepeat), as a held key does.
+// Whether a project is kept offline in this browser, read from the app's IndexedDB store. Opening it first creates the
+// stores the way the app does, so the app's database is never left without them.
+const keptOffline = (pid) => page.evaluate((p) => new Promise((res, rej) => {
+  const r = indexedDB.open("al-offline", 1);
+  r.onupgradeneeded = () => { const d = r.result; d.createObjectStore("items", { keyPath: "key" }); d.createObjectStore("projects", { keyPath: "pid" }); d.createObjectStore("meta", { keyPath: "k" }); };
+  r.onsuccess = () => { const g = r.result.transaction("projects").objectStore("projects").get(p); g.onsuccess = () => { r.result.close(); res(!!g.result); }; g.onerror = () => rej(g.error); };
+  r.onerror = () => rej(r.error);
+}), pid);
+// Opens a fresh project kept offline on this device, its Keep offline button settled ("Kept offline", enabled).
+async function keptOfflineProject(title) {
+  const pid = (await owner.req("POST", "/api/projects", { title })).body.id;
+  assert.equal((await owner.req("POST", `/api/projects/${pid}/artifacts`, { title: "Offline doc", body: "x" })).status, 201);
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/${pid}`); await page.waitForSelector(".list li");
+  await page.evaluate(() => [...document.querySelectorAll(".page-head button")].find((x) => x.textContent === "Keep offline").click());
+  await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => /^Saved \d+ items? for offline use/.test(m.textContent))
+    && [...document.querySelectorAll(".page-head button")].some((x) => x.textContent === "Kept offline" && !x.disabled));
+  assert.equal(await keptOffline(pid), true);
+  return pid;
+}
+const keepButton = () => [...document.querySelectorAll(".page-head button")].find((x) => /Keep offline|Kept offline/.test(x.textContent));
+
+test("Stop keeping offline confirmed with Enter held: the key's repeats don't press Keep offline again (the project stays not kept)", { skip }, async () => {
+  const pid = await keptOfflineProject("Held offline");
+  await (await page.evaluateHandle(keepButton)).evaluate((b) => b.focus());
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  assert.equal(await page.$eval(".inline-confirm button.confirm-go", (b) => b.textContent), "Stop keeping offline");
+  await page.keyboard.down("Enter"); // confirms (focus is on the confirm button)
+  await page.waitForFunction(() => !document.querySelector(".inline-confirm")
+    && [...document.querySelectorAll(".page-head button")].some((x) => x.textContent === "Keep offline" && !x.disabled));
+  await page.keyboard.down("Enter"); await page.keyboard.down("Enter"); // repeats of the held key
+  await page.keyboard.up("Enter");
+  assert.equal(await page.$(".inline-confirm"), null, "no question is open");
+  const btn = await page.evaluate(() => { const b = [...document.querySelectorAll(".page-head button")].find((x) => /Keep offline|Kept offline/.test(x.textContent)); return { text: b.textContent, disabled: b.disabled }; });
+  assert.deepEqual(btn, { text: "Keep offline", disabled: false }, "the repeats didn't keep the project offline again");
+  assert.equal(await keptOffline(pid), false, "nothing is kept offline for the project");
+});
+
+test("Move to trash confirmed with Enter held: one trash request and no second question", { skip }, async () => {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Held trash", body: "x" })).body.artifact_id;
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}`);
+  await page.waitForSelector(".preview");
+  await page.evaluate(() => document.querySelectorAll(".below details").forEach((d) => { d.open = true; }));
+  const sent = [];
+  const seen = (r) => { if (r.method() === "PATCH" && new URL(r.url()).pathname === `/api/projects/ppq/artifacts/${id}`) sent.push(r.postData()); };
+  page.on("request", seen);
+  try {
+    await (await page.evaluateHandle(() => [...document.querySelectorAll(".below button")].find((x) => x.textContent === "Move to trash"))).evaluate((b) => b.focus());
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".inline-confirm button.confirm-go");
+    await page.keyboard.down("Enter"); // confirms
+    await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
+    await page.keyboard.down("Enter"); await page.keyboard.down("Enter"); // repeats of the held key
+    // A repeat that pressed Move to trash again would have opened its question synchronously, in the key's handler.
+    assert.equal(await page.$(".inline-confirm"), null, "no second question");
+    await page.keyboard.up("Enter");
+    await page.waitForFunction(() => /\/trash$/.test(location.hash));
+  } finally { page.off("request", seen); }
+  assert.equal(sent.length, 1, `one trash request: ${JSON.stringify(sent)}`);
+  assert.equal((await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).status, 404, "trashed");
+});
+
+test("after confirming with Enter, a fresh Enter on the same button asks again as normal (held-key swallowing ends at keyup)", { skip }, async () => {
+  const pid = await keptOfflineProject("Fresh enter offline");
+  await (await page.evaluateHandle(keepButton)).evaluate((b) => b.focus());
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  await page.keyboard.press("Enter"); // confirms: Stop keeping offline
+  await page.waitForFunction(() => [...document.querySelectorAll(".page-head button")].some((x) => x.textContent === "Keep offline" && !x.disabled));
+  assert.equal(await keptOffline(pid), false);
+  // The button is disabled while its request runs, and Chrome takes focus off a disabled button, so focus it again
+  // (seen in Chrome: focus was on the page here). A fresh Enter keeps the project offline again (it asks only to stop).
+  await (await page.evaluateHandle(keepButton)).evaluate((b) => b.focus());
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => [...document.querySelectorAll(".page-head button")].some((x) => x.textContent === "Kept offline" && !x.disabled));
+  assert.equal(await keptOffline(pid), true);
+  // And a fresh Enter on it now asks the question again.
+  await (await page.evaluateHandle(keepButton)).evaluate((b) => b.focus());
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  assert.equal(await page.$eval(".inline-confirm button.confirm-go", (b) => b.textContent), "Stop keeping offline");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector(".inline-confirm"));
 });
 
 test("Revoke an API key and an agent token ask in the page", { skip }, async () => {
@@ -869,4 +975,427 @@ test("a 'Page not found' address is never saved as the place to resume: a bare l
   // A bare launch (installed app start URL) reopens the last real page.
   await page.goto("about:blank"); await page.goto(`${APP}/`);
   await page.waitForFunction(() => location.hash === "#/projects" && document.querySelector("#nav a[aria-current=page]")?.dataset.nav === "projects");
+});
+
+// ---- The prompts that used the browser's confirm() until now ask in the page (inlineConfirm) ----
+
+// Opening the box, then `change` edits what it named (a select, a field, a choice); confirming must then send no write
+// whose URL matches `writes`, and the page says why (in the view's own message line). Writes are recorded from before
+// the confirm click; the check runs once the box is gone and the message shows (the refusal is decided in the click's
+// chain of microtasks, before any write would start), and page errors fail it (a handler that throws sends nothing too).
+const CHANGED_WHILE_ASKING = "That changed while the question was open; nothing was saved.";
+async function confirmAfterChangeSendsNothing(pg, change, writes) {
+  const errorsBefore = pageErrors.length, dialogsBefore = nativeDialogs.length;
+  // The message, shown (not only present) in the page.
+  const shown = (t) => [...document.querySelectorAll(".msg")].some((m) => m.textContent === t && m.getClientRects().length > 0);
+  await pg.waitForSelector(".inline-confirm button.confirm-go");
+  await change();
+  assert.ok(await pg.$(".inline-confirm button.confirm-go"), "the box is still open after the change");
+  assert.equal(await pg.evaluate(shown, CHANGED_WHILE_ASKING), false, "no 'changed' message before confirming");
+  await pg.evaluate((src) => {
+    const re = new RegExp(src), f = window.fetch;
+    window.__writes = [];
+    window.__restoreFetch = () => { window.fetch = f; };
+    window.fetch = function (u, o) { const m = (o && o.method) || "GET"; if (m !== "GET" && re.test(String(u))) window.__writes.push(m + " " + u); return f.apply(this, arguments); };
+    document.querySelector(".inline-confirm button.confirm-go").click();
+  }, writes.source);
+  try {
+    await pg.waitForFunction((t) => !document.querySelector(".inline-confirm") && [...document.querySelectorAll(".msg")].some((m) => m.textContent === t && m.getClientRects().length > 0), {}, CHANGED_WHILE_ASKING);
+  } finally { await pg.evaluate(() => window.__restoreFetch?.()); }
+  assert.equal(await pg.evaluate((t) => [...document.querySelectorAll(".msg")].find((m) => m.textContent === t).getAttribute("role"), CHANGED_WHILE_ASKING), "status", "announced politely");
+  assert.deepEqual(await pg.evaluate(() => window.__writes), [], "nothing was sent for a choice the box didn't name");
+  assert.deepEqual(nativeDialogs.slice(dialogsBefore), [], "no native dialog");
+  assert.deepEqual(pageErrors.slice(errorsBefore), [], "no page errors");
+}
+// Sets a form control in the page as a person would (value, then the event the app listens to).
+const setValue = (pg, sel, value, event = "change") => pg.evaluate((s, v, e) => { const x = document.querySelector(s); x.value = v; x.dispatchEvent(new Event(e, { bubbles: true })); }, sel, value, event);
+// Another synthetic person (<user>@example.test) in their own browser context; native dialogs are recorded like the owner's.
+async function personPage(session) {
+  const ctx = await browser.createBrowserContext();
+  const p = await ctx.newPage();
+  await p.setViewport(DESKTOP);
+  p.on("dialog", onDialog);
+  p.on("pageerror", (e) => pageErrors.push(String(e)));
+  const [cn, cv] = session.cookie.split("=");
+  await p.setCookie({ name: cn, value: cv, url: APP });
+  await p.goto(APP + "/#/"); await p.waitForSelector("#nav a");
+  return p;
+}
+// A person who joins the shared workspace with `role`.
+async function teamMember(user, role) {
+  const ws = await sharedWorkspace();
+  const s = await h.person(user);
+  const inv = await owner.req("POST", `/api/workspaces/${ws}/invites`, { email: `${user}@example.test`, role });
+  assert.equal(inv.status, 201, JSON.stringify(inv.body));
+  assert.equal((await s.req("POST", "/api/invites/accept", { token: inv.body.accept_url.split("/").pop() })).status, 200);
+  return { s, id: (await s.req("GET", "/api/me")).body.principal.id };
+}
+const memberRole = async (pid) => (await owner.req("GET", `/api/workspaces/${await sharedWorkspace()}/members`)).body.members.find((m) => m.principal_id === pid)?.role ?? null;
+
+test("Discard unsaved text (view-only draft) asks in the page", { skip }, async () => {
+  const ws = await sharedWorkspace();
+  const bob = await teamMember("bob", "viewer");
+  const pid = (await owner.req("POST", "/api/projects", { title: "Team notes", workspace_id: ws })).body.id;
+  const aid = (await owner.req("POST", `/api/projects/${pid}/artifacts`, { title: "Draft target", body: "saved text" })).body.artifact_id;
+  const bp = await personPage(bob.s);
+  try {
+    const key = `al:draft:${bob.id}:${pid}:${aid}`;
+    await bp.evaluate((k) => localStorage.setItem(k, JSON.stringify({ base: 1, body: "synthetic unsaved words", at: Date.now() })), key);
+    await bp.goto(`${APP}/#/p/${pid}/a/${aid}/edit`); await bp.reload();
+    await bp.waitForSelector(".unsaved-draft");
+    const draft = () => bp.evaluate((k) => localStorage.getItem(k), key);
+    await confirmsInPage(() => [...document.querySelectorAll(".unsaved-draft button")].find((x) => x.textContent === "Discard"), {
+      on: bp, title: "Discard your unsaved text?", text: "It is removed from this browser and can't be recovered. Copy it first to keep it.", go: "Discard text",
+      unchanged: async () => { assert.notEqual(await draft(), null, "the draft is kept"); assert.ok(await bp.$(".unsaved-draft"), "the draft box is still shown"); },
+      performed: async () => { await bp.waitForFunction(() => !document.querySelector(".unsaved-draft")); assert.equal(await draft(), null); },
+    });
+  } finally { await bp.browserContext().close(); }
+});
+
+test("Member role changes (make admin, make owner, demote) ask in the page and save only the role the box named", { skip }, async () => {
+  const ws = await sharedWorkspace();
+  const carol = await teamMember("carol", "viewer");
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/workspaces/${ws}`);
+  const sel = "select[aria-label='Role for Carol']";
+  await page.waitForSelector(sel);
+  // The box names "admin"; choosing Owner while it is open and confirming saves nothing.
+  await setValue(page, sel, "admin");
+  await page.evaluate(() => [...document.querySelector("select[aria-label='Role for Carol']").closest("li").querySelectorAll("button")].find((x) => x.textContent === "Save role").click());
+  await confirmAfterChangeSendsNothing(page, () => setValue(page, sel, "owner"), /\/members\//);
+  assert.equal(await memberRole(carol.id), "viewer");
+  await setValue(page, sel, "viewer"); // back to what is saved (the refusal left the unsaved choice showing)
+  // In the page: picks `role` in Carol's select and returns her Save role button (role is passed as an argument).
+  const pick = (role) => { const s = document.querySelector("select[aria-label='Role for Carol']"); s.value = role; s.dispatchEvent(new Event("change")); return [...s.closest("li").querySelectorAll("button")].find((x) => x.textContent === "Save role"); };
+  // The list is redrawn after a save: the new select is enabled with the saved role (the old one stays disabled).
+  const redrawnWith = (role) => page.waitForFunction((r) => { const s = document.querySelector("select[aria-label='Role for Carol']"); return s && !s.disabled && s.value === r; }, {}, role);
+  const steps = [
+    ["viewer", "admin", "Make Carol an admin?", "Admins can manage members, projects and every agent connection in this workspace.", "Make admin", "Admin"],
+    ["admin", "owner", "Make Carol an owner?", "Owners can rename or delete the workspace and remove other owners, including you.", "Make owner", "Owner"],
+    ["owner", "member", "Change Carol to Member?", "Agents they connected lose the extra access on their next request.", "Change to Member", "Member"],
+  ];
+  for (const [from, to, title, text, go, label] of steps) {
+    await redrawnWith(from);
+    await confirmsInPage(pick, {
+      args: [to], title, text, go,
+      unchanged: async () => assert.equal(await memberRole(carol.id), from),
+      performed: async () => {
+        await page.waitForFunction((t) => document.querySelector(".toast")?.textContent === t, {}, `Carol is now ${label}`);
+        await redrawnWith(to);
+        assert.equal(await memberRole(carol.id), to);
+      },
+    });
+  }
+});
+
+test("Remove a member and Leave a workspace ask in the page", { skip }, async () => {
+  const ws = await sharedWorkspace();
+  const dave = await teamMember("dave", "member"), erin = await teamMember("erin", "member");
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/workspaces/${ws}`);
+  await page.waitForFunction(() => [...document.querySelectorAll("li.member strong")].some((s) => s.textContent === "Dave"));
+  await confirmsInPage(() => [...[...document.querySelectorAll("li.member")].find((l) => l.querySelector("strong")?.textContent === "Dave").querySelectorAll("button")].find((x) => x.textContent === "Remove"), {
+    title: "Remove Dave from Prod pass team?", text: "They and the agents they connected lose access to its projects right away.", go: "Remove member",
+    unchanged: async () => assert.equal(await memberRole(dave.id), "member"),
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "Removed Dave"); assert.equal(await memberRole(dave.id), null); },
+  });
+  const ep = await personPage(erin.s);
+  try {
+    await ep.goto(`${APP}/#/workspaces/${ws}`);
+    await ep.waitForFunction(() => [...document.querySelectorAll("li.member strong")].some((s) => s.textContent === "Erin (you)"));
+    await confirmsInPage(() => [...[...document.querySelectorAll("li.member")].find((l) => l.querySelector("strong")?.textContent === "Erin (you)").querySelectorAll("button")].find((x) => x.textContent === "Leave"), {
+      on: ep, title: "Leave Prod pass team?", text: "You and the agents you connected lose access to its projects right away.", go: "Leave workspace",
+      unchanged: async () => assert.equal(await memberRole(erin.id), "member"),
+      performed: async () => { await ep.waitForFunction(() => location.hash === "#/workspaces"); assert.equal(await memberRole(erin.id), null); },
+    });
+  } finally { await ep.browserContext().close(); }
+});
+
+test("Change the workspace address asks in the page and changes only to the address the box named", { skip }, async () => {
+  const ws = await sharedWorkspace();
+  const handle = async () => (await owner.req("GET", "/api/workspaces")).body.workspaces.find((w) => w.id === ws).handle;
+  const old = await handle();
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/workspaces/${ws}`);
+  await page.waitForSelector("#ws-handle");
+  await setValue(page, "#ws-handle", "pp-team-new", "input");
+  await page.evaluate(() => document.querySelector("form[aria-label='Workspace address'] button[type=submit]").click());
+  await confirmAfterChangeSendsNothing(page, () => setValue(page, "#ws-handle", "pp-team-other", "input"), /\/api\/workspaces\//);
+  assert.equal(await handle(), old);
+  await confirmsInPage(() => { const i = document.querySelector("#ws-handle"); i.value = "pp-team-new"; i.dispatchEvent(new Event("input")); return document.querySelector("form[aria-label='Workspace address'] button[type=submit]"); }, {
+    title: "Change the address to /pp-team-new?", text: `Existing links that start with /${old}/ will stop working. Nobody loses access, and connected agents and apps keep working.`, go: "Change address",
+    unchanged: async () => assert.equal(await handle(), old),
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "Address changed to /pp-team-new"); assert.equal(await handle(), "pp-team-new"); },
+  });
+});
+
+test("Change a project's address asks in the page and saves only the address the box named", { skip }, async () => {
+  const pid = (await owner.req("POST", "/api/projects", { title: "Addr project" })).body.id;
+  const path = async () => (await owner.req("GET", "/api/projects")).body.projects.find((p) => p.id === pid).path;
+  const old = await path(), wsHandle = old.split("/")[0];
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/${pid}`);
+  await (await page.waitForSelector("button.addr-settings")).evaluate((b) => b.click());
+  await page.waitForSelector("#proj-slug");
+  await setValue(page, "#proj-slug", "addr-new", "input");
+  await page.evaluate(() => document.querySelector("form.proj-settings button[type=submit]").click());
+  await confirmAfterChangeSendsNothing(page, () => setValue(page, "#proj-slug", "addr-other", "input"), new RegExp(`/api/projects/${pid}$`));
+  assert.equal(await path(), old);
+  await confirmsInPage(() => { const i = document.querySelector("#proj-slug"); i.value = "addr-new"; i.dispatchEvent(new Event("input")); return document.querySelector("form.proj-settings button[type=submit]"); }, {
+    title: `Change the address to /${wsHandle}/addr-new?`, text: `Existing links to /${old} will stop working. Nobody loses access, and connected agents and apps keep working.`, go: "Change address",
+    unchanged: async () => assert.equal(await path(), old),
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "Project updated"); assert.equal(await path(), `${wsHandle}/addr-new`); },
+  });
+});
+
+test("Save and apply review to existing documents asks in the page and applies only the mode the box named", { skip }, async () => {
+  const pid = (await owner.req("POST", "/api/projects", { title: "Apply review" })).body.id;
+  const aid = (await owner.req("POST", `/api/projects/${pid}/artifacts`, { title: "One doc", body: "one" })).body.artifact_id;
+  const state = async () => ({ def: (await owner.req("GET", `/api/projects/${pid}/review-settings`)).body.default, doc: (await owner.req("GET", `/api/projects/${pid}/artifacts/${aid}`)).body.artifact.review?.mode ?? "off" });
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/${pid}/review`);
+  await page.waitForSelector(".rv-settings input[value=required]");
+  const applyBtn = () => [...document.querySelectorAll(".rv-settings button")].find((x) => x.textContent === "Save and apply to existing documents");
+  await page.evaluate(() => document.querySelector(".rv-settings input[value=required]").click());
+  await (await page.evaluateHandle(applyBtn)).evaluate((b) => b.click());
+  await confirmAfterChangeSendsNothing(page, () => page.evaluate(() => document.querySelector(".rv-settings input[value=advisory]").click()), /\/review-settings/);
+  assert.deepEqual(await state(), { def: "off", doc: "off" });
+  await confirmsInPage(() => { document.querySelector(".rv-settings input[value=required]").click(); return [...document.querySelectorAll(".rv-settings button")].find((x) => x.textContent === "Save and apply to existing documents"); }, {
+    focusBack: true, title: "Set review to required for 1 document currently without review (all types)?", text: "Their current versions count as reviewed. Edits already waiting stay pending.", go: "Save and apply",
+    unchanged: async () => assert.deepEqual(await state(), { def: "off", doc: "off" }),
+    performed: async () => {
+      await page.waitForFunction(() => document.querySelector(".rv-settings .msg")?.textContent === "Updated 1 document.");
+      // Finished: the button is enabled again once the settings have been read back.
+      await page.waitForFunction(() => [...document.querySelectorAll(".rv-settings button")].some((x) => x.textContent === "Save and apply to existing documents" && !x.disabled));
+      assert.deepEqual(await state(), { def: "required", doc: "required" });
+    },
+  });
+});
+
+// The folder's tree has loaded (the toolbar's actions ignore clicks until then): an empty folder says so.
+const emptyFolderLoaded = () => page.waitForFunction(() => /This folder is empty/.test(document.querySelector("main")?.textContent || ""));
+
+test("Delete the empty folder asks in the page", { skip }, async () => {
+  const f = await owner.req("POST", "/api/projects/ppq/folders", { name: "Empty one" });
+  assert.equal(f.status, 201, JSON.stringify(f.body));
+  const exists = async () => (await owner.req("GET", "/api/projects/ppq/folders")).body.folders.some((x) => x.id === f.body.id);
+  await page.setViewport(DESKTOP);
+  // Folder admin actions are drawn only once the person's role is known: the Projects list records it, then the folder
+  // opens in the same page.
+  await page.goto("about:blank"); await page.goto(`${APP}/#/projects`);
+  await page.waitForFunction(() => [...document.querySelectorAll("main .list a")].some((a) => a.textContent === "Prod pass"));
+  await page.evaluate((fid) => { location.hash = `#/p/ppq/f/${fid}`; }, f.body.id);
+  await page.waitForFunction(() => [...document.querySelectorAll(".fd-group button")].some((b) => b.textContent === "Delete folder"));
+  await emptyFolderLoaded();
+  await confirmsInPage(() => [...document.querySelectorAll(".fd-group button")].find((b) => b.textContent === "Delete folder"), {
+    title: "Delete the empty folder \u201CEmpty one\u201D?", text: "Trashed documents in it move to the project root, so restoring them still works.", go: "Delete folder",
+    unchanged: async () => assert.equal(await exists(), true),
+    performed: async () => { await page.waitForFunction(() => location.hash === "#/p/ppq"); assert.equal(await exists(), false); },
+  });
+});
+
+test("phone (390x844): a second tap where Delete folder was in the Folder actions menu can't confirm (the menu closes first)", { skip }, async () => {
+  const f = await owner.req("POST", "/api/projects/ppq/folders", { name: "Phone empty" });
+  assert.equal(f.status, 201, JSON.stringify(f.body));
+  const exists = async () => (await owner.req("GET", "/api/projects/ppq/folders")).body.folders.some((x) => x.id === f.body.id);
+  const deletes = [];
+  const seen = (r) => { if (r.method() === "DELETE" && new URL(r.url()).pathname === `/api/projects/ppq/folders/${f.body.id}`) deletes.push(r.url()); };
+  await page.setViewport(PHONE_390);
+  try {
+    await page.goto("about:blank"); await page.goto(`${APP}/#/projects`);
+    await page.waitForFunction(() => [...document.querySelectorAll("main .list a")].some((a) => a.textContent === "Prod pass"));
+    await page.evaluate((fid) => { location.hash = `#/p/ppq/f/${fid}`; }, f.body.id);
+    await page.waitForFunction(() => [...document.querySelectorAll(".fd-group button")].some((b) => b.textContent === "Delete folder"));
+    await emptyFolderLoaded();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    page.on("request", seen);
+    await page.tap(".fd-menu-btn");
+    // The tapped item's place in the open menu (where a second tap lands), then the tap that closes the menu and asks.
+    const was = await page.evaluate(() => [...document.querySelectorAll(".fd-group button")].find((x) => x.textContent === "Delete folder").getBoundingClientRect().toJSON());
+    assert.ok(was.width > 0 && was.height > 0, "Delete folder is visible in the open menu");
+    const at = { x: was.left + was.width / 2, y: was.top + was.height / 2 };
+    await page.touchscreen.tap(at.x, at.y);
+    await page.waitForSelector(".inline-confirm button.confirm-go");
+    assert.equal(await page.$eval(".fd-menu-btn", (b) => b.getAttribute("aria-expanded")), "false", "the menu has closed");
+    const go = await page.$eval(".inline-confirm button.confirm-go", (b) => b.getBoundingClientRect().toJSON());
+    const overlap = was.left < go.right && go.left < was.right && was.top < go.bottom && go.top < was.bottom;
+    assert.equal(overlap, false, `confirm ${JSON.stringify(go)} lies under the tapped menu item's place ${JSON.stringify(was)}`);
+    // What a second tap there reaches: never the confirm button. (Cancel may be there by design: it then closes the question.)
+    const under = await page.evaluate((p) => { const e = document.elementFromPoint(p.x, p.y), c = e?.closest("a, button") || e; return { go: !!e?.closest(".inline-confirm button.confirm-go"), what: c ? `${c.tagName} ${(c.textContent || "").trim().slice(0, 40)}` : "nothing" }; }, at);
+    assert.equal(under.go, false, "the second tap's place isn't on the confirm button");
+    await page.touchscreen.tap(at.x, at.y);
+    // Whatever is there now (Cancel, a link that leaves the folder, plain page), the tap is handled within two frames;
+    // a confirmed delete would have sent its request by then.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    assert.deepEqual(deletes, [], `the second tap (on: ${under.what}) deleted nothing`);
+    assert.equal(await exists(), true, `the folder is still there after the second tap (on: ${under.what})`);
+    console.log(`phone Delete folder: the second tap landed on: ${under.what}`);
+  } finally {
+    page.off("request", seen);
+    await page.setViewport(DESKTOP);
+    await owner.req("DELETE", `/api/projects/ppq/folders/${f.body.id}`);
+  }
+});
+
+test("Reader app: new access, stopping all sharing and Disconnect ask in the page; Save projects saves only the projects the box named", { skip }, async () => {
+  await h.connectMcpAgent({ ppq: "read" }, { clientName: "Confirm agent" });
+  const conn = async () => (await owner.req("GET", "/api/access")).body.connections.find((c) => c.display_name === "Confirm agent");
+  const card = 'article.conn[aria-label="Confirm agent"]';
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/settings/apps`);
+  await page.waitForSelector(card);
+  const edit = async () => { await page.evaluate((c) => [...document.querySelector(c).querySelectorAll("button")].find((b) => b.textContent === "Edit projects").click(), card); await page.waitForSelector(`${card} .scope-row select`); };
+  const access = async () => (await conn()).projects.map((p) => [p.id, p.access]);
+  await edit();
+  const ppqSel = `${card} select[aria-label="Access to Prod pass"]`;
+  await setValue(page, ppqSel, "read_write");
+  await page.evaluate((c) => [...document.querySelector(c).querySelectorAll("button")].find((b) => b.textContent === "Save projects").click(), card);
+  await confirmAfterChangeSendsNothing(page, () => setValue(page, ppqSel, "read"), /\/api\/connections\//);
+  assert.deepEqual(await access(), [["ppq", "read"]]);
+  await confirmsInPage(() => { const c = document.querySelector('article.conn[aria-label="Confirm agent"]'), s = c.querySelector('select[aria-label="Access to Prod pass"]'); s.value = "read_write"; s.dispatchEvent(new Event("change")); return [...c.querySelectorAll("button")].find((b) => b.textContent === "Save projects"); }, {
+    title: "Give \u201CConfirm agent\u201D new access to 1 project(s)?", text: "The app can use it immediately.", go: "Give access",
+    unchanged: async () => assert.deepEqual(await access(), [["ppq", "read"]]),
+    performed: async () => {
+      await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "Projects updated");
+      // The list is redrawn from the server: the new card's saved access shows read & edit (the old card showed read).
+      await page.waitForFunction((c) => [...(document.querySelector(c)?.querySelectorAll(".conn-access li span") || [])].some((x) => x.textContent === "read & edit"), {}, card);
+      assert.deepEqual(await access(), [["ppq", "read+write"]]);
+    },
+  });
+  await edit();
+  await confirmsInPage(() => { const c = document.querySelector('article.conn[aria-label="Confirm agent"]'); c.querySelectorAll(".scope-row select").forEach((s) => { s.value = ""; s.dispatchEvent(new Event("change")); }); return [...c.querySelectorAll("button")].find((b) => b.textContent === "Save projects"); }, {
+    title: "Stop sharing every project with \u201CConfirm agent\u201D?", text: "It stays connected, with no projects, until you share some or disconnect it.", go: "Stop sharing",
+    unchanged: async () => assert.deepEqual(await access(), [["ppq", "read+write"]]),
+    performed: async () => { await page.waitForFunction((c) => /No projects shared yet/.test(document.querySelector(c)?.innerText || ""), {}, card); assert.deepEqual(await access(), []); },
+  });
+  await confirmsInPage(() => [...document.querySelector('article.conn[aria-label="Confirm agent"]').querySelectorAll("button")].find((b) => b.textContent === "Disconnect"), {
+    title: "Disconnect Confirm agent?", text: "It loses access to your library immediately and has to connect again to be used.", go: "Disconnect",
+    unchanged: async () => assert.equal((await conn()).status, "active"),
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "Disconnected Confirm agent"); assert.equal((await conn()).status, "revoked"); },
+  });
+});
+
+test("Publishing app: letting people and agents edit its files asks in the page", { skip }, async () => {
+  const app = await h.registerApp({ display_name: "Share app", redirect_uris: ["https://share-app.example.test/cb"], origins: [] });
+  await h.connectPublisher(app, { project_id: "ppq", destination: "new", new_folder_name: "Share app files" });
+  const shared = async () => (await owner.req("GET", "/api/app-clients")).body.app_clients.find((c) => c.client_id === app.client_id).publishers[0].shared_edit;
+  const box = `input[aria-label="Let people and agents edit Share app's files"]`;
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/settings/publishing`);
+  await page.waitForSelector(box);
+  await confirmsInPage(() => document.querySelector(`input[aria-label="Let people and agents edit Share app's files"]`), {
+    focusBack: true,
+    title: "Let people and agents with edit access to Prod pass change, rename and trash Share app's files?",
+    text: "Their edits are saved directly, even where the project requires review. Share app will see their changes and may overwrite them.", go: "Allow shared editing",
+    unchanged: async () => { assert.equal(await shared(), false); assert.equal(await page.$eval(box, (x) => x.checked), false, "the switch stays off"); },
+    performed: async () => {
+      await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "People and agents can now edit Share app's files");
+      await page.waitForFunction((b) => !document.querySelector(b).disabled, {}, box);
+      assert.equal(await shared(), true); assert.equal(await page.$eval(box, (x) => x.checked), true);
+    },
+  });
+});
+
+test("API key: new project access asks in the page and saves only the projects the box named", { skip }, async () => {
+  const k = (await owner.req("POST", "/api/api-keys", { label: "Scope me", lifetime_days: 7, projects: [{ project_id: "ppq", access: "read" }] })).body;
+  const access = async () => (await owner.req("GET", "/api/api-keys")).body.keys.find((x) => x.id === k.id).projects.map((p) => [p.project_id, p.access]);
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/settings/api-keys`);
+  await page.waitForFunction(() => [...document.querySelectorAll(".list li strong")].some((s) => s.textContent === "Scope me"));
+  await page.evaluate(() => [...[...document.querySelectorAll(".list li")].find((l) => l.querySelector("strong")?.textContent === "Scope me").querySelectorAll("button")].find((b) => b.textContent === "Projects").click());
+  // The key's own row (the new-key form above has a project picker with the same labels).
+  await page.evaluate(() => { [...document.querySelectorAll(".list li")].find((l) => l.querySelector("strong")?.textContent === "Scope me").dataset.testKey = "scope-me"; });
+  const sel = 'li[data-test-key="scope-me"] select[aria-label="Access to Prod pass"]';
+  await page.waitForSelector(sel);
+  await setValue(page, sel, "read_write");
+  await page.evaluate(() => [...document.querySelectorAll('li[data-test-key="scope-me"] button')].find((b) => b.textContent === "Save access").click());
+  await confirmAfterChangeSendsNothing(page, () => setValue(page, sel, "read"), /\/api\/api-keys\//);
+  assert.deepEqual(await access(), [["ppq", "read"]]);
+  await confirmsInPage(() => { const s = document.querySelector('li[data-test-key="scope-me"] select[aria-label="Access to Prod pass"]'); s.value = "read_write"; s.dispatchEvent(new Event("change")); return [...document.querySelectorAll('li[data-test-key="scope-me"] button')].find((b) => b.textContent === "Save access"); }, {
+    title: "Give \u201CScope me\u201D new access to 1 project(s)?", text: "The app can use it immediately.", go: "Give access",
+    unchanged: async () => assert.deepEqual(await access(), [["ppq", "read"]]),
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".toast")?.textContent === "Access updated"); assert.deepEqual(await access(), [["ppq", "read_write"]]); },
+  });
+});
+
+// A save conflict on a fresh document: the page edits rev 1 while another writer saves rev 2; the conflict view shows
+// both texts (the server's once loaded).
+async function openConflict(title) {
+  const id = (await owner.req("POST", "/api/projects/ppq/artifacts", { title, body: "# Conflict\n\none\n" })).body.artifact_id;
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${id}/edit`);
+  await page.waitForFunction(() => window.__alActiveEditor && window.__alActiveEditor());
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${id}`, { expected_revision: 1, body: "# Conflict\n\none\nelsewhere\n" })).status, 200);
+  await page.evaluate(() => { const ed = window.__alActiveEditor(); ed.focus(); try { ed.setSelectionRange(ed.value.length, ed.value.length); } catch {} });
+  await page.keyboard.type(" Mine-local-change");
+  await page.waitForFunction(() => document.querySelector(".status")?.dataset.state === "conflict");
+  await page.waitForFunction(() => /elsewhere/.test(document.querySelector("#conflict-theirs")?.value || ""));
+  const server = async () => (await owner.req("GET", `/api/projects/ppq/artifacts/${id}`)).body;
+  return { id, server };
+}
+// Ends a conflict view (Load latest, confirmed) so no unsaved text is left in the page.
+async function resolveConflict(rev) {
+  // The server's text has loaded (its header names the revision), so Load latest loads that one.
+  await page.waitForFunction((n) => document.querySelector("label[for=conflict-theirs]")?.textContent === `Latest on server (rev ${n})`, {}, rev);
+  await page.evaluate(() => [...document.querySelectorAll(".conflict button")].find((b) => b.textContent === "Load latest (discard mine)").click());
+  await page.waitForSelector(".inline-confirm button.confirm-go"); await page.click(".inline-confirm button.confirm-go");
+  await page.waitForFunction((n) => document.querySelector(".status")?.textContent === `Saved - rev ${n}`, {}, rev);
+}
+
+test("Save conflict: Load latest (discard mine) asks in the page", { skip }, async () => {
+  const { server } = await openConflict("Conflict load");
+  await confirmsInPage(() => [...document.querySelectorAll(".conflict button")].find((b) => b.textContent === "Load latest (discard mine)"), {
+    title: "Discard your text and load the latest server revision?", text: "Your text in this browser is replaced by rev 2 from the server.", go: "Discard mine and load latest",
+    unchanged: async () => { assert.equal(await page.$eval(".status", (s) => s.dataset.state), "conflict"); assert.match(await page.$eval("#conflict-mine", (t) => t.value), /Mine-local-change/); assert.equal((await server()).revision.rev, 2); },
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".status")?.textContent === "Saved - rev 2"); assert.equal((await server()).revision.rev, 2); },
+  });
+});
+
+test("Save conflict: Save mine over latest asks in the page, naming the revision it saves on top of", { skip }, async () => {
+  const { server } = await openConflict("Conflict save");
+  const save = () => [...document.querySelectorAll(".conflict button")].find((b) => b.textContent === "Save mine over latest");
+  await confirmsInPage(save, {
+    title: "Save your text as a new revision on top of rev 2?", text: "Rev 2 stays in History; your text becomes the latest version.", go: "Save mine over rev 2",
+    unchanged: async () => { assert.equal(await page.$eval(".status", (s) => s.dataset.state), "conflict"); assert.equal((await server()).revision.rev, 2); },
+    performed: async () => { await page.waitForFunction(() => document.querySelector(".status")?.textContent === "Saved - rev 3"); const s = await server(); assert.equal(s.revision.rev, 3); assert.match(s.body, /Mine-local-change/); },
+  });
+  // The box names rev 2: if another writer saves rev 3 while it is open, confirming doesn't save over rev 3 (refused,
+  // the latest text reloads).
+  const again = await openConflict("Conflict moved on");
+  await (await page.evaluateHandle(save)).evaluate((b) => b.click());
+  await page.waitForSelector(".inline-confirm button.confirm-go");
+  assert.equal(await page.$eval(".inline-confirm button.confirm-go", (b) => b.textContent), "Save mine over rev 2");
+  assert.equal((await owner.req("PUT", `/api/projects/ppq/artifacts/${again.id}`, { expected_revision: 2, body: "third writer" })).status, 200);
+  await page.click(".inline-confirm button.confirm-go");
+  await page.waitForFunction(() => /The server changed again/.test(document.querySelector(".conflict .msg")?.textContent || ""));
+  const s = await again.server();
+  assert.equal(s.revision.rev, 3); assert.equal(s.body, "third writer", "nothing was saved over a revision the box didn't name");
+  await resolveConflict(3);
+});
+
+test("Remove every offline copy from this device asks in the page", { skip }, async () => {
+  await page.setViewport(DESKTOP);
+  await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq`); await page.waitForSelector(".list li");
+  const keep = () => [...document.querySelectorAll(".page-head button")].find((x) => /Keep offline|Kept offline/.test(x.textContent));
+  // The button settles from this browser's offline store (read after it is drawn): wait until it shows what the store says.
+  const kept = await keptOffline("ppq");
+  await page.waitForFunction((k) => [...document.querySelectorAll(".page-head button")].some((x) => x.textContent === (k ? "Kept offline" : "Keep offline") && !x.disabled), {}, kept);
+  if (!kept) {
+    await (await page.evaluateHandle(keep)).evaluate((b) => b.click());
+    await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => /^Saved \d+ items? for offline use/.test(m.textContent)));
+  }
+  // Saved copies in this browser, read from the app's IndexedDB store.
+  const saved = () => page.evaluate(() => new Promise((res, rej) => {
+    const r = indexedDB.open("al-offline", 1);
+    r.onsuccess = () => { const t = r.result.transaction(["items", "projects"]); const a = t.objectStore("items").count(), b = t.objectStore("projects").count(); t.oncomplete = () => { r.result.close(); res(a.result + b.result); }; t.onerror = () => rej(t.error); };
+    r.onerror = () => rej(r.error);
+  }));
+  assert.ok(await saved() > 0, "something is saved offline");
+  await page.goto(`${APP}/#/settings/device`);
+  await page.waitForFunction(() => [...document.querySelectorAll("main button")].some((b) => b.textContent === "Remove all from this device"));
+  await confirmsInPage(() => [...document.querySelectorAll("main button")].find((b) => b.textContent === "Remove all from this device"), {
+    focusBack: true, title: "Remove every offline copy from this device?", text: "Projects kept offline stop being kept here too. Nothing is removed from the library.", go: "Remove all from this device",
+    unchanged: async () => assert.ok(await saved() > 0, "nothing removed"),
+    performed: async () => { await page.waitForFunction(() => [...document.querySelectorAll("main .msg")].some((m) => m.textContent === "Removed everything from this device.")); assert.equal(await saved(), 0); },
+  });
 });

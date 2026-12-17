@@ -74,12 +74,12 @@ test("an admin changes the project address; the old link then says not available
   await page.$eval("#proj-slug", (i) => { i.value = ""; });
   await page.type("#proj-slug", "quarterly");
   await page.screenshot({ path: `${EV}/addresses-settings.png` });
-  // Accept first (an assertion throwing inside the handler would leave the dialog open), then check its text.
-  let dialogText = "";
-  page.once("dialog", (d) => { dialogText = d.message(); d.accept(); });
   await (await page.waitForSelector("xpath/.//form[@aria-label='Project settings']//button[normalize-space()='Save']")).click();
+  // It asks in the page, naming the new address and the links that stop working.
+  await page.waitForSelector(".proj-settings .inline-confirm button.confirm-go");
+  assert.match(await page.$eval(".proj-settings .inline-confirm", (b) => b.textContent), /Change the address to \/acme\/quarterly\?.*links to \/acme\/q3-notes will stop working\. Nobody loses access/);
+  await page.click(".proj-settings .inline-confirm button.confirm-go");
   await page.waitForFunction(() => document.querySelector(".proj-addr code")?.textContent === "/acme/quarterly", { timeout: 10000 });
-  assert.match(dialogText, /links to \/acme\/q3-notes will stop working\. Nobody loses access/);
   await page.goto(`${APP}/acme/q3-notes`); await page.reload();
   await waitText(page, /Project not available/);
   await page.goto(`${APP}/acme/quarterly`); await page.reload();
