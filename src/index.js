@@ -13305,6 +13305,7 @@ var APP_CSS = `/* nested folders (src/folders/browser.js) */
   .fd-group button:hover{background:var(--hover);filter:none}
   .fd-group button.danger{color:var(--bad)}
 }
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 /* review gating (src/review/browser.js) */
 .rv-home{margin:0 0 18px}
 .rv-home-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:0 0 6px}
@@ -15611,6 +15612,7 @@ async function viewList(pid, trash, fid) {
   var list = h("ul", { class: "list", "aria-label": trash ? "Trashed items" : "Documents and files" }), empty = h("div", { hidden: true });
   var more = h("button", { type: "button", class: "secondary", hidden: true }, "Load more");
   var q = h("input", { type: "search", placeholder: trash ? "Search trash" : "Search titles and text", "aria-label": trash ? "Search trash" : "Search this project" });
+  var found = h("p", { class: "sr-only", role: "status", "aria-live": "polite" }); // spoken search result count
   var cursor = null, seq = 0, qTimer = null;
   if (!trash) fd = fdPanel(pid, fid, msg, function () { load(true); });
 
@@ -15650,6 +15652,7 @@ async function viewList(pid, trash, fid) {
       else if (reset && !r.artifacts.length && fid && !term) { list.hidden = true; empty.hidden = false; empty.replaceChildren(stateBox("", "folder", "This folder is empty", "Write a document or upload a file here, or create a subfolder.")); }
       else if (reset && !r.artifacts.length) { list.hidden = true; empty.hidden = false; empty.replaceChildren(emptyFor(term)); }
       cursor = r.next_cursor; more.hidden = !cursor;
+      if (reset) found.textContent = term ? (r.artifacts.length ? r.artifacts.length + (cursor ? "+ results" : r.artifacts.length === 1 ? " result" : " results") : "No results") : "";
       if (reset) resumeApply("list");
     } catch (err) {
       if (my !== seq) return;
@@ -15777,7 +15780,7 @@ async function viewList(pid, trash, fid) {
   var titleH1 = h("h1", { text: trash ? "Trash" : (projectTitles[pid] || "Documents"), dataset: { projectTitle: pid } });
   shell(projCrumbs(pid, trash ? [{ t: "Trash" }] : []),
     pageHead(titleH1, { eyebrow: trash || fid ? (projectTitles[pid] || "Project") : "Project", actions: actions }),
-    panel, fd ? fd.el : null, h("div", { class: "toolbar" }, projectTabs(pid, trash ? "trash" : "list"), h("label", { class: "search" }, icon("search"), q)), msg, list, empty, more);
+    panel, fd ? fd.el : null, h("div", { class: "toolbar" }, projectTabs(pid, trash ? "trash" : "list"), h("label", { class: "search" }, icon("search"), q)), msg, found, list, empty, more);
   if (fid) fdLoad(pid).then(function (all) { var f = all.filter(function (x) { return x.id === fid; })[0]; if (f) { titleH1.textContent = f.name; titleH1.removeAttribute("data-project-title"); } }, function () {});
   ensureProjectTitle(pid);
   if (resumePending && resumePending.hash === location.hash && resumePending.q) q.value = resumePending.q;
