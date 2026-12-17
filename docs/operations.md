@@ -23,7 +23,7 @@ Project backups cover projects, documents and files you and your agents create, 
 
 Limits:
 - It's one project at a time, held in memory, so very large projects may exceed Worker limits. A project can hold up to `PROJECT_ARTIFACT_LIMIT` documents (default 1,000, at most 10,000), and a library near that size is more likely to hit this limit. Check that a large project exports and restores before you rely on it. There's no whole-account backup yet.
-- Folders and App Connect data aren't included (see above).
+- The folder tree and each document's `folder_id` are included, so folders restore with their documents ([folders.md](folders.md#backup)). App Connect data isn't included (see above).
 - Cloudflare D1's own point-in-time recovery restores the database but not R2 files, so it isn't a complete backup on its own.
 
 Backups use format `agent-library-backup/3`: documents' review mode, pending and closed proposals (with their files) and review records are included, and the project's default for new documents. Older `/1` and `/2` backups still restore. Restore imports history exactly as it was, including agent versions from before a document required review.
