@@ -582,9 +582,15 @@ test("refresh token: concurrent and repeated use -> exactly one rotation", async
   const a = await authorize(clientId, { project: PA, access: "read" });
   const t = (await token({ grant_type: "authorization_code", code: a.code, redirect_uri: CB, client_id: clientId, code_verifier: a.verifier, resource: RESOURCE })).body;
   const rs = await Promise.all(Array.from({ length: 6 }, () => token({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: clientId, resource: RESOURCE })));
-  assert.equal(rs.filter((r) => r.status === 200).length, 1, rs.map((r) => r.status).join(","));
+  // One rotation wins. The rest are told to retry (503) or refused (400), except that one request arriving after the
+  // rotation was recorded may take the single grace renewal (a lost-response retry), which burns the first successor.
+  assert.ok(rs.every((r) => [200, 400, 503].includes(r.status)) && rs.filter((r) => r.status === 200).length <= 2, rs.map((r) => r.status).join(","));
+  assert.ok(rs.filter((r) => r.status === 400).every((r) => r.body.error === "invalid_grant"));
+  const live = [];
+  for (const r of rs.filter((x) => x.status === 200)) if ((await token({ grant_type: "refresh_token", refresh_token: r.body.refresh_token, client_id: clientId, resource: RESOURCE })).status === 200) live.push(r);
+  assert.equal(live.length, 1, "exactly one refresh token from the race stays usable");
   const again = await token({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: clientId, resource: RESOURCE });
-  assert.equal(again.status, 400);
+  assert.equal(again.status, 400, "the original token cannot renew again once its successor was used");
 });
 
 test("revocation is decided by D1 even while the KV grant still exists", async () => {

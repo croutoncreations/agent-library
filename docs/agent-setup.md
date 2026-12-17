@@ -62,6 +62,16 @@ After connecting a new agent, check that it can't see other projects, that a rea
 - **Conflicts:** a save based on an old revision gets `409 revision_conflict`. Keep the unsaved text, re-read the current revision and merge.
 - **Retries:** retrying a write with the same `Idempotency-Key` returns the original result instead of applying it twice. Use a new key for each new change.
 
+### Refresh tokens
+
+OAuth refresh tokens (MCP connections and App Connect) rotate: each renewal returns a new refresh token and the old one stops working. If an app is suspended after the server rotated its token but before the app saved the new one, it may send the previous token again.
+
+- **Lost response:** the previous token is accepted once if it comes from the same client within 10 minutes of the rotation and the new token was never used. The app gets a fresh pair, and the unused new token from the lost response stops working. Audit action `oauth.refresh_grace`.
+- **Replay:** if the previous token arrives after the new one was used (at any time), someone else may hold a copy. The token endpoint returns `invalid_grant` and signs the connection out. An MCP connection is disconnected as from the Connections page; reconnect it and, if it had review permission, grant **Can review** again. An App Connect publisher is not revoked: reconnect and choose to keep publishing to it, and it keeps its files. Audit action `oauth.refresh_replay_revoked`, with `successor_used` or `in_flight` in its result.
+- **Anything else** (outside the 10-minute window, or older than the previous token) gets `invalid_grant` and changes nothing.
+
+Run one copy of an app per connection. Two processes sharing one refresh token look like a replay and get signed out.
+
 ## Check which connection your agent is using
 
 Ask the intended agent to call **`connection_info` with no arguments**. It is
