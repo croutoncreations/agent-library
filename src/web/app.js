@@ -143,11 +143,17 @@ function iconButton(name, label, onclick, extra) {
 function iconLink(name, label, href, extra) {
   return h("a", Object.assign({ class: "icon", href: href, title: label, "aria-label": label }, extra || {}), icon(name));
 }
-var toastTimer = null;
+var toastTimer = null, toastSpeak = null;
+// The status region must already be in the accessibility tree (not created or display:none) when its text
+// changes, or screen readers stay silent. It is kept in the DOM and emptied (see .toast:empty) instead of hidden.
+function toastRegion() {
+  return document.querySelector(".toast") || document.body.appendChild(h("div", { class: "toast", role: "status", "aria-live": "polite", "aria-atomic": "true" }));
+}
 function toast(text) {
-  var t = document.querySelector(".toast") || document.body.appendChild(h("div", { class: "toast", role: "status", "aria-live": "polite" }));
-  t.textContent = text; t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.hidden = true; }, 1800);
+  var t = toastRegion(); t.textContent = "";
+  clearTimeout(toastTimer); clearTimeout(toastSpeak);
+  toastSpeak = setTimeout(function () { t.textContent = text; toastTimer = setTimeout(function () { t.textContent = ""; }, 1800); }, t.dataset.ready ? 0 : 150);
+  t.dataset.ready = "1";
 }
 // Copy with a brief checkmark on the button and a toast.
 function copyIcon(name, label, get) {
@@ -352,7 +358,7 @@ function projCrumbs(pid, extra) {
 
 function route() {
   runCleanups(false);
-  var t = document.querySelector(".toast"); if (t) t.hidden = true;
+  clearTimeout(toastSpeak); clearTimeout(toastTimer); toastRegion().textContent = "";
   focusMain();
   var p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
   if (S.offline) return offlineRoute();

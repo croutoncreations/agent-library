@@ -13727,6 +13727,7 @@ section.fs-on .media img,section.fs-on .media video{max-height:calc(100dvh - 160
 .vh-jnew{color:var(--ok)}
 .vh-jarrow{color:var(--muted)}
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:8px 16px;border-radius:999px;font-size:14px;font-weight:500;z-index:60;box-shadow:var(--pop);max-width:calc(100vw - 32px)}
+.toast:empty{opacity:0;pointer-events:none}
 [hidden]{display:none!important}
 .favorite{font-size:22px!important;color:var(--accent)}
 .meter{height:6px;border-radius:99px;background:var(--sunk);overflow:hidden;margin:6px 0 12px}.meter span{display:block;height:100%;width:0;background:var(--accent)}.meter.warn span{background:var(--warn)}
@@ -14038,11 +14039,17 @@ function iconButton(name, label, onclick, extra) {
 function iconLink(name, label, href, extra) {
   return h("a", Object.assign({ class: "icon", href: href, title: label, "aria-label": label }, extra || {}), icon(name));
 }
-var toastTimer = null;
+var toastTimer = null, toastSpeak = null;
+// The status region must already be in the accessibility tree (not created or display:none) when its text
+// changes, or screen readers stay silent. It is kept in the DOM and emptied (see .toast:empty) instead of hidden.
+function toastRegion() {
+  return document.querySelector(".toast") || document.body.appendChild(h("div", { class: "toast", role: "status", "aria-live": "polite", "aria-atomic": "true" }));
+}
 function toast(text) {
-  var t = document.querySelector(".toast") || document.body.appendChild(h("div", { class: "toast", role: "status", "aria-live": "polite" }));
-  t.textContent = text; t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.hidden = true; }, 1800);
+  var t = toastRegion(); t.textContent = "";
+  clearTimeout(toastTimer); clearTimeout(toastSpeak);
+  toastSpeak = setTimeout(function () { t.textContent = text; toastTimer = setTimeout(function () { t.textContent = ""; }, 1800); }, t.dataset.ready ? 0 : 150);
+  t.dataset.ready = "1";
 }
 // Copy with a brief checkmark on the button and a toast.
 function copyIcon(name, label, get) {
@@ -14286,7 +14293,7 @@ function projCrumbs(pid, extra) {
 
 function route() {
   runCleanups(false);
-  var t = document.querySelector(".toast"); if (t) t.hidden = true;
+  clearTimeout(toastSpeak); clearTimeout(toastTimer); toastRegion().textContent = "";
   focusMain();
   var p = location.hash.replace(/^#\/?/, "").replace(/\?.*$/, "").split("/").filter(Boolean).map(decodeURIComponent);
   if (S.offline) return offlineRoute();

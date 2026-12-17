@@ -6,7 +6,7 @@
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const sha=b=>createHash('sha256').update(b).digest('hex');
-const DESIGN='83fc23b8b54f2f3455b4e6b4bd497cc064b36e9776546bd0472aa0f399ada9ea';
+const DESIGN='29405c6c908918775a7ce54d42db7a7db6a0cc226a0a2822d0199c3c9df5eb0f';
 const input=readFileSync('src/index.js','utf8');
 if(sha(input)!==DESIGN)throw Error('Input is not the design bundle 83fc23b8; run build-design-bundle.mjs --consent-style first');
 const once=(s,needle,what)=>{const i=s.indexOf(needle);if(i<0||s.indexOf(needle,i+1)>=0)throw Error('Expected exactly one '+what);return i;};
