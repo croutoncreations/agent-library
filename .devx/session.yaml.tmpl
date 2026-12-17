@@ -10,7 +10,8 @@ windows:
   # Agent pane: runs the agent picked at session creation (devx session create
   # --agent / the New Session form; default_agent in config; Pi by default).
   # Keep shell_command_before to cd + SESSION_NAME: container targets run devx pi
-  # as a host wrapper and refuse any other prelude.
+  # as a host wrapper and refuse any other prelude. Port/host vars are in the
+  # session's .envrc (source it, or use direnv).
   - window_name: {{.AgentName}}
     layout: tiled
     shell_command_before:
