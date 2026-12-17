@@ -46,7 +46,7 @@ Routes (all under `https://YOUR_MCP_HOST`):
 | `/v1/projects/{project}/folders` | GET, POST | the folder tree (`?parent=`, `?parent_id=`); create by `path` ([folders](folders.md)) |
 | `…/files/{file}/records` | GET | data records (with App Connect enabled) |
 
-Writes need an `Idempotency-Key` header. Request and response shapes are in `src/api/v1.ts`, and `test/api-v1.test.mjs` has working examples. Don't log request headers.
+Writes need an `Idempotency-Key` header. Request and response shapes are those of the shipped `/v1` router (the `// src/api/v1.ts` section of `src/index.js`; the `src/api/v1.ts` file itself is an older snapshot), the feature guides linked above, and `test/api-v1.test.mjs` has working examples. Don't log request headers.
 
 ## Review
 
