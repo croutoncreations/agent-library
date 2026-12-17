@@ -15286,11 +15286,12 @@ function fdArtifactCrumbs(pid, meta) {
 // ---------- home: authorized recents and browser-local personal favorites ----------
 function favoriteButton(pid, aid, changed, title) {
   var uid = S.me && S.me.id;
-  var b = h("button", { type: "button", class: "icon favorite", "aria-label": "Add to favorites", "aria-pressed": "false" });
+  var b = h("button", { type: "button", class: "icon favorite", "aria-label": "Favorite", "aria-pressed": "false" });
   function draw() {
     var on = HOME.has(HOME.read(uid), pid, aid);
     b.textContent = on ? "★" : "☆"; b.setAttribute("aria-pressed", String(on));
-    b.setAttribute("aria-label", (on ? "Remove from favorites" : "Add to favorites") + (title ? ": " + title : ""));
+    // One stable name; aria-pressed carries the state (a name that flips to "Remove…" while pressed reads as a double negative).
+    b.setAttribute("aria-label", "Favorite" + (title ? ": " + title : ""));
     b.title = on ? "Remove from favorites" : "Add to favorites";
   }
   draw();
