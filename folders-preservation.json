@@ -1,11 +1,11 @@
 {
   "base_artifact_limits_sha256": "f66af1deb98417dfd0825eabbd877e507429ed224c10837ad85d07f12a30e9cd",
-  "integrated_sha256": "a47c0842eeed418073ec039c2077eae47ac2572954fd18a08697d2ebd4f0fe4d",
-  "preserved_outside_patches_sha256": "81de2400df728ac4d3d054bf015b7f231da0cd6f3de7872d05d083c191a87119",
+  "integrated_sha256": "fab5c576f9348cf971bbbde11fa7e8534e0b21398017a16e69e8c34a7c9ccb22",
+  "preserved_outside_patches_sha256": "83ec5ffef8f384af10cd2b0abb6f285f160154178f7a006685d4c7f323977494",
   "sources_sha256": {
     "src/folders/service.js": "da936075faac613b008c78f2486fb0a94e4ac6b8107b75f24691ee6b82d1af30",
     "src/folders/browser.js": "a51fcda3fed67c9cc81bf79cd865032539554d489fdf007a641d7e2b9bd93ea8",
-    "src/folders/browser.css": "e8def429d5e10fc4e87b379a94900fd187e10399fd6c776f0e971465c5cf33d7"
+    "src/folders/browser.css": "6307bde5f4192425495e49eaa837cb37235bf98e14d032c4ac4b3300eefe633c"
   },
   "patches": [
     {
@@ -251,7 +251,7 @@
     {
       "name": "ui: styles",
       "find_sha256": "dbf4cdd569563992bd40313f20a86bcb55703a554eed9585301382dce9e6ee4e",
-      "replace_sha256": "73d052e67722087acc1c04d496941cf0f66f72c814e5daba32575b4a1971d850"
+      "replace_sha256": "343a6dd0b93dd32bca9697267eaf7dd9592ba12215e84bf39fcc3fec4372a3d1"
     },
     {
       "name": "ui: folder route",
@@ -291,7 +291,7 @@
     {
       "name": "ui: folder panel",
       "find_sha256": "174a3c841352274846f26dab2cf816393c179a21e1e46d158a816ac6652a8ee5",
-      "replace_sha256": "ff6f51e5fb9c49caf1e40b03c284193efb71f8a267aac659a791111b21581ad0"
+      "replace_sha256": "5ab24ce43eca296ec70a0b08b4608308032d271f14ace3d2c9d77d8580b8092e"
     },
     {
       "name": "ui: rows show their folder only in search results and the trash",
@@ -312,6 +312,11 @@
       "name": "ui: an empty folder with subfolders is not \"empty\"",
       "find_sha256": "00178675d400c92fd36ae8014228609bfda6eb2e9b5716a5e9676d004e064cd3",
       "replace_sha256": "1191907273c693d85ca5ee1a2b449d6af71e5205ec672599234dffb8921a955b"
+    },
+    {
+      "name": "ui: spoken search result count text",
+      "find_sha256": "64d423113ca55fd7165457293c4a08bc5e98f496012cc8d20507c9d4ce7ae581",
+      "replace_sha256": "93aa68499388f78541f2afc0a4a7807e845f0b98260f0e772c650738a9fb2d25"
     },
     {
       "name": "ui: leaving the project view cancels its pending loads",
@@ -337,6 +342,11 @@
       "name": "ui: folder panel above the list",
       "find_sha256": "a1bd9633c7b309f0ed381505ff60685c513d8697e72aafc581fb6a4b0ab13b0f",
       "replace_sha256": "3211e9d7b1fac3a74f1b4d4223ec30e173b4bcdc2331800eaf31636dabae9fda"
+    },
+    {
+      "name": "ui: spoken search result count placed after the message",
+      "find_sha256": "bcf4cca0f94f41f0a4e9cb89d39a8ccd04594d67569b86e5b3c4619bf4e41c82",
+      "replace_sha256": "d77abd088192043b6010b1fb2b5d7268d27cd9a71f79ff06c0ff280acea10e16"
     },
     {
       "name": "ui: page title is the folder name inside a folder",
