@@ -1,8 +1,8 @@
 {
-  "base_design_sha256": "83fc23b8b54f2f3455b4e6b4bd497cc064b36e9776546bd0472aa0f399ada9ea",
-  "integrated_sha256": "ad110fcf22e2f19c00881477067aee178c255d522f4d53d05aa15324e09220e9",
+  "base_design_sha256": "70697ff46cdfa420250d1b188a0aad3722bd369b000869de6c2cffc0b2e8f6be",
+  "integrated_sha256": "bdc2f9ef79cf44b5acb779ab37e292e18e89000e42dbe4cb6ade4e17e54dac9a",
   "preserved_prefix_sha256": "d17660e2c6a5c348cc878741707d949bf3982a15824ae5c956f4a93fd5f1845c",
-  "preserved_suffix_sha256": "83f4dc61aa1b4bfb28dbc04e56457b11895dd8e58c7c995cb75fa39aa2a06db9",
+  "preserved_suffix_sha256": "bd56d308f2f14a6f99cf3e8828325dfc5aeb6b2904c1e23bf8977fe551fe2847",
   "service_module_sha256": {
     "design": "677a5f75a253704158e5b683d065b369fdaa1978a5761a4db3d060b0d66e54c7",
     "candidate": "ca881abf91b8487dfc06c2465c069cdec1ebdbfdf61ee6435612eff33fb0657f"
