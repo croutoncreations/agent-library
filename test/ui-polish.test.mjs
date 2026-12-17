@@ -130,8 +130,16 @@ test("browser: copy link/title/contents; save + details below the document; no '
   // copy controls are compact icon buttons (no visible text), labelled for screen readers
   const icons = await page.evaluate(() => [...document.querySelectorAll(".titlebar .icons button")].map((b) => [b.getAttribute("aria-label"), b.innerText.trim(), Math.round(b.getBoundingClientRect().width)]));
   // Upstream cf8af9e added favorite + offline controls to the title bar.
-  assert.deepEqual(icons.map((i) => i[0]), ["Copy link", "Copy title", "Copy contents", "Add to favorites", "Make available offline"]);
-  assert.ok(icons.every((i) => (/^Add to favorites/.test(i[0]) ? i[1] === "☆" : i[1] === "") && i[2] <= 44), JSON.stringify(icons));
+  assert.deepEqual(icons.map((i) => i[0]), ["Copy link", "Copy title", "Copy contents", "Favorite", "Make available offline"]);
+  assert.ok(icons.every((i) => (/^Favorite/.test(i[0]) ? i[1] === "☆" : i[1] === "") && i[2] <= 44), JSON.stringify(icons));
+  // The favorite toggle keeps one name and exposes its state through aria-pressed (a name that flips to
+  // "Remove from favorites" while also pressed reads as a double negative in a screen reader).
+  const fav = () => page.evaluate(() => { const b = document.querySelector(".titlebar button.favorite"); return [b.getAttribute("aria-label"), b.getAttribute("aria-pressed")]; });
+  assert.deepEqual(await fav(), ["Favorite", "false"]);
+  await page.click(".titlebar button.favorite");
+  assert.deepEqual(await fav(), ["Favorite", "true"]);
+  await page.click(".titlebar button.favorite");
+  assert.deepEqual(await fav(), ["Favorite", "false"]);
   const crumbs = await page.evaluate(() => document.getElementById("crumbs").innerText);
   assert.doesNotMatch(crumbs, /Projects/);
   assert.match(crumbs, /UI Polish/);
