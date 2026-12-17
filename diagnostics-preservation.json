@@ -1,7 +1,7 @@
 {
-  "base_templates_sha256": "53d74ead8e2c092748ee6dce7a14dc4c0634195df5a112dc78ed55bf7a0b27cd",
-  "integrated_sha256": "725f6477137979991326b11c90fdda41823449e6ac62fa3ce1ad401b1ae90bac",
-  "preserved_outside_patches_sha256": "43a0c46247600ca4ba9d1b622a6af577d07b4e2f3b3564b16a1dcbac2c3e90d7",
+  "base_templates_sha256": "2c5b9126b842388ab90cd410ad804a9f43ab9ad05585356fd413821e10333adf",
+  "integrated_sha256": "2161d5a2e21702f0525bd5001cfede9921ba1d9325ef0cdd4d684e84423920b3",
+  "preserved_outside_patches_sha256": "f14d0a9d02f82885be73f07fe6d3958365a99e194a4a7a652e64ee562240a0d7",
   "module_sha256": "df2e6ca3dc94291592f403f82d491de4dd327cbc793b1b161a275c5576939a5a",
   "patches": [
     {
@@ -20,7 +20,19 @@
       "name": "OAuth diagnostic discovery",
       "module": "// src/oauth/mcp.ts",
       "find_sha256": "976ff313e7abe0d863b6ebe4b9253106881f902f1905812c5950b3e4728773ca",
-      "replace_sha256": "2679af68e05759ddbea843e78a44011b56f1dc78162250885357fe56bb058e96"
+      "replace_sha256": "7f10d0112c1dcb6fc2c37e29898cf9dd61a699a692eaafd7859d526dd1915a1a"
+    },
+    {
+      "name": "OAuth list_projects names the product",
+      "module": "// src/oauth/mcp.ts",
+      "find_sha256": "42ba23776d21b9a9c76a9de41158bfbad67b2e91679e43d32330ff941db49bc3",
+      "replace_sha256": "9f86ca7c0a607689214e1213f4844c2785674ad09c29c07e55865ac4c8a8c947"
+    },
+    {
+      "name": "OAuth create_markdown names the product",
+      "module": "// src/oauth/mcp.ts",
+      "find_sha256": "78432b4c23b46efe5a9b6574643877485711b14de0dde1e4efc14cdd28303685",
+      "replace_sha256": "ebdb332ad6f109414eb602e9fc85e0ca6036e703f8e296ecbec61c54ce697125"
     },
     {
       "name": "publisher own-destination diagnostic",
@@ -32,7 +44,19 @@
       "name": "legacy diagnostic discovery",
       "module": "// src/mcp.ts",
       "find_sha256": "79c6f0c0d38784e95eeb0b581185c7453d565c05cd88048b4f9c218ac4a353e5",
-      "replace_sha256": "971c5cfd9bfe26ac899f90ffa630a1da655eb08ee8cefe200494642c914d1dfe"
+      "replace_sha256": "c750917f82a54d785c531b6f604826675eb2a3eef48fa52256c30e330c3d41fb"
+    },
+    {
+      "name": "legacy list_projects names the product",
+      "module": "// src/mcp.ts",
+      "find_sha256": "b372c37cfc6b7a69a976af928b738ec80cb9d6850ab61f9c8c41d641d5a6c901",
+      "replace_sha256": "1c9a081524d5bbf4da037aa147a3ac9eee332cbbc061bbdf508310d5cf5d3013"
+    },
+    {
+      "name": "legacy create_markdown names the product",
+      "module": "// src/mcp.ts",
+      "find_sha256": "3d23784eb8b732a13f16126d20e873860ea7fabc5774904aca2151386fe740ba",
+      "replace_sha256": "60e6c55011838ac416b9dd107b37adc1a2aa036ffe6008548bb6cc4e7a4006a6"
     },
     {
       "name": "key safe diagnostic metadata",

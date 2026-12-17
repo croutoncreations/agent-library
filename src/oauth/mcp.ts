@@ -32,7 +32,7 @@ const RW = { readOnlyHint: false, destructiveHint: false, idempotentHint: false,
 
 type Tool = { name: string; title: string; description: string; inputSchema: any; annotations: any; write: boolean; run: (c: Ctx, p: string, a: any) => Promise<any> };
 const TOOLS: Tool[] = [
-  { name: "list_projects", title: "List projects", description: "List the projects this connection can access, with whether each allows editing.", inputSchema: S({}, []), annotations: RO, write: false,
+  { name: "list_projects", title: "List projects", description: "List the Agent Library projects this connection can access, with whether each allows editing.", inputSchema: S({}, []), annotations: RO, write: false,
     run: async () => { throw new Error("handled inline"); } },
   { name: "list_artifacts", title: "List documents", description: "List or search Markdown documents in a connected project (title and text). Paginated.",
     inputSchema: S({ project_id: P, query: { type: "string", maxLength: 200 }, cursor: { type: "string", maxLength: 12 } }, []), annotations: RO, write: false,
@@ -60,7 +60,7 @@ const TOOLS: Tool[] = [
     } },
   { name: "artifact_history", title: "Document history", description: "List a document's immutable revisions.", inputSchema: S({ project_id: P, artifact_id: A }, ["artifact_id"]), annotations: RO, write: false,
     run: (c, p, a) => svc.history(c, p, a.artifact_id) },
-  { name: "create_markdown", title: "Create document", description: "Create a new Markdown document in a connected project that allows editing.",
+  { name: "create_markdown", title: "Create document", description: "Create a new Markdown document in a connected Agent Library project that allows editing.",
     inputSchema: S({ project_id: P, title: { type: "string", minLength: 1, maxLength: 200 }, body: { type: "string" }, idempotency_key: K }, ["title", "idempotency_key"]), annotations: RW, write: true,
     run: async (c, p, a) => unwrap(await svc.createMarkdown(c, p, { title: a.title, body: a.body ?? "" }, idemKey(a.idempotency_key))) },
   { name: "save_markdown", title: "Edit document", description: "Save a new revision of a Markdown document. expected_revision must be the revision you read; on revision_conflict re-read and merge.",

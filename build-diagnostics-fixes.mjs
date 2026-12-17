@@ -28,8 +28,35 @@ const PATCHES = [
     `    TOOLS = [
 `,
     `    TOOLS = [
-      { name: "connection_info", title: "Check connection access", description: "Identify this authenticated connection and its current effective project access. No document reads or writes. Compare the safe ID in Connections.", inputSchema: S({}, []), annotations: RO, write: false },
+      { name: "connection_info", title: "Check connection access", description: "Identify this authenticated Agent Library connection and its current effective project access. No document reads or writes. Compare the safe ID in Connections.", inputSchema: S({}, []), annotations: RO, write: false },
 `
+  ],
+  // The tools a newcomer starts with name the product, so an agent that searches its tools for "Agent Library" finds them.
+  [
+    "OAuth list_projects names the product",
+    "// src/oauth/mcp.ts",
+    `        description: "List the projects this connection can access, with whether each allows editing.",
+`,
+    `        description: "List the Agent Library projects this connection can access, with whether each allows editing.",
+`
+  ],
+  [
+    "OAuth create_markdown names the product",
+    "// src/oauth/mcp.ts",
+    `        description: 'Create a new document in a connected project that allows editing. Markdown by default;`,
+    `        description: 'Create a new document in a connected Agent Library project that allows editing. Markdown by default;`
+  ],
+  [
+    "legacy list_projects names the product",
+    "// src/mcp.ts",
+    `  { name: "list_projects", description: "List projects this identity may access.",`,
+    `  { name: "list_projects", description: "List the Agent Library projects this identity may access.",`
+  ],
+  [
+    "legacy create_markdown names the product",
+    "// src/mcp.ts",
+    `    description: 'Create a document: Markdown by default, or format "html"`,
+    `    description: 'Create an Agent Library document: Markdown by default, or format "html"`
   ],
   [
     "OAuth diagnostic before project selection",
@@ -49,7 +76,7 @@ const PATCHES = [
     `var TOOLS2 = [
 `,
     `var TOOLS2 = [
-  { name: "connection_info", description: "Identify this authenticated grant and current project access. Read-only; compare the safe ID in Connections.", inputSchema: S2({}, []), annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, run: (c) => legacyConnectionInfo(c) },
+  { name: "connection_info", description: "Identify this authenticated Agent Library grant and current project access. Read-only; compare the safe ID in Connections.", inputSchema: S2({}, []), annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, run: (c) => legacyConnectionInfo(c) },
 `
   ],
   [

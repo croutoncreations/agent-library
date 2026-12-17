@@ -20,7 +20,7 @@ add('service','bound search RPC envelopes including request IDs',
  '  if (msg?.method === "tools/call" && msg.params?.name === "search_artifacts") return { maxBytes: 65536, idTooLong: rtIdBytes(msg.id) > RT_MAX_ID_BYTES };\n  const a = msg?.method === "tools/call" && msg.params?.name === "read_artifact" ? msg.params.arguments : void 0;');
 // rtFit uses maxBytes, inspect with the build guard below if upstream changes this contract.
 add('oauthMcp','read-only global search tool', '    TOOLS = [\n', `    TOOLS = [
-      { name: "search_artifacts", title: "Search library", description: "Ranked lexical search across currently readable projects. All words must match stored title/text; punctuation separates words. Returns bounded plain-text excerpts and revision-pinned links. Live pagination expires after 15 minutes.", inputSchema: RS_SCHEMA, annotations: RO, write: false, run: (c, p, a) => searchArtifacts(c,a,"mcp") },
+      { name: "search_artifacts", title: "Search library", description: "Ranked lexical search across currently readable Agent Library projects. All words must match stored title/text; punctuation separates words. Returns bounded plain-text excerpts and revision-pinned links. Live pagination expires after 15 minutes.", inputSchema: RS_SCHEMA, annotations: RO, write: false, run: (c, p, a) => searchArtifacts(c,a,"mcp") },
 `);
 add('oauthMcp','search spans connection projects without project selection',
  '      let proj = conn.projects.length === 1 && args.project_id === void 0 ? conn.projects[0] : void 0;',
@@ -35,7 +35,7 @@ add('oauthMcp','search spans connection projects without project selection',
       }
       let proj = conn.projects.length === 1 && args.project_id === void 0 ? conn.projects[0] : void 0;`);
 add('mcp','legacy search tool', 'var TOOLS2 = [\n',`var TOOLS2 = [
-  { name: "search_artifacts", description: "Ranked lexical search of currently readable projects, with excerpts and revision-pinned links. All words must match. Live pagination.", inputSchema: RS_SCHEMA, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, run: (c,a) => searchArtifacts(c,a,"mcp") },
+  { name: "search_artifacts", description: "Ranked lexical search of currently readable Agent Library projects, with excerpts and revision-pinned links. All words must match. Live pagination.", inputSchema: RS_SCHEMA, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, run: (c,a) => searchArtifacts(c,a,"mcp") },
 `);
 add('mcp','advertise read-only hints', 'TOOLS2.map(({ name, description, inputSchema }) => ({\n        name,', 'TOOLS2.map(({ name, description, inputSchema, annotations }) => ({\n        annotations,\n        name,');
 add('v1','machine search route recognition', 'var R2 = {\n', 'var R2 = {\n  search: /^\\/v1\\/search$/,\n');
