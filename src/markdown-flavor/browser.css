@@ -1,0 +1,10 @@
+.preview mark{background:rgba(250,204,21,.35);color:inherit;padding:0 2px;border-radius:3px}
+.preview .wikilink.unresolved{color:var(--muted);border-bottom:1px dashed var(--line2);cursor:help}
+.preview .md-callout{margin:0 0 1em;padding:10px 14px;border:1px solid var(--accent-line);border-left-width:4px;border-radius:var(--r2);background:var(--accent-soft)}
+.preview .md-callout>p{margin:0 0 .5em}.preview .md-callout>p:last-child{margin-bottom:0}
+.preview .md-callout-title{font-weight:600}
+.preview .md-callout-warning,.preview .md-callout-caution,.preview .md-callout-attention{border-color:var(--warn);background:rgba(234,179,8,.10)}
+.preview .md-callout-danger,.preview .md-callout-error,.preview .md-callout-bug,.preview .md-callout-failure,.preview .md-callout-fail{border-color:var(--bad);background:var(--err-bg)}
+.preview .md-callout-success,.preview .md-callout-check,.preview .md-callout-done,.preview .md-callout-tip,.preview .md-callout-hint{border-color:var(--ok);background:var(--ok-bg)}
+.preview .md-callout-quote,.preview .md-callout-cite,.preview .md-callout-example{border-color:var(--line2);background:transparent}
+.md-flavor{display:inline-flex;align-items:center;gap:6px}
