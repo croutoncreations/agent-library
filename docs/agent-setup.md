@@ -14,7 +14,7 @@ Tell the agent:
 
 Templates: use `list_templates`, inspect a pinned revision with `read_artifact`, then `create_from_template` with an explicit date when required. Fill the independent copy using `save_markdown`. Template definitions are maintained by the owner. See [Document templates](templates.md).
 
-Tools: `list_projects`, `list_artifacts`, `read_artifact`, `read_file`, `create_markdown`, `save_markdown`, `upload_file`, `upload_begin`, `upload_finish`, `artifact_history`, `diff_revisions`, `restore_revision`, `restore_metadata`, `list_templates` and `create_from_template` (plus `read_records` with App Connect enabled). Read-only connections only see the read tools. Clients that can't do remote MCP with OAuth can use the HTTP API below.
+Tools: `connection_info`, `list_projects`, `list_artifacts`, `search_artifacts` ([ranked search](ranked-search.md)), `list_changes` ([project changes](project-changes.md)), `read_artifact`, `read_file`, `create_markdown`, `save_markdown`, `upload_file`, `upload_begin`, `upload_finish`, `artifact_history`, `diff_revisions`, `restore_revision`, `restore_metadata`, `list_templates`, `create_from_template`, `list_folders` and `create_folder` ([folders](folders.md)) (plus `read_records` with App Connect enabled, and the review tools described under Review below). Read-only connections only see the read tools. Clients that can't do remote MCP with OAuth can use the HTTP API below.
 
 ### Files
 
