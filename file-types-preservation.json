@@ -1,7 +1,7 @@
 {
-  "base_diagnostics_sha256": "725f6477137979991326b11c90fdda41823449e6ac62fa3ce1ad401b1ae90bac",
-  "integrated_sha256": "2927f6db5322e5ffa8a3a6aa7c5f09ab627ad6cf0fdc66a7a1147b3400c15dfe",
-  "preserved_outside_patches_sha256": "d80a6f93609edbdc740b24c64cb1796c507e59f34a168b98c43cd4daf73f69c3",
+  "base_diagnostics_sha256": "4532e9f2c71c1c7589acb8db5261deac49080e77f8ffaf96f77d145f41db0ca6",
+  "integrated_sha256": "00b346f85b256a361df9c0d815a0db2b63bb4c8fe96643d14ff0c17acb4c9a4a",
+  "preserved_outside_patches_sha256": "6575381dead1077f0aac0eb8e0120ad5b30a008c68060ef4542ffa9aebaa0649",
   "sources_sha256": {
     "home-types.js": "b2625b8f7a991973ca6c84e044918c8b8c3005c7af8721e50f48dd00ee261654",
     "browser.js": "65afbb3f60b6258da2cf6b4d7a6e8577e787ba00aeb105011e52432ebd5f1270",
