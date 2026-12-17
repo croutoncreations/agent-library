@@ -1,0 +1,66 @@
+// OAuth idempotency scope (runs last, after build-html-page-fixes.mjs; no migration).
+// Idempotency records are keyed (principal_id, project_id, op, key). OAuth MCP requests run as the owner's principal
+// (authorship, audit and owner checks rely on that), so every OAuth connection and the owner's browser shared one
+// key namespace: an agent reusing a key another connection had used got 422 idempotency_key_reused for an unrelated
+// write, and an identical request would have replayed the other connection's result. Keys are now scoped per OAuth
+// connection, using the per-connection principal id that file uploads already use (ftUploadPrincipal: "oap_" + the
+// connection id), so a retry by the same connection still replays. Every other caller keeps its principal id.
+// Patched sites: idemLookup and idemInsert (// src/service.ts), the template-copy ownership gate that re-reads the
+// row idemInsert wrote in the same batch (// src/service.ts, spliced from src/templates/service.js), and the
+// upload-begin idempotency insert (// src/uploads.ts), and the folder-rename response rewrite (owner-only today, kept
+// consistent with its insert). The maintained sources (src/templates/service.js, src/folders/service.js) still say
+// ctx.principal.id at those lines; the pinned anchors make the build fail if they change. Exact, once-matching patches; every other byte is unchanged.
+// No config, credentials, database or network is used.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+const sha = (s) => createHash('sha256').update(s).digest('hex');
+const input = readFileSync('src/index.js', 'utf8');
+const base = JSON.parse(readFileSync('html-page-fixes-preservation.json', 'utf8')).integrated_sha256;
+if (sha(input) !== base) throw Error('Run build-html-page-fixes.mjs before build-oauth-idem-scope.mjs');
+const once = (needle, what) => { const i = input.indexOf(needle); if (i < 0 || input.indexOf(needle, i + 1) >= 0) throw Error('Expected exactly one ' + what); return i; };
+const moduleOf = (i) => { const m = input.lastIndexOf('\n// src/', i); return input.slice(m + 1, input.indexOf('\n', m + 1)); };
+const SCOPE = [
+  '// Idempotency keys are scoped per caller. An OAuth connection gets its own scope (the per-connection principal',
+  '// that file uploads use), not the owner principal it runs as, so connections never see each other\'s keys.',
+  'function idemScope(ctx) {',
+  '  if (!ctx.oauthConnection) return ctx.principal.id;',
+  '  if (typeof ctx.grant?.id !== "string" || !ctx.grant.id.startsWith("oac_")) throw new Error("OAuth context without its connection id");',
+  '  return "oap_" + ctx.grant.id.slice(4);',
+  '}',
+  'async function idemLookup(ctx, i) {\n',
+].join('\n');
+const PATCHES = [
+  ['service: idemScope helper', '// src/service.ts',
+    'async function idemLookup(ctx, i) {\n',
+    SCOPE],
+  ['service: idemLookup reads the caller\'s scope', '// src/service.ts',
+    '  ).bind(ctx.principal.id, i.projectId, i.op, i.key).first();',
+    '  ).bind(idemScope(ctx), i.projectId, i.op, i.key).first();'],
+  ['service: idemInsert writes the caller\'s scope', '// src/service.ts',
+    '  ).bind(ctx.principal.id, i.projectId, i.op, i.key, i.digest, status, JSON.stringify(body2), nowIso(), ...gateParams);',
+    '  ).bind(idemScope(ctx), i.projectId, i.op, i.key, i.digest, status, JSON.stringify(body2), nowIso(), ...gateParams);'],
+  ['templates: ownership gate reads the row idemInsert wrote', '// src/service.ts',
+    '  const ownParams = [ctx.principal.id, projectId, i.op, key, JSON.stringify(result.body)];',
+    '  const ownParams = [idemScope(ctx), projectId, i.op, key, JSON.stringify(result.body)];'],
+  ['uploads: upload begin records its key in the caller\'s scope', '// src/uploads.ts',
+    '      SELECT ?, ?, ?, ?, ?, 201, ?, ? WHERE ${gate}`).bind(ctx.principal.id, projectId, i.op, i.key, i.digest, JSON.stringify(body2), nowIso(), uploadId),',
+    '      SELECT ?, ?, ?, ?, ?, 201, ?, ? WHERE ${gate}`).bind(idemScope(ctx), projectId, i.op, i.key, i.digest, JSON.stringify(body2), nowIso(), uploadId),'],
+  ['folders: rename rewrites its stored response in the scope it was inserted under', '// src/service.ts',
+    '  await db(ctx).prepare("UPDATE idempotency SET response = ? WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ?").bind(JSON.stringify(body2), ctx.principal.id, projectId, i.op, key).run();',
+    '  await db(ctx).prepare("UPDATE idempotency SET response = ? WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ?").bind(JSON.stringify(body2), idemScope(ctx), projectId, i.op, key).run();'],
+];
+const spans = PATCHES.map(([name, module, find, replace]) => {
+  const a = once(find, name);
+  if (moduleOf(a) !== module) throw Error(`${name}: anchor is in ${moduleOf(a)}, expected ${module}`);
+  return { name, module, a, b: a + find.length, find, replace };
+}).sort((x, y) => x.a - y.a);
+for (let k = 1; k < spans.length; k++) if (spans[k].a < spans[k - 1].b) throw Error('Overlapping patches: ' + spans[k - 1].name + ' / ' + spans[k].name);
+let out = '', pos = 0;
+const gaps = [];
+for (const s of spans) { gaps.push(input.slice(pos, s.a)); out += input.slice(pos, s.a) + s.replace; pos = s.b; }
+gaps.push(input.slice(pos)); out += input.slice(pos);
+writeFileSync('src/index.js', out);
+const meta = { base_html_page_fixes_sha256: base, integrated_sha256: sha(out), preserved_outside_patches_sha256: sha(gaps.join('\u0000')),
+  patches: spans.map((s) => ({ name: s.name, module: s.module, find_sha256: sha(s.find), replace_sha256: sha(s.replace) })) };
+writeFileSync('oauth-idem-scope-preservation.json', JSON.stringify(meta, null, 2) + '\n');
+console.log('OAuth idempotency scope bundle: ' + sha(out));

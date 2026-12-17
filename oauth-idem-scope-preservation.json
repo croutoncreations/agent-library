@@ -1,0 +1,43 @@
+{
+  "base_html_page_fixes_sha256": "389a5af457240c86855cbfe0890480b2a2e5735b3b891b0d4c1b5944d6584911",
+  "integrated_sha256": "fe1f7f926315151d8b2940a8030789959e36a297ec77e38edcbbc6e53ce1f231",
+  "preserved_outside_patches_sha256": "d274dc125a6413adeebf808b6f39a39b556421330dbc9c9ecde59013fd56f02c",
+  "patches": [
+    {
+      "name": "templates: ownership gate reads the row idemInsert wrote",
+      "module": "// src/service.ts",
+      "find_sha256": "d1303bbd7486f11559b50f1192f5da596f70bca03ba2a79bcc7286d95a78d40f",
+      "replace_sha256": "78b903a788b3c63090571e25fbf8a8d8f4335719cf8b4e877b7f3c32dd65fdd0"
+    },
+    {
+      "name": "folders: rename rewrites its stored response in the scope it was inserted under",
+      "module": "// src/service.ts",
+      "find_sha256": "0e7d8d1d3a705bca0f0419446cdb4758af5adbfc469ee7302e6a901ffe497830",
+      "replace_sha256": "5c8700ec958531c287779462ab57100c4cbb0f6019afc95b0810c7240c05e538"
+    },
+    {
+      "name": "service: idemScope helper",
+      "module": "// src/service.ts",
+      "find_sha256": "d6992a1c1d024313c1f7167ca6c1bc9c70d1e6cf41354bc103d9bd6953b634fa",
+      "replace_sha256": "c9ec35d3efadda1146afb3d01e53396a04e071c2586aa7326c26a0d7b9366f50"
+    },
+    {
+      "name": "service: idemLookup reads the caller's scope",
+      "module": "// src/service.ts",
+      "find_sha256": "37f9312789371d19155109deb0f72d7ca7259b85e18c7a26e4bb2e7dc3863fd8",
+      "replace_sha256": "37001302971d2be95874a7925cea363584b81e3fcd3947256926dbb10b44c652"
+    },
+    {
+      "name": "service: idemInsert writes the caller's scope",
+      "module": "// src/service.ts",
+      "find_sha256": "d16e9bc3872c544e3c4d47c4a425372829ac859de02997616f682294223145ce",
+      "replace_sha256": "6154d559a5c0ae5b00f5967d909464162c47606962d088b306fc21638f114974"
+    },
+    {
+      "name": "uploads: upload begin records its key in the caller's scope",
+      "module": "// src/uploads.ts",
+      "find_sha256": "e702013d7e691fdb24273f8ee76fcc26dea8844a9b7a8fbc3ce261b9d754022e",
+      "replace_sha256": "10e6642566cacaba1b009f35d1f11d449df0bc8c2af79182a76a22f01952a785"
+    }
+  ]
+}

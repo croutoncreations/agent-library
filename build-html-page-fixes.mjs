@@ -1,4 +1,4 @@
-// Rendered HTML page fixes (runs last, after build-app-connect-files.mjs; no migration).
+// Rendered HTML page fixes (runs after build-app-connect-files.mjs, before build-oauth-idem-scope.mjs; no migration).
 // The page wrapper written around a sanitized HTML document (renderHtmlDocument, in the bundle's "// src/html.ts"
 // module; there is no maintained source file for it, it comes from baseline/index.js) declared
 // html{color-scheme:light dark}. The app shows the page on a white canvas (iframe.htmlview, and the offline copy),
