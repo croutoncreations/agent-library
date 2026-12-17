@@ -289,6 +289,33 @@ test("backup round trip keeps the tree and every document's folder", async () =>
   } finally { await s2.stop(); }
 });
 
+test("restore rejects malformed folder trees without populating the empty target", async () => {
+  const pid = "tree-bad-backup";
+  assert.equal((await owner.req("POST", "/api/projects", { id: pid, title: "Bad backup source" })).status, 201);
+  assert.equal((await owner.req("POST", `/api/projects/${pid}/artifacts`, { title: "filed", body: "# filed", folder: "one/two/three" })).status, 201);
+  const bk = (await owner.req("GET", `/api/projects/${pid}/backup`)).body;
+  assert.ok(bk.folders.length >= 3 && bk.artifacts.some((a) => a.folder_id), "fixture has a nested tree and a filed document");
+  const malformed = [
+    ["folders is not a list", (b) => { b.folders = { id: "fld_not-a-list" }; }],
+    ["a child precedes its parent", (b) => { b.folders.reverse(); }],
+    ["a folder id is duplicated", (b) => { b.folders.push(structuredClone(b.folders[0])); }],
+    ["a document names a missing folder", (b) => { b.artifacts.find((a) => a.folder_id).folder_id = "fld_missing"; }],
+  ];
+  const s2 = await startServer("nested-folders-restore", SERVER_PORTS["nested-folders-restore"]);
+  try {
+    const o2 = await s2.login();
+    for (const [name, mutate] of malformed) {
+      const bad = structuredClone(bk);
+      mutate(bad);
+      const r = await o2.req("POST", "/api/restore", bad);
+      assert.equal(r.status, 400, `${name}: ${JSON.stringify(r.body)}`);
+      assert.equal(r.body.error.code, "bad_backup", name);
+      assert.deepEqual((await o2.req("GET", "/api/projects")).body.projects, [], `${name}: restore stayed atomic`);
+    }
+    assert.equal((await o2.req("POST", "/api/restore", bk)).status, 201, "valid restore still works after rejected attempts");
+  } finally { await s2.stop(); }
+});
+
 test("Chrome: browse folders, breadcrumbs, create a subfolder, upload into it, rename, move a document via Details", { skip: !haveChrome }, async () => {
   const P4 = "tree-ui";
   assert.equal((await owner.req("POST", "/api/projects", { id: P4, title: "UI tree" })).status, 201);
