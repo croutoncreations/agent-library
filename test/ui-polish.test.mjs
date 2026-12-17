@@ -371,3 +371,17 @@ test("browser: Save now is the accent (primary) button only while there are unsa
   await page.waitForFunction(() => document.querySelector(".status").dataset.state === "saved", { timeout: 8000 });
   assert.equal(await isPrimary(), false, "saved again: secondary");
 });
+
+test("browser: sign-in passphrase and comment fields have accessible names beyond their placeholders", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  const ctx = await (browser.createBrowserContext ?? browser.createIncognitoBrowserContext).call(browser);
+  const anon = await ctx.newPage();
+  try {
+    await anon.goto(ORIGIN + "/");
+    await anon.waitForSelector('input[name="passphrase"]');
+    assert.equal(await anon.$eval('input[name="passphrase"]', (e) => e.getAttribute("aria-label")), "Passphrase");
+  } finally { await ctx.close(); }
+  await page.goto(`${ORIGIN}/#/p/${PID}/a/${docId}`);
+  await page.waitForSelector("textarea[placeholder='Comment on the current revision']", { timeout: 15000 }).catch(() => {});
+  const name = await page.evaluate(() => document.querySelector("textarea[placeholder='Comment on the current revision']")?.getAttribute("aria-label") ?? null);
+  assert.equal(name, "Comment on the current revision");
+});
