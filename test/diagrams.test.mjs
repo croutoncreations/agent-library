@@ -88,6 +88,12 @@ test("worker script, run headless: strict mode drops HTML, scripts and javascrip
   assert.doesNotMatch(dark.svg, /<rect[^>]*width="100%"[^>]*fill="#fff/i, "no full-size white background");
   const bad = await ask(4, "flowchart LR\n A -->", "light");
   assert.equal(bad.ok, false); assert.equal(bad.code, "SYNTAX"); assert.match(bad.message, /line 2/);
+  // useMaxWidth: false gives Mermaid's own numeric root size; it is replaced, never duplicated (valid XML).
+  for (const [id, src] of [[8, "---\nconfig:\n  flowchart:\n    useMaxWidth: false\n---\nflowchart LR\n A --> B"], [9, '%%{init: {"sequence":{"useMaxWidth":false}}}%%\nsequenceDiagram\n A->>B: x']]) {
+    const r = await ask(id, src, "light"), head = r.svg.slice(0, r.svg.indexOf(">"));
+    assert.equal((head.match(/\swidth=/g) || []).length, 1, `case ${id}: one root width`);
+    assert.equal((head.match(/\sheight=/g) || []).length, 1, `case ${id}: one root height`);
+  }
   const huge = await ask(5, "x".repeat(60000), "light");
   assert.equal(huge.ok, false); assert.equal(huge.code, "LIMIT");
   // A diagram can't lower the security level or turn on HTML labels (init directive or front matter).
@@ -98,14 +104,6 @@ test("worker script, run headless: strict mode drops HTML, scripts and javascrip
     assert.doesNotMatch(r.svg, /<script|<img|<foreignObject|javascript:/i, `case ${id}: still strict`);
     assert.doesNotMatch(r.svg, /<[^>]+\son[a-z]+=/i, `case ${id}: no handler attributes`);
   }
-});
-
-test("browser clean-up strips anything runnable from SVG text (defence in depth)", () => {
-  const src = readFileSync(new URL("../src/diagrams/browser.js", import.meta.url), "utf8");
-  const dgClean = new Function(src.slice(src.indexOf("function dgClean"), src.indexOf("function dgSetUrl")) + "; return dgClean;")();
-  const out = dgClean('<svg onload="x()"><script>alert(1)</script><foreignObject><div>h</div></foreignObject><a href="javascript:alert(2)"><text onclick=y>t</text></a><a href="https://e.invalid/">ok</a></svg>');
-  assert.doesNotMatch(out, /<script|foreignObject|onload|onclick|javascript:/i);
-  assert.match(out, /<text>t<\/text>/); assert.match(out, /href="https:\/\/e\.invalid\/"/);
 });
 
 let h, owner, browser, docId;
@@ -220,6 +218,42 @@ test("toggle, full size and a live scheme change", { skip: !haveChrome && "Chrom
   await page.waitForFunction((b) => { const i = document.querySelector(".preview figure.diagram img.diagram-img"); return i.getAttribute("src") !== b && i.complete && i.naturalWidth > 0; }, { timeout: 15000 }, before);
   const lum = await luminance(page, 0);
   assert.ok(lum.mean < 80, `redrawn dark (mean ${lum.mean.toFixed(0)})`);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("browser clean-up keeps plain drawing and drops anything runnable or loading (defence in depth)", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  const src = readFileSync(new URL("../src/diagrams/browser.js", import.meta.url), "utf8");
+  const fn = src.slice(src.indexOf("var DG_DROP"), src.indexOf("function dgSetUrl"));
+  const ctx = await browser.createBrowserContext(); const page = await ctx.newPage();
+  const out = await page.evaluate((fn) => {
+    const dgClean = new Function(fn + "; return dgClean;")();
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" onload="x()"><style>@import url(https://e.invalid/a.css)</style>' +
+      '<script>alert(1)</script><foreignObject><div xmlns="http://www.w3.org/1999/xhtml">h</div></foreignObject><set attributeName="href" to="javascript:alert(3)"/>' +
+      '<a href=" jav&#x09;ascript:alert(2)"><text onclick="y">t</text></a><a xlink:href="data:text/html,x">d</a><rect fill="url(https://e.invalid/p)" filter="url(#f)"/>' +
+      '<path marker-end="url(#m)" d="M0 0"/><a href="https://e.invalid/">ok</a><use href="#m"/></svg>';
+    let bad = null; try { dgClean("<svg><unclosed"); } catch (e) { bad = e.message; }
+    return { out: dgClean(svg), bad };
+  }, fn);
+  assert.doesNotMatch(out.out, /<script|foreignObject|<style|<set|onload|onclick|javascript|data:text|e\.invalid\/p|@import/i);
+  assert.match(out.out, /<text>t<\/text>/); assert.match(out.out, /href="https:\/\/e\.invalid\/"/);
+  assert.match(out.out, /marker-end="url\(#m\)"/); assert.match(out.out, /filter="url\(#f\)"/); assert.match(out.out, /<use href="#m"/);
+  assert.match(out.bad || "", /couldn't be read/, "unparsable SVG fails instead of being shown");
+  await ctx.close();
+});
+
+test("editor preview: refreshing in place releases the previous diagrams", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  const { page, ctx, errors } = await open(DESKTOP, "light");
+  const first = await page.$$eval(".preview figure.diagram img.diagram-img", (is) => is.map((i) => i.getAttribute("src")).filter(Boolean));
+  assert.equal(first.length, 3);
+  // Edit, then back to Preview: the preview is rebuilt in place; the old images' blob: URLs are revoked.
+  await page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent === "Edit").click());
+  await page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent === "Preview").click());
+  await page.waitForFunction((old) => { const is = [...document.querySelectorAll(".preview figure.diagram img.diagram-img")].map((i) => i.getAttribute("src")).filter(Boolean); return is.length === 3 && is.every((s) => !old.includes(s)); }, { timeout: 15000 }, first);
+  // A revoked blob: URL no longer loads as an image (img-src allows blob:; fetch would be refused by connect-src).
+  const revoked = await page.evaluate(async (urls) => Promise.all(urls.map((u) => new Promise((res) => { const i = new Image(); i.onload = () => res(false); i.onerror = () => res(true); i.src = u; }))), first);
+  assert.deepEqual(revoked, [true, true, true], "previous preview's images were released");
+  assert.equal(await page.$$eval("figure.diagram", (f) => f.length), 4, "only the current preview's figures exist");
   assert.deepEqual(errors, []);
   await ctx.close();
 });

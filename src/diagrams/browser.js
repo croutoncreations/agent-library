@@ -41,31 +41,56 @@ function dgWorker() {
   DG.worker = w;
   return w;
 }
-function dgCancel() {
-  var q = DG.queue; DG.queue = [];
-  q.forEach(function (job) { dgFail(job, "cancelled", "CANCELLED"); });
+// Drop queued jobs that no longer have a figure waiting for them (figs released). A job shared by a figure that is
+// still waiting (same source and scheme, from the cache) keeps running.
+function dgCancel(figs) {
+  figs.forEach(function (f) { DG.queue.forEach(function (job) { job.figs = job.figs.filter(function (x) { return x !== f; }); }); });
+  var keep = [];
+  DG.queue.forEach(function (job) { if (job.figs.length) keep.push(job); else dgFail(job, "cancelled", "CANCELLED"); });
+  DG.queue = keep;
 }
 // Resolves { svg, width, height, type } for this source and theme. Results (SVG text, not URLs) are cached, most
 // recent DG_CACHE; failures are not cached, so they are retried next time.
-function dgRender(source, theme) {
+function dgRender(source, theme, fig) {
   var key = theme + "\n" + source, hit = DG.cache.get(key);
-  if (hit) { DG.cache.delete(key); DG.cache.set(key, hit); return hit; }
-  var p = new Promise(function (resolve, reject) {
-    DG.queue.push({ id: ++DG.seq, source: source, theme: theme, resolve: resolve, reject: reject, limit: DG.worker ? DG_TIMEOUT_MS : DG_TIMEOUT_MS * 3 });
-    dgNext();
-  });
+  if (hit) {
+    DG.cache.delete(key); DG.cache.set(key, hit);
+    if (hit.job && hit.job.figs.indexOf(fig) < 0) hit.job.figs.push(fig);
+    return hit;
+  }
+  var job = { id: ++DG.seq, source: source, theme: theme, figs: [fig], limit: DG.worker ? DG_TIMEOUT_MS : DG_TIMEOUT_MS * 3 };
+  var p = new Promise(function (resolve, reject) { job.resolve = resolve; job.reject = reject; DG.queue.push(job); dgNext(); });
+  p.job = job;
+  p.then(function () { p.job = null; }, function () { p.job = null; });
   p.catch(function () { if (DG.cache.get(key) === p) DG.cache.delete(key); });
   DG.cache.set(key, p);
   while (DG.cache.size > DG_CACHE) DG.cache.delete(DG.cache.keys().next().value);
   return p;
 }
-// Defence in depth: Mermaid's strict mode already emits none of these, and the SVG is only shown as an image, but a
-// reader can open an image in its own tab. Anything that could run or load is removed before the Blob is made.
+// Defence in depth: Mermaid's strict mode already emits none of this, and the SVG is only shown as an image, but a
+// reader can open an image in its own tab. The SVG is parsed (never inserted into the page) and only plain drawing is
+// kept: no script, foreignObject, embedded documents, <style> (could @import), animation that sets attributes, event
+// handlers, or links/references other than in-document "#id" fragments and http(s)/mailto links. Unparsable SVG fails.
+var DG_DROP = { script: 1, foreignobject: 1, iframe: 1, object: 1, embed: 1, style: 1, set: 1, animate: 1, animatemotion: 1, animatetransform: 1, handler: 1, listener: 1 };
+// A parsed document shares the page's CSP, which forbids inline styles: Mermaid's style attributes (its colour
+// variables) are renamed inside start tags while parsing, checked like every other attribute, then named back.
+function dgTags(svg, from, to) {
+  var re = new RegExp("(\\s)" + from + "=", "g");
+  return svg.replace(/<[A-Za-z][^<>]*>/g, function (tag) { return tag.replace(re, "$1" + to + "="); });
+}
 function dgClean(svg) {
-  return svg.replace(/<(script|foreignObject|iframe|object|embed)\b[\s\S]*?<\/\1\s*>/gi, "")
-    .replace(/<(script|foreignObject|iframe|object|embed)\b[^>]*>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/\s(?:xlink:)?href\s*=\s*("\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, "");
+  var doc = new DOMParser().parseFromString(dgTags(svg, "style", "data-al-style"), "image/svg+xml"), root = doc.documentElement;
+  if (!root || root.localName !== "svg" || doc.getElementsByTagName("parsererror").length) throw new Error("The diagram couldn't be read");
+  Array.prototype.slice.call(root.getElementsByTagName("*")).concat([root]).forEach(function (el) {
+    if (DG_DROP[el.localName.toLowerCase()]) { if (el !== root && el.parentNode) el.parentNode.removeChild(el); return; }
+    Array.prototype.slice.call(el.attributes).forEach(function (at) {
+      var n = at.name.toLowerCase(), v = at.value.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+      if (n.slice(0, 2) === "on") el.removeAttribute(at.name);
+      else if ((n === "href" || n === "xlink:href" || n === "src") && !(v.charAt(0) === "#" || /^(https?:|mailto:)/.test(v))) el.removeAttribute(at.name);
+      else if (/url\(\s*['"]?(?!#)/i.test(at.value) || /javascript:|@import|expression\(/i.test(v)) el.removeAttribute(at.name);
+    });
+  });
+  return dgTags(new XMLSerializer().serializeToString(root), "data-al-style", "style");
 }
 function dgSetUrl(fig, url) {
   if (fig.dgUrl) URL.revokeObjectURL(fig.dgUrl);
@@ -83,10 +108,12 @@ function dgDraw(fig) {
   fig.dgToken = token; fig.dgTheme = theme;
   // A redraw (scheme change) keeps the current picture until the new one is ready.
   if (fig.dataset.state !== "ok") { fig.dataset.state = "loading"; fig.dgStatus.textContent = "Drawing diagram…"; fig.dgStatus.hidden = false; fig.dgError.hidden = true; dgShow(fig); }
-  dgRender(source, theme).then(function (d) {
+  dgRender(source, theme, fig).then(function (d) {
     if (fig.dgToken !== token) return;
     var img = fig.dgImg;
-    dgSetUrl(fig, URL.createObjectURL(new Blob([dgClean(d.svg)], { type: "image/svg+xml" })));
+    var clean;
+    try { clean = dgClean(d.svg); } catch (e) { return dgFailed(fig, e); }
+    dgSetUrl(fig, URL.createObjectURL(new Blob([clean], { type: "image/svg+xml" })));
     img.alt = dgLabel(d); img.width = Math.round(d.width); img.height = Math.round(d.height);
     // Very wide diagrams keep at least 60% of their size and scroll sideways instead of shrinking to unreadable text.
     img.style.minWidth = Math.round(Math.min(d.width * 0.6, 900)) + "px";
@@ -96,12 +123,16 @@ function dgDraw(fig) {
     dgShow(fig, fig.dgShowing || "diagram");
   }, function (err) {
     if (fig.dgToken !== token || (err && err.code === "CANCELLED")) return;
-    fig.dataset.state = "error"; fig.dgStatus.hidden = true;
-    fig.dgError.replaceChildren(h("strong", { text: "Diagram couldn't be drawn. " }), h("span", { text: "Showing its source." }),
-      h("pre", { class: "diagram-msg", text: String(err && err.message || err) }));
-    fig.dgError.hidden = false; fig.dgToggle.hidden = true; fig.dgFull.hidden = true;
-    dgShow(fig);
+    dgFailed(fig, err);
   });
+}
+function dgFailed(fig, err) {
+  dgSetUrl(fig, null); fig.dgImg.removeAttribute("src");
+  fig.dataset.state = "error"; fig.dgStatus.hidden = true;
+  fig.dgError.replaceChildren(h("strong", { text: "Diagram couldn't be drawn. " }), h("span", { text: "Showing its source." }),
+    h("pre", { class: "diagram-msg", text: String(err && err.message || err) }));
+  fig.dgError.hidden = false; fig.dgToggle.hidden = true; fig.dgFull.hidden = true;
+  dgShow(fig);
 }
 // States: loading (status line only), ok (diagram or source, by the toggle), error (message and source).
 function dgShow(fig, which) {
@@ -118,6 +149,9 @@ function dgFullSize(fig) {
 }
 // Called with every enhanced preview (after enhanceCodeBlocks): wraps each marked block in a figure and draws it.
 function enhanceDiagrams(root) {
+  // A preview that is refreshed in place (the editor's Preview tab, a new revision) replaces its content: release the
+  // previous pass's figures first, so their images are freed and their queued diagrams don't run ahead of these.
+  if (root.dgRelease) { root.dgRelease(); root.dgRelease = null; }
   var pres = root.querySelectorAll("pre[data-diagram]"), n = 0, figs = [];
   Array.prototype.forEach.call(pres, function (pre) {
     if (pre.closest("figure.diagram") || n >= DG_MAX_PER_ROOT) return;
@@ -142,7 +176,14 @@ function enhanceDiagrams(root) {
     dgDraw(fig);
   });
   // Leaving the view: drop its queued diagrams and release its images.
-  if (figs.length) S.cleanups.push(function () { dgCancel(); figs.forEach(function (f) { f.dgToken = null; dgSetUrl(f, null); }); });
+  if (figs.length) {
+    var released = false, release = function () {
+      if (released) return; released = true;
+      dgCancel(figs); figs.forEach(function (f) { f.dgToken = null; dgSetUrl(f, null); });
+      var k = S.cleanups.indexOf(release); if (k >= 0) S.cleanups.splice(k, 1);
+    };
+    root.dgRelease = release; S.cleanups.push(release);
+  }
   if (n && !DG.mq && window.matchMedia) {
     // One listener for the page: redraw every diagram on screen in the new scheme (cached per scheme).
     DG.mq = matchMedia("(prefers-color-scheme: dark)");

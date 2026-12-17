@@ -30,12 +30,13 @@
     M.initialize({ startOnLoad: false, securityLevel: "strict", theme: t === "dark" ? "dark" : "default", themeVariables: PALETTES[t] });
     current = t;
   }
-  // Mermaid sizes the root <svg> as width="100%" (for inline use). As an image it needs its own size, or the browser
-  // falls back to 300x150: give the root element the laid-out size.
+  // Mermaid sizes the root <svg> as width="100%" (for inline use), or with numbers when a diagram sets
+  // useMaxWidth: false. As an image it needs its own size, or the browser falls back to 300x150: replace whatever root
+  // width/height there is (never add a second one, which would make the XML invalid) with the laid-out size.
   function sized(svg, w, h) {
     var end = svg.indexOf(">");
     if (end < 0 || !(w > 0) || !(h > 0)) return svg;
-    var head = svg.slice(0, end).replace(/\swidth="100%"/, "").replace(/\sheight="[^"]*"/, "");
+    var head = svg.slice(0, end).replace(/\s(?:width|height)\s*=\s*("[^"]*"|'[^']*')/g, "");
     return head + ' width="' + w + '" height="' + h + '"' + svg.slice(end);
   }
   function size(r) {
