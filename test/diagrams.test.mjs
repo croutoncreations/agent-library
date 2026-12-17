@@ -258,6 +258,27 @@ test("editor preview: refreshing in place releases the previous diagrams", { ski
   await ctx.close();
 });
 
+test("editor preview: refreshing while diagrams are still queued draws them all (no stuck figures)", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  const ctx = await browser.createBrowserContext(); const page = await ctx.newPage();
+  const errors = []; page.on("pageerror", (e) => errors.push(e.message));
+  await page.setViewport(DESKTOP);
+  // Hold the renderer download so every diagram is still queued when the preview is rebuilt.
+  let release; const held = new Promise((r) => { release = r; });
+  await page.setRequestInterception(true);
+  page.on("request", async (r) => { if (/\/diagram\.[0-9a-f]{16}\.js$/.test(r.url())) { await held; } r.continue(); });
+  const [cn, cv] = owner.cookie.split("="); await page.setCookie({ name: cn, value: cv, url: h.appUi });
+  await page.goto(`${h.appUi}/#/p/diagrams/a/${docId}`);
+  await page.waitForFunction(() => document.querySelectorAll(".preview figure.diagram[data-state=loading]").length === 4);
+  await page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent === "Edit").click());
+  await page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent === "Preview").click());
+  await page.waitForFunction(() => document.querySelectorAll(".preview figure.diagram").length === 4);
+  release();
+  await page.waitForFunction(() => { const f = [...document.querySelectorAll(".preview figure.diagram")]; return f.length === 4 && f.every((x) => x.dataset.state === "ok" || x.dataset.state === "error"); }, { timeout: 30000 });
+  assert.deepEqual(await page.$$eval(".preview figure.diagram", (f) => f.map((x) => x.dataset.state)), ["ok", "ok", "error", "ok"]);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
 test("offline copy: a saved document still draws its diagrams with the API unreachable", { skip: !haveChrome && "Chrome not installed" }, async () => {
   const { page: first, ctx, errors } = await open(DESKTOP, "dark");
   await first.click('[aria-label="Make available offline"]');

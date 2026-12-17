@@ -16874,7 +16874,13 @@ function dgWorker() {
 function dgCancel(figs) {
   figs.forEach(function (f) { DG.queue.forEach(function (job) { job.figs = job.figs.filter(function (x) { return x !== f; }); }); });
   var keep = [];
-  DG.queue.forEach(function (job) { if (job.figs.length) keep.push(job); else dgFail(job, "cancelled", "CANCELLED"); });
+  DG.queue.forEach(function (job) {
+    if (job.figs.length) { keep.push(job); return; }
+    // Forget it now, not in a later microtask: figures created in the same pass must start a fresh job.
+    if (DG.cache.get(job.key) === job.promise) DG.cache.delete(job.key);
+    job.promise.job = null;
+    dgFail(job, "cancelled", "CANCELLED");
+  });
   DG.queue = keep;
 }
 // Resolves { svg, width, height, type } for this source and theme. Results (SVG text, not URLs) are cached, most
@@ -16886,9 +16892,10 @@ function dgRender(source, theme, fig) {
     if (hit.job && hit.job.figs.indexOf(fig) < 0) hit.job.figs.push(fig);
     return hit;
   }
-  var job = { id: ++DG.seq, source: source, theme: theme, figs: [fig], limit: DG.worker ? DG_TIMEOUT_MS : DG_TIMEOUT_MS * 3 };
-  var p = new Promise(function (resolve, reject) { job.resolve = resolve; job.reject = reject; DG.queue.push(job); dgNext(); });
-  p.job = job;
+  var job = { id: ++DG.seq, key: key, source: source, theme: theme, figs: [fig], limit: DG.worker ? DG_TIMEOUT_MS : DG_TIMEOUT_MS * 3 };
+  var p = new Promise(function (resolve, reject) { job.resolve = resolve; job.reject = reject; });
+  p.job = job; job.promise = p;
+  DG.queue.push(job); dgNext();
   p.then(function () { p.job = null; }, function () { p.job = null; });
   p.catch(function () { if (DG.cache.get(key) === p) DG.cache.delete(key); });
   DG.cache.set(key, p);

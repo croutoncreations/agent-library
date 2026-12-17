@@ -1,6 +1,6 @@
 {
   "base_app_connect_files_sha256": "efc13b7672aa3521c89a518ed6f657667dc02eb37f5cb2bfa9746ecb8ee55af3",
-  "integrated_sha256": "25612db8b5befe446b67a1a216015a60091f56f7f1c682f4a21eedfcc519bc4c",
+  "integrated_sha256": "f086c4659295565157ecba7864db6ef198f54c122a6352143b8c0cd3268674a5",
   "preserved_outside_patches_sha256": "599a2a3670931f693611af6e437f50f8bfa45acf1a821f6b8d4b74336d5f711e",
   "mermaid": {
     "version": "13.0.0",
@@ -10,7 +10,7 @@
   "diagram_js_sha256": "f13e7e77459dbabf04105ff537d4a9e4eacb4e516dc39c940afadafe15005bec",
   "sources_sha256": {
     "src/diagrams/worker.js": "f7915b77d695c78ca9adf60fbdc54d75d8827ef5e7cf3bb8af71234d4c48a2f2",
-    "src/diagrams/browser.js": "4605ffb757826e194cfeaf212977eb2cde62f0421b271438696e01a342618d0a",
+    "src/diagrams/browser.js": "05634365ed864fc337c2dc7fd564c6f1bbdc42da8f78d0822008c4720ca543ec",
     "src/diagrams/browser.css": "6bac67be37ea473b3f4e41115ffc623bc4053542c6319747c60c5d872d1d524a"
   },
   "patches": [
@@ -54,7 +54,7 @@
       "name": "ui: diagram helpers",
       "module": "// src/ui.ts",
       "find_sha256": "1adf56d98ada63fd86c70df02a6f3ee52a32c0b6b078cd4dbe0fecbf17bcab60",
-      "replace_sha256": "239f78c36747a5262ae02ac108bddf55a246db1836e08e6f1aac3eb7e0f80627"
+      "replace_sha256": "3fd5810875a72969e2fea3e8c1cd7d3168a453dd578bb3e914ef5b4675f7b9c3"
     },
     {
       "name": "route: the diagram worker script (immutable, hash-named)",
