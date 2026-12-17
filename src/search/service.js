@@ -45,7 +45,7 @@ function rsNormalize(a) {
 }
 // The installation-local signing key lives only in D1; pagination consumes no OAuth KV operations.
 async function rsSearchState(env) {
-  return await env.DB.prepare("SELECT ready=1 AND NOT EXISTS(SELECT 1 FROM artifact_search_missing) AS ready, cursor_key FROM artifact_search_state WHERE id=1").first();
+  return await env.DB.prepare("SELECT ready, cursor_key FROM artifact_search_state WHERE id=1").first();
 }
 async function rsReady(env) { return !!await env.DB.prepare("SELECT ready FROM artifact_search_state WHERE id=1").first("ready"); }
 // Catalog gating is constant-size; unrelated MCP calls never depend on search state.
@@ -80,34 +80,46 @@ async function searchArtifacts(ctx, args, transport = "api") {
   if (!searchState?.ready) throw new HttpError(503, "search_initializing", "Search is being prepared; finish the bounded search backfill and retry");
   const kinds = ["markdown", "html", ...(appConnectEnabled(ctx.env) ? ["json", "csv"] : []), ...(!ctx.oauthConnection || ctx.ftConn?.file_access === 1 ? ["binary"] : [])];
   if (a.kind && !kinds.includes(a.kind)) rsInvalid("kind is unavailable on this connection");
-  if (a.project_ids?.length) {
-    const allowed = await db(ctx).prepare(`SELECT p.id FROM projects p WHERE ${scope.sql} AND p.id IN (SELECT value FROM json_each(?))`).bind(...scope.params, JSON.stringify(a.project_ids)).all();
-    if (allowed.results.length !== a.project_ids.length) throw new HttpError(404, "not_found", "Project not found");
-  }
   const binding = await sha256Hex(JSON.stringify([ctx.principal.id, ctx.grant?.id ?? null, !!ctx.oauthConnection, !!ctx.apiCredential, kinds, a]));
   const after = args.cursor === undefined ? null : await rsCursorDecode(searchState.cursor_key,binding,args.cursor);
   if (a.project_ids?.length === 0) return { results: [], has_more: false, next_cursor: null };
   const match = a.terms.map(t => '"' + t + '"').join(" AND ");
   const titleScore = a.terms.map(() => "CASE WHEN instr(lower(a.title),?)>0 THEN 1 ELSE 0 END").join(" + ");
-  const where = [scope.sql, "a.trashed_at IS NULL", "a.head_rev>0", "s.revision_id=r.id", "s.sha256=r.sha256", "s.title=a.title",
+  const projects = [scope.sql], permissions = [...scope.params];
+  if (a.project_ids !== null) { projects.push("p.id IN (SELECT value FROM json_each(?))"); permissions.push(JSON.stringify(a.project_ids)); }
+  const where = ["a.trashed_at IS NULL", "a.head_rev>0",
     "a.kind IN (SELECT value FROM json_each(?))",
     "(a.generation_id IS NULL OR EXISTS (SELECT 1 FROM publisher_generations pg WHERE pg.id=a.generation_id AND pg.publisher_id=a.publisher_id AND pg.state='committed'))"];
-  const values = [...scope.params, JSON.stringify(a.kind ? [a.kind] : kinds)];
-  if (a.project_ids !== null) { where.push("p.id IN (SELECT value FROM json_each(?))"); values.push(JSON.stringify(a.project_ids)); }
+  const values = [JSON.stringify(a.kind ? [a.kind] : kinds)];
   for (const [k, op] of [["updated_after", ">"], ["updated_before", "<"]]) if (a[k]) { where.push(`a.updated_at ${op} ?`); values.push(a[k]); }
   // No corpus-wide rank statistic: hidden documents cannot affect the order of authorized hits.
-  const sql = `WITH hits AS (
+  // Check authorization, index health and hits at one snapshot, even for a miss.
+  const sql = `WITH allowed AS MATERIALIZED (
+    SELECT p.id,p.title FROM projects p WHERE ${projects.join(" AND ")}
+  ), status AS MATERIALIZED (
+    SELECT count(*) AS permitted, max(EXISTS(SELECT 1 FROM artifacts a
+      WHERE a.project_id=p.id AND ${where.join(" AND ")}
+      AND EXISTS(SELECT 1 FROM artifact_search_missing m WHERE m.id=a.id))) AS gap
+    FROM allowed p
+  ), hits AS (
     SELECT a.id, a.project_id, p.title AS project_title, a.title, a.kind, a.updated_at, r.rev_no, r.sha256,
       (CASE WHEN lower(a.title)=lower(?) THEN 1000 ELSE 0 END + (${titleScore})) AS score,
       CASE WHEN (${titleScore})>0 THEN 'title' ELSE 'body' END AS matched_field,
       CASE WHEN a.kind='binary' THEN a.title ELSE substr(snippet(artifact_search,4,'','',' … ',40),1,500) END AS snippet
-    FROM artifact_search s JOIN artifacts a ON a.id=s.artifact_id JOIN projects p ON p.id=a.project_id
+    FROM status CROSS JOIN artifact_search s JOIN artifacts a ON a.id=s.artifact_id JOIN allowed p ON p.id=a.project_id
       JOIN revisions r ON r.id=a.head_revision_id AND r.artifact_id=a.id AND r.project_id=a.project_id AND r.rev_no=a.head_rev
-    WHERE artifact_search MATCH ? AND ${where.join(" AND ")}
-  ) SELECT * FROM hits ${after ? "WHERE score < ? OR (score = ? AND (updated_at < ? OR (updated_at = ? AND id > ?)))" : ""}
-    ORDER BY score DESC, updated_at DESC, id ASC LIMIT ?`;
+    WHERE status.gap=0 AND status.permitted${a.project_ids ? "=" + a.project_ids.length : ">0"} AND artifact_search MATCH ? AND ${where.join(" AND ")}
+      AND s.revision_id=r.id AND s.sha256=r.sha256 AND s.title=a.title
+  ), page AS (SELECT * FROM hits ${after ? "WHERE score < ? OR (score = ? AND (updated_at < ? OR (updated_at = ? AND id > ?)))" : ""}
+    ORDER BY score DESC, updated_at DESC, id ASC LIMIT ?)
+  SELECT status.*,page.* FROM status LEFT JOIN page ON TRUE
+  ORDER BY page.score DESC,page.updated_at DESC,page.id ASC`;
   const tail = after ? [after[0], after[0], after[1], after[1], after[2]] : [];
-  const rows = (await db(ctx).prepare(sql).bind(a.query, ...a.terms, ...a.terms, match, ...values, ...tail, a.limit + 1).all()).results;
+  const checked = (await db(ctx).prepare(sql).bind(...permissions,...values,a.query, ...a.terms, ...a.terms, match, ...values, ...tail, a.limit + 1).all()).results;
+  const state = checked[0];
+  if (a.project_ids && state.permitted !== a.project_ids.length) throw new HttpError(404, "not_found", "Project not found");
+  if (state.gap) throw new HttpError(503, "search_initializing", "Search is incomplete in this scope. Retry after backfill or choose a narrower project.");
+  const rows = state.id == null ? [] : checked;
   const origin = appOrigin(ctx.env.APP_HOST);
   const results = rows.slice(0, a.limit).map(r => ({
     project_id: r.project_id, project_title: r.project_title, artifact_id: r.id, title: r.title, kind: r.kind,

@@ -162,9 +162,21 @@ test('App Connect publication, unpublished heads, binary title-only results and 
  const revoked=await c.call('search_artifacts',{query:'annual subscriptions',limit:1,cursor:first.data.next_cursor});assert.equal(revoked.status,401);assert.ok(!JSON.stringify(revoked.data).includes('Annual subscriptions'));
 });
 test('stale index revisions are excluded until repaired; HTML and CSV remain source text',async()=>{
+ const healthy=await create('search-planning','Healthy scope','isolatedword');
  const id=await create('search-notes','Freshness check','freshnessneedle');
  await sql(`UPDATE artifact_search SET revision_id='stale_revision' WHERE artifact_id='${id}';`);
  assert.equal((await search({query:'freshnessneedle'})).status,503);
+ const isolated=await search({query:'isolatedword',project_ids:'search-planning'});
+ assert.equal(isolated.status,200);
+ assert.deepEqual(isolated.body.results.map(r=>r.artifact_id),[healthy]);
+ assert.equal((await search({query:'nomatch',project_ids:'search-notes'})).status,503);
+ assert.equal((await search({query:'nomatch',kind:'html'})).status,200);
+ assert.equal((await search({query:'isolatedword',project_ids:'unknown'})).status,404);
+ const reader=await grant(owner,'search-planning','isolated reader',false), m=await mcpClient(APP,reader.token);
+ try {
+   const hit=await m.call('search_artifacts',{query:'isolatedword'});
+   assert.equal(hit.isError,false);assert.equal(hit.data.results[0].artifact_id,healthy);
+ } finally {await m.close();}
  await sql(`UPDATE artifacts SET title=title WHERE id='${id}';`);
  assert.equal((await search({query:'freshnessneedle'})).body.results.length,1);
  for(const [kind,body] of [['html','<h1>formatneedle</h1>'],['csv','name\nformatneedle\n']]){

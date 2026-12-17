@@ -62,3 +62,25 @@ test('owner status reads only the singleton flag, without a corpus scan',async()
  const env={DB:{prepare(q){queries.push(q);return{first:async()=>1};}}};
  assert.equal(await ctx.rsReady(env),true);assert.deepEqual(queries,['SELECT ready FROM artifact_search_state WHERE id=1']);
 });
+
+test('scoped health reaches the missing view by artifact key on the real migration schema',async()=>{
+ const sql=new DatabaseSync(':memory:');
+ for(const m of readMigrations('migrations'))sql.exec(m.sql);
+ const stop=new Error('captured plan');
+ let plan;
+ const DB={prepare:q=>({
+   first:async()=>({ready:1,cursor_key:'key'}),
+   bind:()=>({all:async()=>{plan=sql.prepare('EXPLAIN QUERY PLAN '+q).all();throw stop;}})
+ })};
+ const ctx=createContext({db:()=>DB,rtReadAuthzSql:()=>({sql:'p.owner_id=?',params:['owner']}),appConnectEnabled:()=>false,sha256Hex:async()=>''});
+ runInContext(readFileSync('src/search/service.js','utf8'),ctx);
+ for(const project_ids of [undefined,['fixture']]){
+   await assert.rejects(ctx.searchArtifacts({env:{DB},principal:{id:'owner'}},{query:'word',project_ids}),e=>e===stop);
+   const steps=plan.map(s=>s.detail);
+   assert.ok(steps.some(s=>/^SEARCH a USING INDEX .*project_id=/.test(s)),steps.join('\n'));
+   assert.ok(steps.some(s=>/^SEARCH a USING INDEX .*\(id=/.test(s)),steps.join('\n'));
+   assert.ok(steps.some(s=>/^SEARCH k USING .*artifact_id=/.test(s)),steps.join('\n'));
+   assert.ok(!steps.some(s=>/^(SCAN [akm]|MATERIALIZE m)\b/.test(s)),steps.join('\n'));
+ }
+ sql.close();
+});
