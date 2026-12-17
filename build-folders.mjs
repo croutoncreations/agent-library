@@ -75,6 +75,8 @@ const PATCHES = [
     'kind, kind, folder, folder, folder, ...fdF ? fdF.params : [], LIMITS.pageSize + 1, offset).all();'],
   ['views: folder_id is part of every artifact view (folders are no longer App Connect only)', SERVICE,
     '      } : {},\n      ...rvArtifactReview(a)', '      } : a.folder_id ? { folder_id: a.folder_id } : {},\n      ...rvArtifactReview(a)'],
+  ['v1: the flag-off file view keeps folder_id, as docs/folders.md promises (additive; omitted at the project root)', V1,
+    'var P1_FIELDS = ["id", "project_id", "kind", "title", "folder", "tags",', 'var P1_FIELDS = ["id", "project_id", "kind", "title", "folder", "folder_id", "tags",'],
   // ------------------------------------------------------------------ uploads
   ['upload: the folder id of a new file is known to the whole function', UPLOADS, '  let rvMeta = null;', '  let rvMeta = null, fdId = null;'],
   ['upload: the folder (path or id) resolves to a real folder', UPLOADS,

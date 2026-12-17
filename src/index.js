@@ -18747,7 +18747,7 @@ var writeAllowed = /* @__PURE__ */ __name((k, pid) => {
   if (!p) throw new HttpError(404, "not_found", "Project not found");
   if (!p.can_write) throw new HttpError(403, "forbidden", "This credential cannot write to this project");
 }, "writeAllowed");
-var P1_FIELDS = ["id", "project_id", "kind", "title", "folder", "tags", "revision", "meta_version", "trashed", "updated_at"];
+var P1_FIELDS = ["id", "project_id", "kind", "title", "folder", "folder_id", "tags", "revision", "meta_version", "trashed", "updated_at"];
 function fileView2(origin, a, env) {
   const base = appConnectEnabled(env) ? a : Object.fromEntries(P1_FIELDS.map((k) => [k, a[k]]));
   const linkable = appConnectEnabled(env) ? ["markdown", "html", "json", "csv"].includes(a.kind) : a.kind === "markdown" || a.kind === "html";
