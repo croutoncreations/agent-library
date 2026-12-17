@@ -1,0 +1,10 @@
+{
+  "id": "agent-library",
+  "name": "Agent Library",
+  "version": "0.1.0",
+  "minAppVersion": "1.11.4",
+  "description": "Mirror what your agents write into your vault, and send notes to your Agent Library.",
+  "author": "Crouton Creations",
+  "authorUrl": "https://github.com/croutoncreations/agent-library",
+  "isDesktopOnly": false
+}
