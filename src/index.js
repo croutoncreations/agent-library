@@ -18856,7 +18856,7 @@ async function route2(req, env, url, requestId) {
       const b = await readJson(req);
       if (!appConnectEnabled(env)) {
         if (b.kind !== void 0 && b.kind !== "markdown" && b.kind !== "html") throw new HttpError(422, "unsupported_kind", 'Only kind "markdown" or "html" is supported in this version');
-        const r2 = await createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body ?? "", folder: b.folder, change_note: b.change_note }, key, b.kind === "html" ? "html" : "markdown");
+        const r2 = await createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body ?? "", folder: b.folder, folder_id: b.folder_id, change_note: b.change_note }, key, b.kind === "html" ? "html" : "markdown");
         return json(withLinks(origin, pid, r2).body, r2.status);
       }
       const r = await createFile(
