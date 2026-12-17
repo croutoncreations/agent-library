@@ -108,6 +108,18 @@ test("browser: follows the device theme (light and dark)", { skip: !haveChrome &
   await page.screenshot({ path: "tmp/test-evidence/ui-light-editor.png" });
 });
 
+test("browser: Skip to content focuses the main region and stays on the current page", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  await page.goto(`${ORIGIN}/#/p/${PID}/a/${docId}`); await page.waitForSelector(".preview");
+  const before = await page.evaluate(() => location.hash);
+  await page.focus("#skip");
+  await page.keyboard.press("Enter");
+  await new Promise((r) => setTimeout(r, 300));
+  const after = await page.evaluate(() => ({ hash: location.hash, active: document.activeElement && document.activeElement.id, preview: !!document.querySelector(".preview") }));
+  assert.equal(after.hash, before, "the skip link does not change the route");
+  assert.equal(after.active, "app");
+  assert.ok(after.preview, "the document is still shown");
+});
+
 test("browser: copy link/title/contents; save + details below the document; no 'Projects' crumb", { skip: !haveChrome && "Chrome not installed" }, async () => {
   const ctx = browser.defaultBrowserContext();
   await ctx.overridePermissions(ORIGIN, ["clipboard-read", "clipboard-write", "clipboard-sanitized-write"]);

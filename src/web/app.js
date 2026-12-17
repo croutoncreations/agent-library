@@ -2781,6 +2781,9 @@ document.addEventListener("click", function (e) { if (e.target.closest && e.targ
 
 // ---------- boot ----------
 window.addEventListener("hashchange", route);
+// "Skip to content" must not touch the hash: "#app" would be read as a route and send the user Home.
+var skipLink = document.getElementById("skip");
+if (skipLink) skipLink.addEventListener("click", function (e) { e.preventDefault(); app.focus(); });
 // Installable app (PWA): register the network-only service worker (it caches nothing). Registration is async
 // and failure is harmless (the site works the same without it).
 if ("serviceWorker" in navigator && (location.protocol === "https:" || /^(localhost|127\.0\.0\.1)$/.test(location.hostname))) {
