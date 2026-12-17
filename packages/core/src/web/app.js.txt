@@ -267,13 +267,15 @@ async function authMethods(signal) {
 function redirectSignIn() { return !!(AUTH && AUTH.redirect); }
 function externalAccount() { return (AUTH && AUTH.external_account) || null; }
 function externalReturnUrl() {
-  var h = location.hash && location.hash !== "#/" ? location.hash : "";
-  return location.origin + "/" + h;
+  var h = location.hash && location.hash !== "#/" && !PW_MODES[location.hash] ? location.hash : "";
+  return location.origin + (location.pathname || "/") + (location.search || "") + h;
 }
-function externalSignInHref(signUp) {
+function externalSignInHref(mode) {
   var ext = externalAccount(); if (!ext) return "/";
-  var base = (signUp && ext.signUpUrl) ? ext.signUpUrl : ext.signInUrl;
-  return base + (base.indexOf("?") >= 0 ? "&" : "?") + "next=" + encodeURIComponent(externalReturnUrl());
+  var base = (mode === "signup" && ext.signUpUrl) ? ext.signUpUrl : ext.signInUrl;
+  var sep = base.indexOf("?") >= 0 ? "&" : "?";
+  var extra = mode === "reset" ? "mode=reset&" : "";
+  return base + sep + extra + "next=" + encodeURIComponent(externalReturnUrl());
 }
 // Loads Cloudflare's Turnstile script once (allowed by the shell's CSP only when the installation enables it) and
 // renders the widget into el. The submit button stays enabled: the server decides (an installation may exempt its own
@@ -866,9 +868,23 @@ function viewLogin(note) {
   }
   var ext = externalAccount();
   if (ext) {
+    var extMode = PW_MODES[location.hash] || "";
+    var target = externalSignInHref(extMode);
+    var canAutoRedirect = !note;
+    if (canAutoRedirect) {
+      try {
+        var last = Number(sessionStorage.getItem("al:ext-signin-redirect") || 0);
+        if (Date.now() - last < 10000) canAutoRedirect = false;
+        else sessionStorage.setItem("al:ext-signin-redirect", String(Date.now()));
+      } catch (e) { canAutoRedirect = false; }
+    }
+    if (canAutoRedirect) {
+      location.replace(target);
+      return;
+    }
     var extTitle = h("h1", { text: "Sign in to Agent Library", tabindex: "-1" });
     var brand = ext.brandName || "your account";
-    var extBtn = h("a", { class: "btn", href: externalSignInHref(false) }, "Sign in with " + brand);
+    var extBtn = h("a", { class: "btn", href: target }, "Continue to sign in");
     shell([], h("div", { class: "signin-wrap" },
       note ? h("p", { class: "banner", role: "status", text: note }) : null,
       h("div", { class: "card signin" },
@@ -877,7 +893,7 @@ function viewLogin(note) {
           ext.brandTagline ? h("p", { class: "small muted", text: ext.brandTagline }) : null),
         h("div", { class: "signin-body" }, extBtn),
         ext.signUpUrl
-          ? h("p", { class: "signin-foot" }, "New here? ", h("a", { href: externalSignInHref(true), text: "Create a " + brand + " account" }), ".")
+          ? h("p", { class: "signin-foot" }, "New here? ", h("a", { href: externalSignInHref("signup"), text: "Create a " + brand + " account" }), ".")
           : null,
         legalFoot())));
     extTitle.focus({ preventScroll: true });
