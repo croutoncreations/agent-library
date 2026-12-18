@@ -84,6 +84,7 @@
   "review-gating.test.mjs": 61,
   "review-ui.test.mjs": 15,
   "save-markdown-limit.test.mjs": 1,
+  "search-baseline.test.mjs": 1,
   "search-bootstrap.test.mjs": 1,
   "search-excerpt-bounds.test.mjs": 10,
   "search-excerpt-differential.test.mjs": 17,
