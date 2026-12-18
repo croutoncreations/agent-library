@@ -2,6 +2,7 @@
 // scripts/build.mjs) plus a re-export of the internals a test needs, with cloudflare:workers replaced by an inert
 // class. No network, accounts or secrets. Each call writes a fresh temp module.
 import { build } from "esbuild";
+import { mermaidText } from "../scripts/build.mjs";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -20,7 +21,7 @@ export async function loadWorker(exportsByModule = {}, overrides = {}) {
     stdin: { contents: lines.join("\n"), resolveDir: ROOT, sourcefile: "load-worker-entry.js" },
     bundle: true, write: false, format: "esm", target: "es2022", platform: "neutral",
     mainFields: ["module", "main"], conditions: ["workerd", "worker", "browser"], keepNames: true, logLevel: "error",
-    plugins: [{ name: "test-overrides", setup(b) {
+    plugins: [mermaidText, { name: "test-overrides", setup(b) {
       for (const [mod, contents] of Object.entries(overrides)) {
         const target = join(ROOT, "packages", "core", "src", mod);
         b.onResolve({ filter: /.*/ }, (args) => args.namespace === "file" && args.importer && !args.importer.startsWith("override:") && join(dirname(args.importer), args.path) === target ? { path: target, namespace: "override" } : undefined);

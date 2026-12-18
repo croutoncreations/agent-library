@@ -5,11 +5,17 @@
 // file with no_bundle, so what was tested is what ships.
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ESBUILD_VERSION = '0.28.2';
+// The pinned Mermaid browser bundle (docs/diagrams.md), imported as text by packages/core/src/diagram-bundle.js. It
+// always resolves to this checkout's node_modules, also for the hosted entry outside this repository.
+export const mermaidText = { name: 'mermaid-text', setup(b) {
+  b.onResolve({ filter: /^@agent-library\/mermaid\.txt$/ }, () => ({ path: join(root, 'node_modules/mermaid/dist/mermaid.min.js'), namespace: 'file' }));
+  b.onLoad({ filter: /mermaid\.min\.js$/ }, (a) => a.path === join(root, 'node_modules/mermaid/dist/mermaid.min.js') ? { contents: readFileSync(a.path, 'utf8'), loader: 'text' } : undefined);
+} };
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 // entry: the installation's Worker entry (default: the self-hosted one). An entry outside this repository (the hosted
@@ -31,6 +37,7 @@ export async function buildWorker({ entry = join(root, 'packages/self-host/src/i
     external: ['cloudflare:workers'],
     keepNames: true,
     loader: { '.txt': 'text' },
+    plugins: [mermaidText],
     legalComments: 'none',
     charset: 'utf8',
     logLevel: 'warning',

@@ -18,6 +18,7 @@ import { exportBackup, importBackup, restoreBackup } from "./backup.js";
 import { pruneExpiredRows, reconcileUploads, recordDbSize } from "./cleanup.js";
 import { rebuildSearchIndex } from "./search/indexing.js";
 import { EDITOR_JS, EDITOR_JS_SHA256 } from "./editor-bundle.js";
+import { DIAGRAM_JS, DIAGRAM_JS_SHA256 } from "./diagram-bundle.js";
 import { RENDER_CSP, htmlRefs, renderHtmlDocument } from "./html.js";
 import { WEB_ROUTE } from "./links.js";
 import { requireWorkspaceRole, visibleProjects } from "./tenancy.js";
@@ -197,6 +198,8 @@ async function route3(req, env, url, requestId, seen = {}) {
   if (m === "GET" && path === "/app.css") return shellResponse(APP_CSS, "text/css; charset=utf-8");
   if (m === "GET" && path === `/editor.${EDITOR_JS_SHA256.slice(0, 16)}.js`)
     return new Response(EDITOR_JS, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" } });
+  if (m === "GET" && path === `/diagram.${DIAGRAM_JS_SHA256.slice(0, 16)}.js`)
+    return new Response(DIAGRAM_JS, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" } });
   if (path === "/mcp") return handleMcp(req, env, requestId, url.origin);
   if (m === "GET" && path.startsWith("/.well-known/oauth-protected-resource"))
     return json({

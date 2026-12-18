@@ -60,6 +60,7 @@
   "list-limits.test.mjs": 28,
   "markdown-gfm.test.mjs": 1,
   "migrations-order.test.mjs": 1,
+  "diagrams.test.mjs": 40,
   "mobile-tables.test.mjs": 14,
   "nested-folders.test.mjs": 26,
   "oauth-browser.test.mjs": 12,
