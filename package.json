@@ -41,6 +41,7 @@
     "setup:self-host": "node scripts/self-host/setup.mjs",
     "test:self-host": "node --test test/self-host.test.mjs",
     "check:editor": "npm run check --prefix editor",
+    "check:diagram": "node scripts/check-diagram.mjs",
     "check:self-host-upload": "node scripts/self-host/check-upload.mjs",
     "dev": "node scripts/build.mjs && wrangler dev --config wrangler.local.toml --local"
   },
@@ -51,6 +52,7 @@
     "@cloudflare/workers-types": "5.20261031.1",
     "@modelcontextprotocol/sdk": "1.32.2",
     "esbuild": "0.28.2",
+    "mermaid": "13.0.0",
     "smol-toml": "1.9.1",
     "typescript": "7.0.2",
     "wrangler": "4.152.0"

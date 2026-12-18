@@ -189,7 +189,7 @@ async function handleMcp(req, env, requestId, origin) {
         protocolVersion: SUPPORTED2.includes(want) ? want : SUPPORTED2[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "agent-library", version: "0.1.0" },
-        instructions: `Agent Library: project-scoped ${appConnectEnabled(env) ? "Markdown, HTML and supported data documents" : "Markdown and HTML documents"}, plus binary artifacts. Saves require expected_revision; mutations require idempotency_key. When saving, creating or restoring a document (tools with a change_note field), always set change_note to one line on why; the owner reads it in History. Large text uses upload_begin \u2192 HTTP PUT raw UTF-8 \u2192 upload_finish; this needs an HTTP-capable client.`
+        instructions: `Agent Library: project-scoped ${appConnectEnabled(env) ? "Markdown, HTML and supported data documents" : "Markdown and HTML documents"}, plus binary artifacts. Saves require expected_revision; mutations require idempotency_key. When saving, creating or restoring a document (tools with a change_note field), always set change_note to one line on why; the owner reads it in History. Large text uses upload_begin \u2192 HTTP PUT raw UTF-8 \u2192 upload_finish; this needs an HTTP-capable client. In Markdown, a \`\`\`mermaid fenced block is shown to readers as a diagram (Mermaid syntax; the source stays readable if it fails).`
       }));
     }
     case "ping":

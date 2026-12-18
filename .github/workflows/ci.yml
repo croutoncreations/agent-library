@@ -60,6 +60,8 @@ jobs:
         run: npm run typecheck
       - name: Deploy guards, config and migration ordering
         run: npm run test:deploy
+      - name: Diagram renderer is the pinned Mermaid release
+        run: npm run check:diagram
       - name: Worker builds reproducibly from packages/core/src/
         run: npm run check:bundle
       - name: Generated self-host config uploads exactly the built Worker (offline dry run)

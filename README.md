@@ -68,6 +68,7 @@ Agent Library is a personal library: one owner, many agents.
 - [App Connect](docs/app-connect.md): let your own apps store their data in your library.
 - [Architecture](docs/architecture.md): how the pieces fit, the security model and how the bundle is built.
 - [Document templates](docs/templates.md): save a Markdown structure once, then start new documents from it in the app or through MCP and the API.
+- [Diagrams](docs/diagrams.md): ```` ```mermaid ```` blocks in Markdown show as diagrams that follow light and dark mode.
 - [Changes feed](docs/project-changes.md): checkpoints, incremental polling, retention and resync.
 - [Operations](docs/operations.md): upgrades, backup and restore, rollback.
 - [Limits](docs/limits.md): every size, count, rate and retention limit, how to change it and what you see when you hit it.
