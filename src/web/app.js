@@ -1609,13 +1609,14 @@ function openGallery(items, start) {
     cap.textContent = title; box.setAttribute("aria-label", title);
     count.textContent = (i + 1) + " / " + items.length;
     said.textContent = title + ", " + (i + 1) + " of " + items.length;
-    openLink.href = it.src;
+    // A drawn diagram is a blob: SVG made by this page; it is only ever shown as an image, never opened as a document.
+    openLink.href = it.src; openLink.hidden = !!it.noOpen;
     // blob: URLs (offline copies) are downloaded as they are; server URLs ask for an attachment.
-    dlLink.href = /^blob:/.test(it.src) ? it.src : downloadUrl(it.src); dlLink.setAttribute("download", it.title || (it.type === "video" ? "video.mp4" : "image.png"));
+    dlLink.href = /^blob:/.test(it.src) ? it.src : downloadUrl(it.src); dlLink.setAttribute("download", it.download || it.title || (it.type === "video" ? "video.mp4" : "image.png"));
     if (it.type === "video") el = h("video", { src: it.src, controls: true, playsInline: true, preload: "metadata" });
     else {
       // Fill the viewport (contain); crisp scaling for tiny images. Natural size is shown in the caption.
-      el = h("img", { src: it.src, alt: title });
+      el = h("img", { src: it.src, alt: title, class: it.cls || null });
       el.addEventListener("load", function () { if (!stage.contains(el)) return; if (el.naturalWidth < 300) el.classList.add("small"); cap.textContent = title + " - " + el.naturalWidth + "x" + el.naturalHeight; });
     }
     stage.replaceChildren(el);
@@ -2257,7 +2258,7 @@ function renderMarkdownEditor(A, data, ui) {
       return;
     }
     try {
-      var r = await api("GET", A.base + "/preview?rev=" + A.rev); previewBox.innerHTML = r.html; enhanceTables(previewBox); enhanceCodeBlocks(previewBox);
+      var r = await api("GET", A.base + "/preview?rev=" + A.rev); previewBox.innerHTML = r.html; enhanceTables(previewBox); enhanceCodeBlocks(previewBox); enhanceDiagrams(previewBox);
       previewBox.querySelectorAll("video[data-artifact]").forEach(function (v) { v.preload = "metadata"; });
       wireGallery(previewBox, "img[data-artifact], video[data-artifact]");
     }
@@ -2378,7 +2379,7 @@ async function offSave(pid, aid) {
   if (d.artifact.kind === "markdown") {
     it.body = d.body;
     var pv = await api("GET", base + "/preview?rev=" + d.revision.rev, undefined, { noAuthRedirect: true });
-    it.html = pv.html; it.images = {};
+    it.html = pv.html; it.images = {}; dgWarm(pv.html);
     var doc = new DOMParser().parseFromString(pv.html, "text/html");
     var srcs = Array.from(doc.querySelectorAll("img[data-artifact]")).map(function (im) { return im.getAttribute("src"); })
       .filter(function (s, i, a) { return s && s.charAt(0) === "/" && a.indexOf(s) === i; });
@@ -2524,13 +2525,13 @@ async function viewOfflineItem(pid, aid, tab) {
   var info = h("p", { class: "muted small", text: "Saved copy · rev " + it.rev + " · " + offAge(it.saved_at) + " · " + fmtBytes(it.size) });
   var body = h("div");
   if (it.kind === "markdown") {
-    var pv = h("div", { class: "preview" }); pv.innerHTML = it.html || ""; enhanceTables(pv); enhanceCodeBlocks(pv); // server-sanitized HTML saved while online
-    pv.querySelectorAll("img").forEach(function (im) {
+    var pv = h("div", { class: "preview" }); pv.innerHTML = it.html || ""; enhanceTables(pv); enhanceCodeBlocks(pv); enhanceDiagrams(pv); // server-sanitized HTML saved while online
+    pv.querySelectorAll("img:not(.diagram-img)").forEach(function (im) {
       var src = im.getAttribute("src"), b = it.images && it.images[src];
       if (b) im.src = blobUrl(b);
       else { im.replaceWith(h("span", { class: "muted small", text: "[image not saved offline]" })); }
     });
-    wireGallery(pv, "img"); // videos need the network, so the offline gallery holds the saved images only
+    wireGallery(pv, "img:not(.diagram-img)"); // videos need the network, so the offline gallery holds the saved images only
     var raw = h("pre", { class: "raw", text: it.body || "" });
     var tabs = tabList("Saved copy views");
     var sel = tab === "raw" ? "raw" : "preview";
