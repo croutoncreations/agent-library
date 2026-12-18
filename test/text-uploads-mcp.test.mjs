@@ -112,7 +112,7 @@ test("tool lists: upload_begin, upload_finish, save/create and diff descriptions
       assert.match(instr, /Large text \(up to 10 MiB\) goes through upload_begin, an HTTP PUT of the raw UTF-8 bytes to put_url, then upload_finish\. Binary files use the same flow, or binary-only upload_file for up to 2 MiB inline\./);
       assert.doesNotMatch(instr, /To add a file or a new version/);
     } else {
-      assert.equal(c.client.getInstructions(), "Agent Library: project-scoped Markdown, HTML and supported data documents, plus binary artifacts. Saves require expected_revision; mutations require idempotency_key. When saving, creating or restoring a document (tools with a change_note field), always set change_note to one line on why; the owner reads it in History. Large text uses upload_begin → HTTP PUT raw UTF-8 → upload_finish; this needs an HTTP-capable client.");
+      assert.equal(c.client.getInstructions(), "Agent Library: project-scoped Markdown, HTML and supported data documents, plus binary artifacts. Saves require expected_revision; mutations require idempotency_key. When saving, creating or restoring a document (tools with a change_note field), always set change_note to one line on why; the owner reads it in History. Large text uses upload_begin → HTTP PUT raw UTF-8 → upload_finish; this needs an HTTP-capable client. In Markdown, a ```mermaid fenced block is shown to readers as a diagram (Mermaid syntax; the source stays readable if it fails).");
       assert.doesNotMatch(b.description, /5 MiB/);
     }
   }

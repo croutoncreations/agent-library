@@ -56,7 +56,7 @@ The version and the SHA-256 of `node_modules/mermaid/dist/mermaid.min.js` are pi
 1. Review the release notes, especially anything about `securityLevel`, HTML labels, links and the bundle's licence header.
 2. Update `mermaid` in `package.json` (exact version), run `npm install`, then update `MERMAID_VERSION` and `MERMAID_SHA256`, and set `DIAGRAM_JS_SHA256` to the output of `node scripts/check-diagram.mjs --print`.
 3. Update the Mermaid section of `THIRD_PARTY_NOTICES.md` from the new bundle's header.
-4. Run `test/diagrams.test.mjs` and check the bundle size (`npm run build`) stays well under Cloudflare's Worker size limit.
+4. Run `test/diagrams.test.mjs` and `npm run check:bundle`, which fails if the gzipped Worker goes over 2.5 MiB (the Workers Free plan allows 3 MiB).
 
 ## Not supported (yet)
 
