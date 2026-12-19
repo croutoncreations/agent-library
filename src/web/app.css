@@ -187,6 +187,7 @@ iframe.htmlview{display:block;width:100%;min-height:60vh;border:1px solid var(--
 textarea.half{width:100%;min-height:12rem;font-family:ui-monospace,Menlo,monospace;font-size:14px}
 .conflict{border:1px solid var(--bad);background:var(--conf-bg)}
 .conflict .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.banner:empty{padding:0;margin:0;border:0;height:0;overflow:hidden}
 .banner{padding:10px 14px;border-radius:var(--r2);background:var(--banner-bg);border:1px solid var(--banner-line);margin:8px 0;font-size:14.5px}
 .msg:empty{display:none}
 .msg{padding:10px 14px;border-radius:var(--r2);background:var(--err-bg);border:1px solid var(--err-line);color:var(--bad);overflow-wrap:anywhere;font-size:14.5px;margin:8px 0}

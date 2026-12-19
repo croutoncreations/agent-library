@@ -1,7 +1,7 @@
 {
-  "base_sha256": "f99b09a1ded850b22d8eea66d80ea0bad44b3d6d242fb89325088df9c4e87258",
-  "integrated_sha256": "5c8b930797f8ccbbc49bf4c1b0b02be40e2c0e4069bc0cfa2aecbf53506ece92",
-  "preserved_bytes_sha256": "e5de23853a51a0005b82bd24bf37c3114b577089f4ead99e5b44f1826bb8aced",
+  "base_sha256": "b6dfc7a56dfb1afe5853d3ca270086fe80aaa5fb1961723c0a228d6945151985",
+  "integrated_sha256": "d324ffd4510d1b8b38d445737b995655841298ab06bb4e7592e3a724b037428c",
+  "preserved_bytes_sha256": "976b2f70f3899202e194b9ebc61ae79fccfe0fc0b95229337afb161bd0133ec8",
   "patches": [
     {
       "module": "// src/auth.ts",

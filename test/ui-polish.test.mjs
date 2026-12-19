@@ -371,3 +371,17 @@ test("browser: Save now is the accent (primary) button only while there are unsa
   await page.waitForFunction(() => document.querySelector(".status").dataset.state === "saved", { timeout: 8000 });
   assert.equal(await isPrimary(), false, "saved again: secondary");
 });
+
+test("browser: the editor's notice banner is a live region that stays rendered, collapsed while empty", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  await page.goto(`${ORIGIN}/#/p/${PID}/a/${docId}/edit`); await page.waitForSelector(".cm-doc-editor .cm-content");
+  const r = await page.evaluate(() => {
+    const b = document.querySelector(".banner[role=status]");
+    const empty = { live: b.getAttribute("aria-live"), hidden: b.hidden, height: b.getBoundingClientRect().height };
+    b.textContent = "A newer revision (rev 2) exists on the server.";
+    return { empty, shown: b.getBoundingClientRect().height };
+  });
+  assert.equal(r.empty.live, "polite");
+  assert.equal(r.empty.hidden, false, "present in the accessibility tree so later text is announced");
+  assert.equal(r.empty.height, 0, "invisible while empty");
+  assert.ok(r.shown > 0, "visible once it has text");
+});

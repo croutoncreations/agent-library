@@ -2071,7 +2071,8 @@ function renderMarkdownEditor(A, data, ui) {
   var pid = A.pid, aid = A.aid;
   var D = { savedBody: data.body, saving: false, again: false, attempt: null, conflict: null, timer: null, retryTimer: null, errCount: 0 };
   var statusEl = h("span", { class: "status", role: "status", "aria-live": "polite" });
-  var banner = h("div", { class: "banner", hidden: true });
+  // A live region that is always rendered (collapsed while empty), so text put into it is announced.
+  var banner = h("div", { class: "banner", role: "status", "aria-live": "polite" });
   var isHtml = A.meta.kind === "html";
   var plain = h("textarea", { class: "editor", spellcheck: true, "aria-label": isHtml ? "HTML source" : "Markdown source" });
   plain.value = data.body;
@@ -2094,7 +2095,7 @@ function renderMarkdownEditor(A, data, ui) {
     saveBtn.classList.toggle("secondary", !(state === "dirty" || state === "error"));
   }
   function setSaved() { setStatus("saved", "Saved - rev " + A.rev); }
-  function showBanner(t) { banner.textContent = t; banner.hidden = !t; }
+  function showBanner(t) { banner.textContent = t; }
   function persistDraft(body) { writeDraft(pid, aid, A.rev, body); }
   A.isBusy = function () { return isDirty() || D.saving || !!D.conflict; };
 
