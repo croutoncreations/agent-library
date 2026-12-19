@@ -1,6 +1,6 @@
 {
-  "base_file_tools_fixes_sha256": "ab0187148240f218e69afb690fe95858d8037a07ee13e94d9b643481258e83da",
-  "integrated_sha256": "f84f20f4a4e7fe848404d6268b6e6c375f070a7a82446f227f1e994170ce8eb5",
+  "base_file_tools_fixes_sha256": "b9308c73c3dd29c8daa674d444798207da823bdb3bd3a33d1d01f531785331cd",
+  "integrated_sha256": "7a18e022ef03e6073c4bf478fa99b223bbdb68b04b407379eb192cacd0bf2b55",
   "sources_sha256": {
     "service.js": "c67d4ef992ffbb47bb87929e5f40f08adf658505e7f7623e034e1d9b4b33b605",
     "browser.js": "869e1802b3027e8a7576439a3fc0a1dac905f9e189133f8cb8c57c4febe51ec7",

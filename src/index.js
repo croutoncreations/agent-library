@@ -13630,6 +13630,7 @@ iframe.htmlview{display:block;width:100%;min-height:60vh;border:1px solid var(--
 textarea.half{width:100%;min-height:12rem;font-family:ui-monospace,Menlo,monospace;font-size:14px}
 .conflict{border:1px solid var(--bad);background:var(--conf-bg)}
 .conflict .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.banner:empty{padding:0;margin:0;border:0;height:0;overflow:hidden}
 .banner{padding:10px 14px;border-radius:var(--r2);background:var(--banner-bg);border:1px solid var(--banner-line);margin:8px 0;font-size:14.5px}
 .msg:empty{display:none}
 .msg{padding:10px 14px;border-radius:var(--r2);background:var(--err-bg);border:1px solid var(--err-line);color:var(--bad);overflow-wrap:anywhere;font-size:14.5px;margin:8px 0}
@@ -17579,7 +17580,8 @@ function renderMarkdownEditor(A, data, ui) {
   var pid = A.pid, aid = A.aid;
   var D = { savedBody: data.body, saving: false, again: false, attempt: null, conflict: null, timer: null, retryTimer: null, errCount: 0 };
   var statusEl = h("span", { class: "status", role: "status", "aria-live": "polite" });
-  var banner = h("div", { class: "banner", hidden: true });
+  // A live region that is always rendered (collapsed while empty), so text put into it is announced.
+  var banner = h("div", { class: "banner", role: "status", "aria-live": "polite" });
   var isHtml = A.meta.kind === "html";
   var plain = h("textarea", { class: "editor", spellcheck: true, "aria-label": isHtml ? "HTML source" : "Markdown source" });
   plain.value = data.body;
@@ -17602,7 +17604,7 @@ function renderMarkdownEditor(A, data, ui) {
     saveBtn.classList.toggle("secondary", !(state === "dirty" || state === "error"));
   }
   function setSaved() { setStatus("saved", "Saved - rev " + A.rev); if (A.rvRedraw) A.rvRedraw(); }
-  function showBanner(t) { banner.textContent = t; banner.hidden = !t; }
+  function showBanner(t) { banner.textContent = t; }
   function persistDraft(body) { writeDraft(pid, aid, A.rev, body); }
   A.isBusy = function () { return isDirty() || D.saving || !!D.conflict; };
 
