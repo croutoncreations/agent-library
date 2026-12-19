@@ -230,11 +230,14 @@ test("home: switching filters does not refetch; a return visit shows this tab's 
     // Hold the project list: on return, the rows can only come from the cache, and the refresh is still pending.
     await p.goto(ORIGIN + "/#/settings"); await p.waitForFunction(() => location.hash === "#/settings");
     let holding = true; const held = [];
+    let firstHeld; const heldSeen = new Promise((resolve) => { firstHeld = resolve; });
     await p.setRequestInterception(true);
-    const hold = (r) => { if (r.isInterceptResolutionHandled()) return; if (holding && new URL(r.url()).pathname === "/api/projects") held.push(r); else r.continue(); };
+    const hold = (r) => { if (r.isInterceptResolutionHandled()) return; if (holding && new URL(r.url()).pathname === "/api/projects") { held.push(r); firstHeld(); } else r.continue(); };
     p.on("request", hold);
     await p.evaluate(() => { location.hash = "#/"; });
     await p.waitForFunction(() => document.body.innerText.includes("First doc"));
+    // The cached rows can paint before the refresh request reaches this listener: wait for the event (bounded), not a delay.
+    let timer; await Promise.race([heldSeen, new Promise((resolve) => { timer = setTimeout(resolve, 10000); })]); clearTimeout(timer);
     assert.ok(held.length >= 1, "refresh request is in flight while the cached list is shown");
     assert.equal(await p.$eval("main button.ghost", (b) => b.disabled), true, "Refresh is busy during the in-place refresh");
     assert.equal(await p.$("main ul.home-list[aria-busy]"), null, "no loading skeleton over the cached list");
