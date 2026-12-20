@@ -121,7 +121,23 @@ test("Chrome: Continue to sign in -> upstream -> project consent -> Allow -> cli
   page.on("response", (r) => resp.push(`${r.status()} ${r.url().slice(0, 70)} csp=${(r.headers()["content-security-policy"] ?? "").match(/form-action [^;]+/)?.[0] ?? "-"}`));
   // Submit with Enter from the name field: it must connect, not cancel.
   await page.focus('input[name="new_title"]');
-  await Promise.all([page.waitForNavigation({ timeout: 10000 }).catch(() => null), page.keyboard.press("Enter")]);
+  // Hold the first POST while the user presses Enter again on a slow connection.
+  await page.setRequestInterception(true);
+  const posts = [];
+  let holding = true;
+  page.on("request", request => {
+    if (holding && request.method() === "POST") posts.push(request);
+    else void request.continue();
+  });
+  const firstPost = page.waitForRequest(r => r.method() === "POST", { timeout: 3000 });
+  await page.keyboard.press("Enter");
+  await firstPost;
+  await page.keyboard.press("Enter");
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(posts.length, 1);
+  assert.equal(new URLSearchParams(posts[0].postData()).get("decision"), "approve");
+  holding = false;
+  await Promise.all([page.waitForNavigation({ timeout: 10000 }), posts[0].continue()]);
   await new Promise((r) => setTimeout(r, 500));
   assert.ok(received, "client callback reached; responses: " + JSON.stringify(resp) + " csp: " + JSON.stringify(cspViolations) + " url=" + page.url());
   assert.equal(received.searchParams.get("state"), "bstate", received.search.replace(/code=[^&]+/, "code=…"));

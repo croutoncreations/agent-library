@@ -564,7 +564,9 @@ test("consent validation: nothing chosen, new name without access, unknown value
   html = await r.text();
   assert.match(html, /<input type="radio" name="access:proj-a" value="none" checked>/);
   assert.match(html, /name="new_title"/);
-  assert.doesNotMatch(html, /<script/i);
+  assert.equal(html.match(/<script/gi).length, 1);
+  const nonce = html.match(/<script nonce="([a-f0-9-]+)">/)[1];
+  assert.ok(r.headers.get("content-security-policy").includes("script-src 'nonce-" + nonce + "'"));
   const handle = hidden(html, "handle");
   const projectsBefore = (await owner.req("GET", "/api/projects")).body.projects.length;
   // (Choosing nothing is valid now: the connection is made with no projects. A blank name is not.)
