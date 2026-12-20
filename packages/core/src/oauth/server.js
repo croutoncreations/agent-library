@@ -1253,7 +1253,7 @@ async function cxPublishPage(env, app, principalId, email, projects, consent, va
 <small>Connected ${esc(cxDate(r.created_at))}${active.length > 1 ? ` \u00B7 <code>${esc(r.id)}</code>` : ""}</small></span></label>`).join("");
   const audiences = await Promise.all(projects.map(async (p) => [p.id, await readerAudience(env, principalId, p.id)]));
   const audienceHtml = audiences.map(([pid, a], i) => `<p class="aud" data-i="${i}"><strong>${esc(projects.find((p) => p.id === pid).title)}</strong>: ${a.length ? a.map((x) => `${esc(x.kind)} \u201C${esc(x.name)}\u201D (${x.can_write ? "read & edit" : "read"})`).join(", ") : "no connected apps or API keys yet"}</p>`).join("");
-  // Show only the chosen project's folder list and readers (CSS; pages have no scripts).
+  // Show only the chosen project's folder list and readers (CSS).
   const projectCss = projects.map((_, i) => `.fresh:has(select[name=project_id] option:nth-child(${i + 1}):checked) :is(.aud,optgroup)[data-i="${i}"]{display:block}`).join("");
   const defaultFolder = suggest?.folder || name.replace(/\s*\(.*\)\s*$/, "").trim() || name;
   return page("Choose where this app publishes", cxShell(`${cxPair(name)}
@@ -1514,14 +1514,38 @@ MAX_CONN_PROJECTS = 50;
 CONNECTION_NAME_MAX = 80;
 NEW_PROJECT_SLOTS = 5;
 esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const submitGuard = `// Keep the submitter enabled so its name and value travel with the first POST.
+(() => {
+  let pending;
+  function reset() {
+    pending?.removeAttribute("aria-busy");
+    pending = null;
+  }
+  window.addEventListener("pageshow", reset);
+  window.addEventListener("submit", event => {
+    if (event.defaultPrevented || event.target.method !== "post") return;
+    if (pending) {
+      event.preventDefault();
+      return;
+    }
+    pending = event.target;
+    pending.setAttribute("aria-busy", "true");
+    // Allow recovery if navigation was stopped without leaving the page.
+    setTimeout(reset, 10000);
+  });
+})();`;
+
 page = (title, body2, headers, status = 200, formTargets = [], opts = {}) => {
   const h = headers ?? new Headers();
   h.set("content-type", "text/html; charset=utf-8");
   const targets = ["'self'", ...formTargets.filter((o) => /^https:\/\/[a-z0-9.-]+$|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(o))].join(" ");
-  // Pages with the Turnstile widget may load Cloudflare's script and frame, nothing else.
-  // opts.script: the page loads one of this host's own scripts (the sign-up waiting page, identity/signup-wait.js).
-  const ts = opts.turnstile ? `; script-src ${TURNSTILE_ORIGIN}; frame-src ${TURNSTILE_ORIGIN}` : opts.script ? `; script-src 'self'; connect-src 'self'` : "";
-  h.set("content-security-policy", `default-src 'none'; style-src 'unsafe-inline'; form-action ${targets}; frame-ancestors 'none'; base-uri 'none'${ts}`);
+  // The consent guard needs no external script or network access.
+  const nonce = body2.includes('<form method="post" action="/authorize"') ? crypto.randomUUID() : "";
+  const guard = nonce ? `<script nonce="${nonce}">${submitGuard}</script>` : "";
+  const sources = [opts.turnstile ? TURNSTILE_ORIGIN : opts.script && "'self'", nonce && `'nonce-${nonce}'`].filter(Boolean);
+  const scripts = sources.length ? `; script-src ${sources.join(" ")}` : "";
+  const ts = opts.turnstile ? `; frame-src ${TURNSTILE_ORIGIN}` : opts.script ? `; connect-src 'self'` : "";
+  h.set("content-security-policy", `default-src 'none'; style-src 'unsafe-inline'; form-action ${targets}; frame-ancestors 'none'; base-uri 'none'${scripts}${ts}`);
   h.set("x-frame-options", "DENY");
   h.set("cache-control", "no-store");
   h.set("referrer-policy", "no-referrer");
@@ -1695,7 +1719,8 @@ button.linkbtn:hover{background:none;text-decoration:underline}
 @keyframes pop{from{transform:scale(.6);opacity:0}}
 @media (max-width:480px){body{justify-content:flex-start;padding-top:max(16px,env(safe-area-inset-top))}.card{padding:22px 18px}.card:has(.bar.center){padding-bottom:22px}.bar{margin:20px -18px 0;padding:12px 18px;flex-wrap:wrap}.count{flex-basis:100%}.bar button{flex:1}h1{font-size:20px}.proj{flex-wrap:wrap}}
 @media (pointer:coarse){.seg span{min-height:40px;display:flex;align-items:center;justify-content:center;padding:0 12px}.more summary,button,input[type=text],select{min-height:44px}}
-@supports not selector(:has(*)){.fresh optgroup[data-i]{display:block}.newp .seg{opacity:1}.has-prev .fresh h2::after{content:" (used only for Somewhere new)";text-transform:none;letter-spacing:0}.aud{display:block}.count{visibility:hidden}}</style>${body2}`, { status, headers: h });
+@supports not selector(:has(*)){.fresh optgroup[data-i]{display:block}.newp .seg{opacity:1}.has-prev .fresh h2::after{content:" (used only for Somewhere new)";text-transform:none;letter-spacing:0}.aud{display:block}.count{visibility:hidden}}
+form[aria-busy="true"] button{opacity:.6;cursor:wait}</style>${guard}${body2}`, { status, headers: h });
 };
 errorPage = (msg, status = 400) => page("Cannot connect", cxShell(`<div class="state off"><span class="big" aria-hidden="true">${cxIcon("alert")}</span><h1>Couldn't connect</h1><p class="lede">${esc(msg)}</p><p class="fine">You can close this tab and start again from the app.</p></div>`, false), void 0, status);
 oauthJson = (status, body2) => new Response(JSON.stringify(body2), { status, headers: { "content-type": "application/json", "cache-control": "no-store", pragma: "no-cache" } });
