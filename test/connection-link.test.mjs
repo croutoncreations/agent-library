@@ -148,6 +148,15 @@ test("adding access that someone removes at the same moment is a conflict, never
   } finally { sql("DROP TRIGGER test_other_person"); }
 });
 
+test("replacing the list is a conflict too when a kept project changes at the same moment", async () => {
+  const { id } = await connect({ "lnk-notes": "write", "lnk-plan": "read" }, "Replacer");
+  sql(`CREATE TRIGGER test_other_person2 AFTER DELETE ON oauth_connection_projects WHEN OLD.connection_id = '${id}' AND OLD.project_id = 'lnk-plan' BEGIN UPDATE oauth_connection_projects SET can_write = 0 WHERE connection_id = OLD.connection_id AND project_id = 'lnk-notes'; END`);
+  try {
+    const r = await owner.req("PUT", `/api/connections/${id}/projects`, { projects: [{ project_id: "lnk-notes", access: "read_write" }] });
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+  } finally { sql("DROP TRIGGER test_other_person2"); }
+});
+
 test("a live connection stays listed however many newer ones ended", async () => {
   const { id } = await connect({ "lnk-notes": "read" }, "Old but live");
   sql(`INSERT INTO oauth_connections (id, owner_principal_id, project_id, client_id, client_name, redirect_uri, resource, can_read, can_write, created_at, expires_at, revoked_at, workspace_id, created_by) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<201) SELECT 'oac_lnkended' || i, owner_principal_id, NULL, client_id, 'Ended', redirect_uri, resource, 1, 1, '2099-01-01', CASE WHEN i % 2 THEN 1 ELSE expires_at END, CASE WHEN i % 2 THEN NULL ELSE 1 END, workspace_id, created_by FROM n, oauth_connections WHERE oauth_connections.id = '${id}'`);
@@ -229,6 +238,23 @@ test("saving from the link only adds: a change made elsewhere meanwhile stays, a
   await p.waitForFunction(() => !document.querySelector(".access-edit"));
   assert.deepEqual((await projectsOf(agent)).sort(), [["lnk-notes", true], ["lnk-plan", false], ["lnk-recipes", true]]);
   await p.close();
+});
+
+test("someone whose role became read-only can add a project without losing the app's edit access elsewhere", { skip }, async () => {
+  const P2 = ok(await bob.req("POST", "/api/projects", { title: "Team extra", workspace_id: WS }), 201).id;
+  const { id, agent } = await connect({ [TEAMP]: "write" }, "Demoted");
+  const link = (await blocked(agent, P2)).manage_access_url;
+  const me = ok(await owner.req("GET", "/api/me")).principal.id;
+  const saved = () => sql(`SELECT project_id, can_write FROM oauth_connection_projects WHERE connection_id = '${id}' ORDER BY can_write DESC`).map((r) => [r.project_id, r.can_write]);
+  ok(await bob.req("PATCH", `/api/workspaces/${WS}/members/${me}`, { role: "viewer" }));
+  const p = await newPage();
+  try {
+    await p.goto(link); await p.waitForSelector(".access-edit .asked");
+    assert.equal(await p.$eval(`.access-edit select[data-pid="${TEAMP}"]`, (s) => s.value), "read_write", "shows the access it really has");
+    await p.select(".access-edit .asked select", "read"); await press(p, ".access-edit", "Save projects");
+    await p.waitForFunction(() => !document.querySelector(".access-edit"));
+    assert.deepEqual(saved(), [[TEAMP, 1], [P2, 0]]);
+  } finally { ok(await bob.req("PATCH", `/api/workspaces/${WS}/members/${me}`, { role: "admin" })); await p.close(); }
 });
 
 test("while a save is running the card's other buttons wait", { skip }, async () => {

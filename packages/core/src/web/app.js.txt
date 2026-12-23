@@ -3460,7 +3460,8 @@ async function viewApps() {
     if (link) {
       // Used once: a reload or a later save shows the plain page.
       link = null; history.replaceState(null, "", "#/settings/apps");
-      if (want && cut) showMsg(msg, "That connection isn't among the 200 shown here. Disconnect apps you no longer use, then open the link again.");
+      // Live connections come first, so one is missing only when all those shown are live.
+      if (want && cut && data.connections.every(function (c) { return c.status === "active"; })) showMsg(msg, "That connection isn't among the 200 shown here. Disconnect apps you no longer use, then open the link again.");
       else if (want) showMsg(msg, "That connection isn't active, or you can't manage it with this account. Ask the app for a new link, or connect it again.");
       want = null;
     }
@@ -3741,7 +3742,7 @@ function scopePicker(projects, current, offLabel, asked) {
   var rows = projects.map(function (p) {
     var cur = (current || []).find(function (c) { return c.project_id === p.id; });
     var sel = h("select", { "aria-label": "Access to " + p.title, dataset: { pid: p.id } },
-      h("option", { value: "", text: offLabel || "No access" }), h("option", { value: "read", text: "Read" }), p.can_write === false ? null : h("option", { value: "read_write", text: "Read & edit" }));
+      h("option", { value: "", text: offLabel || "No access" }), h("option", { value: "read", text: "Read" }), p.can_write === false && !(cur && cur.access === "read_write") ? null : h("option", { value: "read_write", text: "Read & edit" }));
     sel.value = cur ? cur.access : "";
     var row = h("label", { class: "scope-row" + (p.id === asked ? " asked" : "") }, h("span", { class: "scope-name" }, projectLabel(p, projects), p.id === asked ? h("small", { class: "scope-note", text: "From the link" }) : null), sel);
     function mark() { row.classList.toggle("on", !!sel.value); summary(); }

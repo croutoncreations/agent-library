@@ -219,10 +219,11 @@ async function setConnectionProjects(ctx, connectionId, input, adding = false) {
       abortWhen(env, `NOT ${rowIs}`, connectionId, w.project_id, w.can_write),
       audit(w.project_id, `ok:changed:${accessName(w.can_write)}`)
     ]),
-    // Already there when read: still there, at least as high, and still reachable, or this would report a false success.
-    ...adding ? want.filter((w) => before.has(w.project_id) && !changed.includes(w)).map((w) => abortWhen(env,
-      `NOT (EXISTS (SELECT 1 FROM oauth_connection_projects WHERE connection_id = ? AND project_id = ? AND can_write >= ?) AND ${reachSql(w)})`,
-      connectionId, w.project_id, w.can_write, ...reachParams(w))) : [],
+    // Kept as they were when read: still so (when adding: at least as high) and still reachable, or this would report
+    // a false success.
+    ...want.filter((w) => before.has(w.project_id) && !changed.includes(w)).map((w) => abortWhen(env,
+      `NOT (EXISTS (SELECT 1 FROM oauth_connection_projects WHERE connection_id = ? AND project_id = ? AND can_write ${adding ? ">=" : "="} ?) AND ${reachSql(w)})`,
+      connectionId, w.project_id, w.can_write, ...reachParams(w))),
     // Two additions at once can each fit and together not: the later one is refused.
     ...adding ? [abortWhen(env, `(SELECT COUNT(*) FROM oauth_connection_projects x JOIN projects px ON px.id = x.project_id AND px.deleted_at IS NULL WHERE x.connection_id = ?) > ${MAX_CONN_PROJECTS}`, connectionId)] : [],
     // The connection-level can_write is the switch the gates read; it follows the projects (any with edit access = on).
