@@ -49,7 +49,9 @@ test("consent lists projects from every workspace; one connection covers one wor
   const own = (await owner.req("GET", "/api/projects")).body.projects.find((p) => p.id === OWN).path;
   const outside = await agent.call("read_artifact", { project_id: own, artifact_id: h.doc });
   const unknown = await agent.call("read_artifact", { project_id: "nope/nope", artifact_id: h.doc });
-  assert.equal(outside.isError, true); assert.deepEqual(outside.data, unknown.data);
+  // (The access link repeats the address the agent sent, and nothing else differs.)
+  const sent = (r, ref) => { const t = JSON.stringify(r.data), q = encodeURIComponent(ref); assert.equal(t.split(q).length, 2, "the address appears once, in the link"); return JSON.parse(t.replace(q, "ADDRESS")); };
+  assert.equal(outside.isError, true); assert.deepEqual(sent(outside, own), sent(unknown, "nope/nope"));
   // Mixed workspaces in one connection are refused with a fixable message.
   await assert.rejects(h.connectMcpAgent({ [BOBP]: "read", [OWN]: "read" }, { clientName: "Mixed" }), /no interstitial redirect/);
   assert.equal(ok(await owner.req("GET", "/api/access")).connections.some((c) => c.client_name === "Mixed"), false, "nothing created");
