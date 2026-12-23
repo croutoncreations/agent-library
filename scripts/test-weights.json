@@ -30,6 +30,7 @@
   "cli-device-cleanup.test.mjs": 1,
   "cli-support.test.mjs": 11,
   "connection-diagnostics.test.mjs": 18,
+  "connection-link.test.mjs": 30,
   "consent-page-copy.test.mjs": 1,
   "content-host.test.mjs": 16,
   "content-store.test.mjs": 1,
