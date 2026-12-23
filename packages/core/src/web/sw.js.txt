@@ -121,6 +121,13 @@ self.addEventListener("fetch", function (e) {
   // segments). Everything else is left to the network: invitation links (/invite/...), sign-in and sign-up pages
   // (/auth/...) and an installation's own routes (billing, legal pages) are never answered from the cache, and
   // other navigations (e.g. a PDF opened in a new tab) are never touched or cached.
+  // /connections/... (an agent's access link) is the app too, but comes from the network: it needs it anyway, and
+  // Cloudflare Access must see the whole address to return to it after sign-in. Its files then come from the network
+  // as well, so page and script are one version.
+  if (nav && /^\/connections\/[A-Za-z0-9_-]+\/?$/.test(u.pathname)) {
+    if (e.resultingClientId) netPages[e.resultingClientId] = NET_FILES.slice();
+    return;
+  }
   if (nav && !appRoute(u.pathname)) return;
   var key = nav ? "/" : u.pathname;
   if (!nav && PATHS.indexOf(key) < 0) return; // data and everything else: browser default (network)

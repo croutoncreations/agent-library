@@ -4,7 +4,7 @@ import { mcpIcons } from "../pwa.js";
 import { insufficientScope } from "@cloudflare/workers-oauth-provider";
 import { agentRate, limitsFor, rateLimit } from "../auth.js";
 import { byteLength } from "../formats.js";
-import { WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE, appOrigin, artifactWebUrl, withWebUrls } from "../links.js";
+import { WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE, accessHelp, appOrigin, artifactWebUrl, manageAccessUrl, withWebUrls } from "../links.js";
 import { addressLinks, projectPaths, resolveProjectRef } from "../paths.js";
 import { SCOPES, liveConnection } from "./server.js";
 import { __name } from "../runtime.js";
@@ -163,16 +163,18 @@ async function dispatchMcp(req, env, ctx, trace) {
       if (tool.name === "connection_info") {
         const ps = conn.projects.map((p) => ({ ...p, can_write: projectWrite(p) }));
         const gs = await gettingStarted(env, ps).catch(() => null);
-        const result = connectionInfo("oauth", conn.id, conn.display_name, ps, conn.expires_at, conn.last_used_at, { files: conn.file_access === 1, owner_named: conn.label != null, ...gs ? { getting_started: gs } : {} });
+        const result = connectionInfo("oauth", conn.id, conn.display_name, ps, conn.expires_at, conn.last_used_at, { files: conn.file_access === 1, owner_named: conn.label != null, ...manageAccessUrl(env, conn.id) ? { manage_access_url: manageAccessUrl(env, conn.id), next_action: "Compare this connection ID in Connections. If a project is missing or read-only, give the user manage_access_url: whoever manages this connection can change its projects there, without reconnecting." } : {}, ...gs ? { getting_started: gs } : {} });
         return reply(rpc(msg.id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false }));
       }
       // A project may be named by its address (<handle>/<slug>) as well as its id.
+      // Links back to the owner repeat the reference as it was sent (manageAccessUrl), not the id it names.
+      const askedRef = args.project_id, askedRefs = args.project_ids;
       if (typeof args.project_id === "string" && args.project_id.includes("/")) args.project_id = await resolveProjectRef(env, args.project_id);
       if (Array.isArray(args.project_ids) && args.project_ids.length <= 20) args.project_ids = await Promise.all(args.project_ids.map((x) => resolveProjectRef(env, x)));
       const connIds = conn.projects.map((p) => p.id);
       if (tool.name === "list_projects") {
         const paths = await projectPaths(env, conn.projects.map((p) => p.id));
-        const result = await addressLinks(env, withWebUrls("list_projects", args, void 0, { projects: conn.projects.map((p) => ({ id: p.id, title: p.title, ...paths.has(p.id) ? { path: paths.get(p.id) } : {}, can_write: projectWrite(p) })), ...conn.projects.length ? {} : { note: NO_PROJECTS_NOTE } }, appOrigin(env.APP_HOST)), connIds);
+        const result = await addressLinks(env, withWebUrls("list_projects", args, void 0, { projects: conn.projects.map((p) => ({ id: p.id, title: p.title, ...paths.has(p.id) ? { path: paths.get(p.id) } : {}, can_write: projectWrite(p) })), ...manageAccessUrl(env, conn.id) ? { manage_access_url: manageAccessUrl(env, conn.id) } : {}, ...conn.projects.length ? {} : { note: NO_PROJECTS_NOTE } }, appOrigin(env.APP_HOST)), connIds);
         return reply(rpc(msg.id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false }));
       }
       if (tool.name === "search_artifacts") {
@@ -181,7 +183,7 @@ async function dispatchMcp(req, env, ctx, trace) {
           return reply(rpc(msg.id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false }));
         } catch(e) {
           if (!(e instanceof HttpError)) throw e;
-          return reply(rpc(msg.id, toolError({ status: e.status, code: e.code, message: e.message })));
+          return reply(rpc(msg.id, toolError({ status: e.status, code: e.code, message: e.message, ...e.code === "not_found" ? accessHelp(env, conn.id, askedRefs?.length === 1 ? askedRefs[0] : void 0) : {} })));
         }
       }
       if (tool.name === "list_changes" && !args.project_id) return reply(rpc(msg.id, toolError({ status: 400, code: "project_required", message: "Pass one explicit project_id" })));
@@ -189,12 +191,12 @@ async function dispatchMcp(req, env, ctx, trace) {
       if (args.project_id !== void 0) proj = conn.projects.find((p) => p.id === args.project_id);
       if (!proj) {
         const choices = conn.projects.map((p) => ({ id: p.id, title: p.title }));
-        const err2 = !choices.length ? { status: 404, code: "not_found", message: NO_PROJECTS_NOTE, projects: choices } : args.project_id === void 0 ? { status: 400, code: "project_required", message: `This connection has ${choices.length} projects; pass project_id (one of: ${choices.map((c) => c.id).join(", ")}). If your tool schema has no project_id argument, refresh this app's tools in the client.`, projects: choices } : { status: 404, code: "not_found", message: "Project not found in this connection", projects: choices };
+        const err2 = !choices.length ? { status: 404, code: "not_found", message: NO_PROJECTS_NOTE, projects: choices, ...accessHelp(env, conn.id, askedRef) } : args.project_id === void 0 ? { status: 400, code: "project_required", message: `This connection has ${choices.length} projects; pass project_id (one of: ${choices.map((c) => c.id).join(", ")}). If your tool schema has no project_id argument, refresh this app's tools in the client.`, projects: choices } : { status: 404, code: "not_found", message: "Project not found in this connection", projects: choices, ...accessHelp(env, conn.id, askedRef) };
         return reply(rpc(msg.id, toolError(err2)));
       }
       const canWrite = projectWrite(proj);
       if (tool.write && !canWrite && proj.read_only) return reply(rpc(msg.id, toolError({ status: 403, code: "workspace_read_only", message: "This workspace is suspended and read-only. Reading still works." })));
-      if (tool.write && !canWrite) return reply(rpc(msg.id, toolError({ status: 403, code: "forbidden", message: "This connection is read-only for this project" })));
+      if (tool.write && !canWrite) return reply(rpc(msg.id, toolError({ status: 403, code: "forbidden", message: "This connection is read-only for this project", ...accessHelp(env, conn.id, askedRef ?? proj.id) })));
       const { project_id: _omit, ...toolArgs } = args;
       const sctx = {
         env,

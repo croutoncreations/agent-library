@@ -5,6 +5,22 @@ function appOrigin(appHost) {
   if (!/^[a-z0-9.-]+(:\d{1,5})?$/.test(h)) return null;
   return /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(h) ? `http://${h}` : `https://${h}`;
 }
+/**
+ * Where a person manages one connection's projects. The link grants nothing: they sign in, choose and save. `ref` is the
+ * project exactly as the agent sent it (an id or an address), repeated only if it could be one and never resolved, so
+ * the link says nothing about whether that project exists.
+ */
+function manageAccessUrl(env, connectionId, ref) {
+  const origin = appOrigin(env.APP_HOST);
+  if (!origin) return null;
+  const named = typeof ref === "string" && /^(?:[A-Za-z0-9_-]{3,64}|[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9-]{0,63})$/.test(ref);
+  return `${origin}/connections/${encodeURIComponent(connectionId)}${named ? "?project=" + encodeURIComponent(ref) : ""}`;
+}
+/** Added to a tool error the owner can fix by changing this connection's projects. */
+function accessHelp(env, connectionId, ref) {
+  const url = manageAccessUrl(env, connectionId, ref);
+  return url ? { manage_access_url: url, next_action: "If the user expects this connection to have that access, give them manage_access_url. Only a person who manages this connection can allow it there, after signing in; the link itself grants nothing. When they say it is done, retry the same call; reconnecting is not needed, unless edit access was allowed and writing is still refused. The project may also not exist: check the name with the user." } : {};
+}
 function withWebUrls(tool, args, projectId, result, origin) {
   if (!origin || !result || typeof result !== "object" || result.error) return result;
   const pid = projectId ?? args?.project_id;
@@ -42,7 +58,7 @@ function withWebUrls(tool, args, projectId, result, origin) {
   }
 }
 var WEB_ROUTE, projectWebUrl, artifactWebUrl, previewWebUrl, WEB_URL_DESCRIPTION, PREVIEW_URL_DESCRIPTION, U, PU, OPENS, obj, WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE;
-WEB_ROUTE = /^\/p\/([^/]+)(?:\/a\/([^/]+)(?:\/(preview|edit))?)?\/?$/;
+WEB_ROUTE = /^\/(?:p\/([^/]+)(?:\/a\/([^/]+)(?:\/(preview|edit))?)?|connections\/[A-Za-z0-9_-]+)\/?$/;
 projectWebUrl = (origin, projectId) => `${origin}/p/${encodeURIComponent(projectId)}`;
 artifactWebUrl = (origin, projectId, artifactId) => `${projectWebUrl(origin, projectId)}/a/${encodeURIComponent(artifactId)}`;
 previewWebUrl = (origin, projectId, artifactId) => `${artifactWebUrl(origin, projectId, artifactId)}/preview`;
@@ -62,4 +78,4 @@ WEB_URL_OUTPUT_SCHEMAS = {
 };
 WEB_URL_TOOL_NOTE = " Results include browser links for the user (sign-in may be required): web_url opens the item (the editor for Markdown); for Markdown, preview_url opens the rendered read-only view, the better link for reading a document.";
 
-export { WEB_ROUTE, WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE, appOrigin, artifactWebUrl, previewWebUrl, projectWebUrl, withWebUrls };
+export { WEB_ROUTE, WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE, accessHelp, appOrigin, manageAccessUrl, artifactWebUrl, previewWebUrl, projectWebUrl, withWebUrls };
