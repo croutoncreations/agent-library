@@ -46,7 +46,7 @@ function rtFit(body, lim) {
   const message = "The response would exceed max_bytes; pass a larger max_bytes";
   if (body && body.result !== void 0) {
     const err = { status: 413, code: "response_too_large", message };
-    return JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ error: err }) }], structuredContent: { error: err }, isError: true } });
+    return JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { ...(body.result?.resultType ? { resultType: "complete" } : {}), content: [{ type: "text", text: JSON.stringify({ error: err }) }], structuredContent: { error: err }, isError: true } });
   }
   return JSON.stringify({ jsonrpc: "2.0", id: body?.id ?? null, error: { code: body?.error?.code ?? -32603, message } });
 }

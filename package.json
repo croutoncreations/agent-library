@@ -50,6 +50,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261031.1",
+    "@modelcontextprotocol/client": "2.5.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "esbuild": "0.28.2",
     "mermaid": "13.0.0",

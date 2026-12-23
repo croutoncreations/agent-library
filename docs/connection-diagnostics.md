@@ -18,9 +18,28 @@ and project-selection controls remain explicit owner actions. Diagnostics add
 no document, grant, audit-content or trace writes; ordinary authentication/rate
 telemetry may still run.
 
-Infrastructure: **none added or changed**. No migrations, backfills, bindings,
-secrets, environment variables, Cloudflare resources, DNS, callback allowlists
-or deploy workflow changes. Current main already includes migration 0014 (ranked search and its existing-data backfill, docs/ranked-search.md) and migration 0015 (the durable changes feed, docs/project-changes.md). Those upstream requirements are preserved by this rebase; this diagnostic feature adds no migration or backfill. No deployment performed. Test infrastructure only: the optional `AGENT_LIBRARY_TEST_PORT_OFFSET` environment variable accepts only 0, 3000 or 6000, selecting disjoint listener ranges for concurrent worktrees; it is not a Worker setting.
+## OAuth MCP activity
+
+The OAuth endpoint accepts [per-request discovery](https://modelcontextprotocol.io/specification/2026-07-28/server/discover)
+and direct tool requests for MCP 2026-07-28. Older clients still use `initialize`.
+Discovery and tool lists are private to the current grant with zero cache lifetime.
+
+The owner sees the latest authenticated discovery, initialization, tool listing
+or recognized tool request that passed the protocol and rate checks. The time
+is approximate because updates within a minute are coalesced. A tool can still
+fail after the activity is recorded. Older records with client information
+and no timestamp show that a client initialized. No backfill is required.
+
+Set the optional Worker variable `MCP_DIAGNOSTICS` to `"1"` for temporary
+troubleshooting. Each request reaching the OAuth MCP handler emits an
+`oauth_mcp` line with allowlisted method and version labels, HTTP status,
+JSON-RPC error code and tool error flag. Earlier OAuth middleware failures
+are outside this handler. These lines omit tokens, IDs, arguments, tool names
+and client-provided text. Logging is off by default. No schema change is needed.
+
+## Verification
+
+Test infrastructure only: the optional `AGENT_LIBRARY_TEST_PORT_OFFSET` environment variable accepts only 0, 3000 or 6000, selecting disjoint listener ranges for concurrent worktrees; it is not a Worker setting.
 Previous Workers remain compatible because storage is unchanged.
 
 Verification: `test/connection-diagnostics.test.mjs` uses real local Wrangler,

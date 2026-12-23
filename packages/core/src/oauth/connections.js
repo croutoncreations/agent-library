@@ -43,7 +43,7 @@ async function listAccess(ctx) {
   requireHuman(ctx);
   const me2 = ctx.principal.id;
   const conns = await ctx.env.DB.prepare(
-    `SELECT id, client_name, label, client_id, redirect_uri, created_at, expires_at, revoked_at, last_used_at, file_access, workspace_id, created_by, owner_principal_id
+    `SELECT id, client_name, label, client_id, redirect_uri, created_at, expires_at, revoked_at, last_used_at, client_info IS NOT NULL AS initialized, file_access, workspace_id, created_by, owner_principal_id
      FROM oauth_connections c WHERE ${MANAGE} ORDER BY (revoked_at IS NULL AND expires_at > ?) DESC, created_at DESC LIMIT ${ACCESS_LIST_MAX + 1}`
   ).bind(me2, me2, nowMs()).all(); // live ones first: ended connections never push one out of the list
   const connsCut = conns.results.length > ACCESS_LIST_MAX;
@@ -81,7 +81,7 @@ async function listAccess(ctx) {
       projects: byConn.get(c.id) ?? [],
       files: c.file_access === 1,
       status: c.revoked_at !== null ? "revoked" : c.expires_at <= now ? "expired" : "active",
-      used: c.last_used_at !== null,
+      used: c.last_used_at !== null || !!c.initialized,
       created_at: c.created_at,
       expires_at: new Date(c.expires_at).toISOString(),
       last_used_at: c.last_used_at ? new Date(c.last_used_at).toISOString() : null

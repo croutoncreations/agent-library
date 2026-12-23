@@ -3452,7 +3452,7 @@ async function viewApps() {
         accessLabel: active ? "Can currently use:" : "Had access to (no longer active):",
         access: c.projects.map(function (p) { return { title: p.title, access: accessText(p.access) }; }),
         emptyText: active ? "No projects shared yet. Use Edit projects to share some; the app doesn't need to reconnect." : "No projects.",
-        foot: [c.files === false && active ? "Documents only: reconnect to include files" : null, c.last_used_at ? "Last used " + fmtDate(c.last_used_at) : "Not used yet", "Connected " + fmtDate(c.created_at), active ? (new Date(c.expires_at).getUTCFullYear() >= 9000 ? "Until you disconnect" : "Expires " + fmtDate(c.expires_at)) : null].filter(Boolean),
+        foot: [c.files === false && active ? "Documents only: reconnect to include files" : null, c.last_used_at ? "Last MCP activity " + fmtDate(c.last_used_at) : c.used ? "MCP client initialized" : "No MCP activity recorded", "Connected " + fmtDate(c.created_at), active ? (new Date(c.expires_at).getUTCFullYear() >= 9000 ? "Until you disconnect" : "Expires " + fmtDate(c.expires_at)) : null].filter(Boolean),
         actions: active ? connActions(c, editHost) : [] }));
     });
     var cut = truncatedNote(data, "connections", 200, "connections");
