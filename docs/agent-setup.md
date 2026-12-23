@@ -10,7 +10,7 @@ Any agent can connect: ChatGPT, Claude and Cursor, local clients with a `127.0.0
 
 Tell the agent:
 
-> Use Agent Library for files I should read or edit across devices. Start by listing the projects your connection permits. Keep Markdown as Markdown. Read the current revision before editing, include the expected revision and a fresh idempotency key for each new mutation, and preserve my changes on a conflict. Return the library's human-facing file URL. Do not request broader access or change grants.
+> Use Agent Library for files I should read or edit across devices. Start by listing the projects your connection permits. Keep Markdown as Markdown. Read the current revision before editing, include the expected revision and a fresh idempotency key for each new mutation, and preserve my changes on a conflict. Return the library's human-facing file URL. If a project I mention is missing or read-only, give me the `manage_access_url` from the error or from `list_projects`, then retry when I say it's done.
 
 Templates: use `list_templates`, inspect a pinned revision with `read_artifact`, then `create_from_template` with an explicit date when required. Fill the independent copy using `save_markdown`. Template definitions are maintained by the owner. See [Document templates](templates.md).
 

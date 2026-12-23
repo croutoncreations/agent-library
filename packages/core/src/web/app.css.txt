@@ -192,13 +192,13 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
 .scope-bulk{display:inline-flex;align-items:center;gap:4px;margin-left:auto;font-size:12.5px}
 .scope-bulk button{min-height:30px;padding:2px 10px;font-size:12.5px}
 .scope{display:flex;flex-direction:column;border:1px solid var(--line2);border-radius:var(--r2);max-height:min(420px,60vh);overflow-y:auto;overscroll-behavior:contain}
-.scope label.scope-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0;padding:6px 6px 6px 12px;border:0;border-bottom:1px solid var(--line);color:var(--fg);font-size:14px;min-height:48px;box-sizing:border-box}
+.scope label.scope-row{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0;padding:6px 6px 6px 12px;border:0;border-bottom:1px solid var(--line);color:var(--fg);font-size:14px;min-height:48px;box-sizing:border-box}
 .scope label.scope-row:last-child{border-bottom:0}
 .scope label.scope-row:hover{background:var(--sunk)}
 .scope label.scope-row.on{background:color-mix(in srgb,var(--accent) 9%,transparent)}
 .scope .scope-name{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
 .scope label.scope-row.on .scope-name{font-weight:600}
-.scope select{flex:0 0 auto;width:9.5rem;min-height:36px}
+.scope select{flex:0 0 auto;width:10.5rem;min-height:36px}
 .scope label.scope-row.on select{border-color:var(--accent);color:var(--accent)}
 small.warn,.warn{color:var(--warn)}
 .tabs{display:flex;gap:4px;overflow-x:auto;margin:0;padding:3px;background:var(--sunk);border-radius:var(--r2);width:fit-content;max-width:100%;scrollbar-width:none}
@@ -485,6 +485,11 @@ main > .tabs,main > nav.tabs{margin:16px 0 12px}
 .conn-details summary{cursor:pointer;font-size:13.5px;color:var(--muted)}
 .conn-details p{margin:6px 0 0}
 code.wrap{overflow-wrap:anywhere;word-break:break-all}
+.access-edit .callout{margin-bottom:10px}
+.scope-note{display:block;font-weight:400;color:var(--muted)}
+.scope label.scope-row.asked{box-shadow:inset 3px 0 0 var(--accent)}
+.share-new h2{margin-top:0;font-size:17px;text-transform:none;letter-spacing:0;color:var(--fg);overflow-wrap:anywhere}
+.share-new h2:focus{outline:none}
 .conn-foot{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--muted)}
 .callout{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:var(--r2);background:var(--accent-soft);border:1px solid var(--accent-line);font-size:14px;margin:0 0 16px}
 .callout svg{flex:none;width:18px;height:18px;margin-top:2px;stroke:var(--accent);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
