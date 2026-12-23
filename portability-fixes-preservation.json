@@ -1,6 +1,6 @@
 {
-  "input": "fac48eea3b1e0c12491fd4af160455af70c254855d801cd26954a050a7bbd44b",
-  "output": "63daad79144819f2f2c608d4af01fd9191c9f750f14c43d3b1af2049f56d13b0",
+  "input": "a89b4a5987e29b4d6ec617f10973fa3f98a651107b8daf03b37f2db6e264187a",
+  "output": "bfcb977f2a73947cbf70ca30938daa8675b6940f279198d545b5adfda93b60cc",
   "replacements": [
     {
       "before": "return json({ principal: ctx.principal, csrf: ctx.csrf ?? null });",

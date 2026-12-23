@@ -1,8 +1,8 @@
 {
-  "base_history_fixes_sha256": "58e805b1a6197f9c0a6d60203272b24658892b38694039349d2796a4f8767fe0",
-  "integrated_sha256": "e0ad35269a341db1b33dc2cd8802a173f5ed2c295656aceacbd3955fdca5f0e3",
+  "base_history_fixes_sha256": "f57b0f099899ac3d0f5d84d133659f251e4e5139fcbffc388ccc492b9bc26680",
+  "integrated_sha256": "436c18dd29555a92973480b8363801accaafe4817b219b9ad985568043c25d4a",
   "preserved_prefix_sha256": "eed00b8e2211d132c82cb55702d056b9e924a36ca5572b40d437f60167d967d2",
-  "preserved_suffix_sha256": "d20e47beb77fce756f9dd061b85afd26c531796a990aa13a6e7af9e786cdd37e",
+  "preserved_suffix_sha256": "cef40c24766e9701ab9140404941e66bc45f10d066750ece3fe8fe8a94e5a100",
   "oauth_server_module_sha256": {
     "history_fixes": "91a78326ca0baa4270689cfd3c07c84ec1a12be1affa76573fe574e95f76498c",
     "candidate": "884c2b441d62ab29357d8e763fd63c15c31abf7a044407f6503747cbb11a6450"

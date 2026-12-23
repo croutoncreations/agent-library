@@ -1,11 +1,11 @@
 {
-  "base_service_sha256": "37cef7bd978948752913bd810b7af77984365f25406f9534a3f212ed76238229",
-  "integrated_sha256": "8333bd298f8c45f0c09e326e57ac21775267306eedf8d2daca1e11d319ccda7d",
+  "base_service_sha256": "ff538f1f74de0fc425b6091f113b9e3670e60d18f10fcdc5d8fbb5598b665406",
+  "integrated_sha256": "a370cf33982e2bbf3606df8e57b1c89ce97f903ab886c0c76e85fcd833b3410f",
   "preserved_prefix_sha256": "85898b6dae7315b0e88b6a9b106796dfa68b289b32f86b29f3baf93e24a38327",
   "preserved_suffix_sha256": "d7e86424de51ba101723f8630c97ea24a2fa8feddd0d759c877eed5930b9c800",
   "home_ui_modules_sha256": {
-    "service": "bf1edbb012c9142a2bbd8c1d3f394212a4e8a6c0224101245c8a1ae0446d67c9",
-    "candidate": "0ba1d2c3be53475e9f844a8b040fa94357d0436ff1eb419f9274f458c88d0350"
+    "service": "5203e4823f10ef0ac662b9da5df3a8ecd21bb463000aeefc0c9c2e415a5fbd5c",
+    "candidate": "13c60fdb87ad90961419db674000655cba8a5a7037eac39e7084f20d1ea7b9dd"
   },
   "patched_modules": [
     "src/home.ts",

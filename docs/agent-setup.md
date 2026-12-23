@@ -10,11 +10,15 @@ ChatGPT, Claude and Cursor work out of the box, as do local clients that use a `
 
 Tell the agent:
 
-> Use Agent Library for files I should read or edit across devices. Start by listing the projects your connection permits. Keep Markdown as Markdown. Read the current revision before editing, include the expected revision and a fresh idempotency key for each new mutation, and preserve my changes on a conflict. Return the library's human-facing file URL. Do not request broader access or change grants.
+> Use Agent Library for files I should read or edit across devices. Start by listing the projects your connection permits. Keep Markdown as Markdown. Read the current revision before editing, include the expected revision and a fresh idempotency key for each new mutation, and preserve my changes on a conflict. Return the library's human-facing file URL. If a project I mention is missing or read-only, give me the `manage_access_url` from the error or from `list_projects`, then retry when I say it's done.
 
 Templates: use `list_templates`, inspect a pinned revision with `read_artifact`, then `create_from_template` with an explicit date when required. Fill the independent copy using `save_markdown`. Template definitions are maintained by the owner. See [Document templates](templates.md).
 
 Tools: `list_projects`, `list_artifacts`, `read_artifact`, `read_file`, `create_markdown`, `save_markdown`, `upload_file`, `upload_begin`, `upload_finish`, `artifact_history`, `diff_revisions`, `restore_revision`, `restore_metadata`, `list_templates` and `create_from_template` (plus `read_records` with App Connect enabled). Read-only connections only see the read tools. Clients that can't do remote MCP with OAuth can use the HTTP API below.
+
+### Adding a project later
+
+You don't need to reconnect an app to give it another project. Use **Connections → Projects** on its card, pick apps right after creating a project, or open the link the agent gives you when it's blocked. The link only opens the page; you choose the access. An app approved for reading only must be reconnected to get Edit. Details: [Project access](connection-access.md).
 
 ### Files
 

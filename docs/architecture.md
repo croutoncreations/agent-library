@@ -26,7 +26,7 @@ A `*/15` cron cleans up expired uploads and their staging objects (bounded and i
 
 - **Owner:** the one human. Only the owner manages projects, grants, API keys, connected apps and App Connect registrations.
 - **Agents**, which connect in one of three ways:
-  - **OAuth MCP connection.** For example ChatGPT, Claude or Cursor adding `https://MCP_HOST/mcp`. The owner picks projects and read/write access on the consent page. The connection lasts until it is revoked (access tokens are 15 minutes; refresh slides).
+  - **OAuth MCP connection.** For example ChatGPT, Claude or Cursor adding `https://MCP_HOST/mcp`. The owner picks projects and read/write access on the consent page, and can change them later ([connection-access.md](connection-access.md)). The connection lasts until it is revoked (access tokens are 15 minutes; refresh slides).
   - **API key** (`alk_…`). Expiring, per-project read or read/write, for scripts and REST clients.
   - **Legacy grant token.** A project-scoped bearer token for `/mcp`.
 - **Publishers (App Connect):** apps the owner registers. A publisher can create files and read or update only the files it created, inside one owner-chosen project and folder. See [app-connect.md](app-connect.md).
@@ -61,7 +61,8 @@ The deployable Worker is a committed, byte-pinned bundle. `npm run build:design`
 - `src/offline/*` (installed app shell and offline launch, [offline.md](offline.md), `build-offline-shell.mjs`);
 - `src/auth.ts` (the per-project document cap, `PROJECT_ARTIFACT_LIMIT`, `build-artifact-limits.mjs`);
 - `src/diagrams/*` plus the pinned Mermaid bundle from `node_modules/mermaid` (diagrams in Markdown, [diagrams.md](diagrams.md), `build-diagrams.mjs`);
-- the rendered HTML page wrapper (`build-html-page-fixes.mjs`, the last step).
+- the rendered HTML page wrapper (`build-html-page-fixes.mjs`);
+- `src/connection-access/*` (changing a connected app's projects, [connection-access.md](connection-access.md), `build-connection-access.mjs`, the last step).
 
 Diagrams are drawn in the reader's browser, never on the server: a same-origin Web Worker runs Mermaid and returns SVG text, which the app shows as an `<img>` from a `blob:` URL. Nothing in a diagram can run script, and the app CSP is unchanged.
 
