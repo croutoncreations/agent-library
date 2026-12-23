@@ -157,6 +157,16 @@ test("replacing the list is a conflict too when a kept project changes at the sa
   } finally { sql("DROP TRIGGER test_other_person2"); }
 });
 
+test("stopping all sharing is a conflict when someone adds a project at the same moment, not a false success", async () => {
+  const { id } = await connect({ "lnk-notes": "write" }, "Stopper");
+  sql(`CREATE TRIGGER test_other_person3 AFTER DELETE ON oauth_connection_projects WHEN OLD.connection_id = '${id}' AND OLD.project_id = 'lnk-notes' BEGIN INSERT INTO oauth_connection_projects (connection_id, project_id, can_write) VALUES (OLD.connection_id, 'lnk-plan', 1); END`);
+  try {
+    const r = await owner.req("PUT", `/api/connections/${id}/projects`, { projects: [] });
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+  } finally { sql("DROP TRIGGER test_other_person3"); }
+  ok(await owner.req("PUT", `/api/connections/${id}/projects`, { projects: [] }));
+});
+
 test("a live connection stays listed however many newer ones ended", async () => {
   const { id } = await connect({ "lnk-notes": "read" }, "Old but live");
   sql(`INSERT INTO oauth_connections (id, owner_principal_id, project_id, client_id, client_name, redirect_uri, resource, can_read, can_write, created_at, expires_at, revoked_at, workspace_id, created_by) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<201) SELECT 'oac_lnkended' || i, owner_principal_id, NULL, client_id, 'Ended', redirect_uri, resource, 1, 1, '2099-01-01', CASE WHEN i % 2 THEN 1 ELSE expires_at END, CASE WHEN i % 2 THEN NULL ELSE 1 END, workspace_id, created_by FROM n, oauth_connections WHERE oauth_connections.id = '${id}'`);

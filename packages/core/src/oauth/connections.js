@@ -225,7 +225,9 @@ async function setConnectionProjects(ctx, connectionId, input, adding = false) {
       `NOT (EXISTS (SELECT 1 FROM oauth_connection_projects WHERE connection_id = ? AND project_id = ? AND can_write ${adding ? ">=" : "="} ?) AND ${reachSql(w)})`,
       connectionId, w.project_id, w.can_write, ...reachParams(w))),
     // Two additions at once can each fit and together not: the later one is refused.
-    ...adding ? [abortWhen(env, `(SELECT COUNT(*) FROM oauth_connection_projects x JOIN projects px ON px.id = x.project_id AND px.deleted_at IS NULL WHERE x.connection_id = ?) > ${MAX_CONN_PROJECTS}`, connectionId)] : [],
+    ...adding ? [abortWhen(env, `(SELECT COUNT(*) FROM oauth_connection_projects x JOIN projects px ON px.id = x.project_id AND px.deleted_at IS NULL WHERE x.connection_id = ?) > ${MAX_CONN_PROJECTS}`, connectionId)]
+      // Replacing: nothing beyond the list, such as a project someone just added or restored.
+      : [abortWhen(env, "(SELECT COUNT(*) FROM oauth_connection_projects x JOIN projects px ON px.id = x.project_id AND px.deleted_at IS NULL WHERE x.connection_id = ?) <> ?", connectionId, want.length)],
     // The connection-level can_write is the switch the gates read; it follows the projects (any with edit access = on).
     // A project in Recently deleted counts, so restoring it brings its edit access back (its own gate refuses it until then).
     env.DB.prepare(`UPDATE oauth_connections AS c SET can_write = EXISTS (SELECT 1 FROM oauth_connection_projects x WHERE x.connection_id = c.id AND x.can_write = 1)
