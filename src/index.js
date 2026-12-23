@@ -12187,14 +12187,17 @@ async function changeConnectionProjects(ctx, connectionId, input) {
       env.DB.prepare(CA_GUARD_SQL).bind(connectionId, MAX_CONN_PROJECTS, nowMs())
     ]);
   } catch (e) {
-    if (!/malformed JSON/i.test(String(e))) throw e;
-    // Nothing was saved. Say which rule stopped it, from the current rows.
+    // Nothing was saved. Say which rule stopped it, from the current rows (not from the database's error text).
     const now = await env.DB.prepare("SELECT revoked_at, expires_at, (SELECT json_group_array(project_id) FROM oauth_connection_projects WHERE connection_id = oc.id) AS ids FROM oauth_connections oc WHERE id = ?").bind(connectionId).first();
+    if (!now) throw e;
     if (now.revoked_at !== null || now.expires_at <= nowMs()) throw new HttpError(409, "inactive", "This connection is disconnected or expired; reconnect from the app");
     const ids = new Set(JSON.parse(now.ids));
     for (const c of changed) if (c.access === "none") ids.delete(c.project_id); else if (added.includes(c)) ids.add(c.project_id);
     if (ids.size > MAX_CONN_PROJECTS) throw new HttpError(409, "too_many_projects", `An app can use at most ${MAX_CONN_PROJECTS} projects`);
-    throw new HttpError(409, "last_project", "An app needs at least one project. Disconnect it instead to remove all access");
+    if (!ids.size) throw new HttpError(409, "last_project", "An app needs at least one project. Disconnect it instead to remove all access");
+    // No rule explains it now: the guard saw another change that has moved on since, or the database failed.
+    if (/malformed JSON/i.test(String(e))) throw new HttpError(409, "access_changed", "This app's access changed at the same time. Reload and try again");
+    throw e;
   }
   return { ok: true, changed: changed.filter((_, i) => res[2 * i + 1].meta.changes) };
 }

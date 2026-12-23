@@ -36,6 +36,7 @@ Legacy grant tokens and API keys don't get the link. A grant token covers one pr
 | 409 | `reconnect_required` | The app was approved for reading only, so its token can't write. Reconnect it and choose Edit |
 | 409 | `last_project` | An app keeps at least one project; disconnect it instead |
 | 409 | `too_many_projects` | At most 50 projects per app |
+| 409 | `access_changed` | Another change landed at the same time and nothing was saved; reload and try again |
 | 409 | `inactive` | The connection was disconnected or expired |
 
 Removing a project also removes the connection's review permission there. Each change is audited as `oauth.scope`. Projects that don't change keep their `list_changes` checkpoints. The response's `changed` lists what this request really changed; if another tab got there first, that project is left out and not audited again.

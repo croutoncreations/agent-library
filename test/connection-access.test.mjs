@@ -101,6 +101,18 @@ test("a project another tab removed first is neither audited nor reported as cha
   } finally { sql("DROP TRIGGER test_other_tab"); }
 });
 
+test("a save undone by someone else's change says to reload, not a wrong reason", async () => {
+  const agent = await h.connectMcpAgent({ "acc-a": "write", "acc-b": "write", "acc-c": "write" });
+  const id = await idOf(agent);
+  // The other projects vanish during the save only, so its own change can't explain the refusal afterwards.
+  sql(`CREATE TRIGGER test_all_gone AFTER DELETE ON oauth_connection_projects WHEN OLD.connection_id = '${id}' AND OLD.project_id = 'acc-a' BEGIN DELETE FROM oauth_connection_projects WHERE connection_id = OLD.connection_id; END`);
+  try {
+    const r = await change(id, [{ project_id: "acc-a", access: "none" }]);
+    assert.equal(r.status, 409); assert.equal(r.body.error.code, "access_changed");
+    assert.equal((await projectsOf(agent)).length, 3, "nothing was saved");
+  } finally { sql("DROP TRIGGER test_all_gone"); }
+});
+
 test("a live connection stays listed however many newer ones were disconnected", async () => {
   const id = await idOf(await h.connectMcpAgent({ "acc-a": "write" }));
   sql(`INSERT INTO oauth_connections (id, owner_principal_id, project_id, client_id, client_name, redirect_uri, resource, can_read, can_write, created_at, expires_at, revoked_at) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<201) SELECT 'oac_oldrevoked' || i, owner_principal_id, project_id, client_id, 'Old', redirect_uri, resource, 1, 1, '2099-01-01', expires_at, 1 FROM n, oauth_connections WHERE oauth_connections.id = '${id}'`);

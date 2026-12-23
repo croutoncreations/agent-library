@@ -1,8 +1,8 @@
 {
   "base_html_page_fixes_sha256": "c94373f26c8dc8a7a42af1722540e467896e2cf09f96048e9147cb074e1c2d42",
-  "integrated_sha256": "f7744e1ca4e10f957425d187f6e8911c4c0efbdd8fc14903efefbb9d762e0cd4",
+  "integrated_sha256": "f5933608daa9c6fbf45e97d66df767a5b3e2566608c91ff6d992a8544030ff40",
   "preserved_outside_patches_sha256": "1f7fe7e10ddf9bd2f0ccb5ac24fb9d8f0617540e36f0629e4c51b5b3965f4f04",
-  "module_sha256": "641809987ccf3f0e681b0107eec7216b8909c7c81c17417304180b74418d7b68",
+  "module_sha256": "2f05e8f66df16691d3d79488d6155ea05068381c287d9d8adb04bdd418a5fe4b",
   "patches": [
     {
       "name": "routing: the access page opens the app",
@@ -80,7 +80,7 @@
       "name": "connections: change project access",
       "module": "// src/oauth/connections.ts",
       "find_sha256": "30756d7293c0d8847ff346c9865ad6f149d0646e340df4d63b2a0abd404914b0",
-      "replace_sha256": "b02ae35846bbd69bea5d3f20fb290848c1e21628bba0b3e5122ecc215ea62999"
+      "replace_sha256": "d56e4c847228cc8080cf9f2ea119fb749a7a63857fed245a512ab9071270855d"
     },
     {
       "name": "routing: change project access",
