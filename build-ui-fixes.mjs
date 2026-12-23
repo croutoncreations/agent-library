@@ -6,9 +6,9 @@
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const sha=b=>createHash('sha256').update(b).digest('hex');
-const SERVICE='37cef7bd978948752913bd810b7af77984365f25406f9534a3f212ed76238229';
+const SERVICE='ff538f1f74de0fc425b6091f113b9e3670e60d18f10fcdc5d8fbb5598b665406';
 const input=readFileSync('src/index.js','utf8');
-if(sha(input)!==SERVICE)throw Error('Input is not the service-fixes bundle 37cef7bd; run build-service-fixes.mjs first');
+if(sha(input)!==SERVICE)throw Error('Input is not the service-fixes bundle ff538f1f; run build-service-fixes.mjs first');
 const once=(s,needle,what,from=0)=>{const i=s.indexOf(needle,from);if(i<0||s.indexOf(needle,i+1)>=0)throw Error('Expected exactly one '+what);return i;};
 const start=once(input,'// src/home.ts\n','home module start');
 const end=once(input,'\n// src/pwa-icons.ts\n','ui module end')+1;

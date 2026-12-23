@@ -8877,7 +8877,7 @@ var WEB_ROUTE, projectWebUrl, artifactWebUrl, previewWebUrl, WEB_URL_DESCRIPTION
 var init_links = __esm({
   "src/links.ts"() {
     "use strict";
-    WEB_ROUTE = /^\/p\/([^/]+)(?:\/a\/([^/]+)(?:\/(preview|edit))?)?\/?$/;
+    WEB_ROUTE = /^\/(?:p\/([^/]+)(?:\/a\/([^/]+)(?:\/(preview|edit))?)?|connections\/[A-Za-z0-9_-]+)\/?$/;
     __name(appOrigin, "appOrigin");
     projectWebUrl = /* @__PURE__ */ __name((origin, projectId) => `${origin}/p/${encodeURIComponent(projectId)}`, "projectWebUrl");
     artifactWebUrl = /* @__PURE__ */ __name((origin, projectId, artifactId) => `${projectWebUrl(origin, projectId)}/a/${encodeURIComponent(artifactId)}`, "artifactWebUrl");
@@ -8979,7 +8979,7 @@ async function handleOAuthMcp(req, env, ctx) {
         protocolVersion: SUPPORTED.includes(want) ? want : SUPPORTED[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "agent-library", title: "Agent Library", version: "0.3.0" },
-        instructions: conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. Call list_projects first; pass project_id when more than one project is connected. Read before editing; saves need expected_revision and a fresh idempotency_key. Every change is kept as a version the owner reviews in History: whenever a tool has a change_note field, always set it to one line on why. In Markdown, a ```mermaid fenced block is shown to readers as a diagram (Mermaid syntax; the source stays readable if it fails)."
+        instructions: conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. If a project is missing or read-only, give the user manage_access_url from the error or from list_projects: the owner can allow it there, then you retry. Call list_projects first; pass project_id when more than one project is connected. Read before editing; saves need expected_revision and a fresh idempotency_key. Every change is kept as a version the owner reviews in History: whenever a tool has a change_note field, always set it to one line on why. In Markdown, a ```mermaid fenced block is shown to readers as a diagram (Mermaid syntax; the source stays readable if it fails)."
       }));
     }
     case "ping":
@@ -9000,11 +9000,11 @@ async function handleOAuthMcp(req, env, ctx) {
       const allowed = new Set(Object.keys(tool.inputSchema.properties));
       for (const k of Object.keys(args)) if (!allowed.has(k)) return reply(rpcErr(msg.id, -32602, `Unknown argument ${k}`));
       if (tool.name === "connection_info") {
-        const result = connectionInfo("oauth", conn.id, conn.client_name, conn.projects.map((p) => ({ ...p, can_write: projectWrite(p) })), conn.expires_at, conn.last_used_at, { files: conn.file_access === 1 });
+        const result = connectionInfo("oauth", conn.id, conn.client_name, conn.projects.map((p) => ({ ...p, can_write: projectWrite(p) })), conn.expires_at, conn.last_used_at, { files: conn.file_access === 1, manage_access_url: manageAccessUrl(env, conn.id), next_action: "Compare this connection ID in Connections. If a project is missing or read-only, give the user manage_access_url: the owner can change access there without reconnecting, unless that page says so." });
         return reply(rpc(msg.id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false }));
       }
       if (tool.name === "list_projects") {
-        const result = withWebUrls("list_projects", args, void 0, { projects: conn.projects.map((p) => ({ id: p.id, title: p.title, can_write: projectWrite(p) })) }, appOrigin(env.APP_HOST));
+        const result = withWebUrls("list_projects", args, void 0, { projects: conn.projects.map((p) => ({ id: p.id, title: p.title, can_write: projectWrite(p) })), manage_access_url: manageAccessUrl(env, conn.id) }, appOrigin(env.APP_HOST));
         return reply(rpc(msg.id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false }));
       }
       if (tool.name === "search_artifacts") {
@@ -9013,7 +9013,7 @@ async function handleOAuthMcp(req, env, ctx) {
           return reply(rpc(msg.id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false }));
         } catch(e) {
           if (!(e instanceof HttpError)) throw e;
-          return reply(rpc(msg.id, toolError({ status: e.status, code: e.code, message: e.message })));
+          return reply(rpc(msg.id, toolError({ status: e.status, code: e.code, message: e.message, ...e.code === "not_found" ? accessHelp(env, conn.id, args.project_ids?.length === 1 ? args.project_ids[0] : void 0) : {} })));
         }
       }
       if (tool.name === "list_changes" && !args.project_id) return reply(rpc(msg.id, toolError({ status: 400, code: "project_required", message: "Pass one explicit project_id" })));
@@ -9021,11 +9021,11 @@ async function handleOAuthMcp(req, env, ctx) {
       if (args.project_id !== void 0) proj = conn.projects.find((p) => p.id === args.project_id);
       if (!proj) {
         const choices = conn.projects.map((p) => ({ id: p.id, title: p.title }));
-        const err2 = args.project_id === void 0 ? { status: 400, code: "project_required", message: `This connection has ${choices.length} projects; pass project_id (one of: ${choices.map((c) => c.id).join(", ")}). If your tool schema has no project_id argument, refresh this app's tools in the client.`, projects: choices } : { status: 404, code: "not_found", message: "Project not found in this connection", projects: choices };
+        const err2 = args.project_id === void 0 ? { status: 400, code: "project_required", message: `This connection has ${choices.length} projects; pass project_id (one of: ${choices.map((c) => c.id).join(", ")}). If your tool schema has no project_id argument, refresh this app's tools in the client.`, projects: choices } : { status: 404, code: "not_found", message: "Project not found in this connection", projects: choices, ...accessHelp(env, conn.id, args.project_id) };
         return reply(rpc(msg.id, toolError(err2)));
       }
       const canWrite = projectWrite(proj);
-      if (tool.write && !canWrite) return reply(rpc(msg.id, toolError({ status: 403, code: "forbidden", message: "This connection is read-only for this project" })));
+      if (tool.write && !canWrite) return reply(rpc(msg.id, toolError({ status: 403, code: "forbidden", message: "This connection is read-only for this project", ...accessHelp(env, conn.id, proj.id) })));
       const { project_id: _omit, ...toolArgs } = args;
       const sctx = {
         env,
@@ -9088,7 +9088,7 @@ var init_mcp = __esm({
       {
         name: "list_projects",
         title: "List projects",
-        description: "List the projects this connection can access, with whether each allows editing.",
+        description: "List the projects this connection can access, with whether each allows editing. manage_access_url is where the owner can add projects or allow editing.",
         inputSchema: S({}, []),
         annotations: RO,
         write: false,
@@ -9567,7 +9567,7 @@ function ftToolsFor(env, conn) {
   return out2;
 }
 __name(ftToolsFor, "ftToolsFor");
-var FT_INSTRUCTIONS = "Agent Library: documents (Markdown, HTML, JSON, CSV) and files (images, PDFs, video) in owner-approved projects. Call list_projects first; pass project_id when more than one project is connected. Read before editing; saves need expected_revision and a fresh idempotency_key. read_file returns images inline and a short-lived download_url for any file. To add a file or a new version: upload_file (bytes as base64, up to 2 MiB), or upload_begin, HTTP PUT the bytes to put_url, then upload_finish. Every change is kept as a version the owner reviews in History: whenever a tool has a change_note field, always set it to one line on why. In Markdown, a ```mermaid fenced block is shown to readers as a diagram (Mermaid syntax; the source stays readable if it fails).";
+var FT_INSTRUCTIONS = "Agent Library: documents (Markdown, HTML, JSON, CSV) and files (images, PDFs, video) in owner-approved projects. If a project is missing or read-only, give the user manage_access_url from the error or from list_projects: the owner can allow it there, then you retry. Call list_projects first; pass project_id when more than one project is connected. Read before editing; saves need expected_revision and a fresh idempotency_key. read_file returns images inline and a short-lived download_url for any file. To add a file or a new version: upload_file (bytes as base64, up to 2 MiB), or upload_begin, HTTP PUT the bytes to put_url, then upload_finish. Every change is kept as a version the owner reviews in History: whenever a tool has a change_note field, always set it to one line on why. In Markdown, a ```mermaid fenced block is shown to readers as a diagram (Mermaid syntax; the source stays readable if it fails).";
 // GET/HEAD /files/d/<token> (download one revision) and PUT /files/u/<token> (bytes of one upload), on the MCP host.
 async function handleFileTransfer(req, env, url) {
   const requestId = randomId("req", 9);
@@ -12067,9 +12067,9 @@ async function listAccess(ctx) {
   requireHuman(ctx);
   const me2 = ctx.principal.id;
   const conns = await ctx.env.DB.prepare(
-    `SELECT id, client_name, client_id, redirect_uri, created_at, expires_at, revoked_at, last_used_at, file_access
-     FROM oauth_connections WHERE owner_principal_id = ? ORDER BY created_at DESC LIMIT 200`
-  ).bind(me2).all();
+    `SELECT id, client_name, client_id, redirect_uri, can_write, created_at, expires_at, revoked_at, last_used_at, file_access
+     FROM oauth_connections WHERE owner_principal_id = ? ORDER BY (revoked_at IS NULL AND expires_at > ?) DESC, created_at DESC LIMIT 200`
+  ).bind(me2, nowMs()).all();
   const cps = await ctx.env.DB.prepare(
     `SELECT cp.connection_id, cp.project_id, cp.can_write, p.title FROM oauth_connection_projects cp
      JOIN oauth_connections c ON c.id = cp.connection_id JOIN projects p ON p.id = cp.project_id
@@ -12095,6 +12095,7 @@ async function listAccess(ctx) {
       redirect_host: safeHost(c.redirect_uri),
       projects: byConn.get(c.id) ?? [],
       files: c.file_access === 1,
+      can_edit: c.can_write === 1,
       status: c.revoked_at !== null ? "revoked" : c.expires_at <= now ? "expired" : "active",
       used: c.last_used_at !== null,
       created_at: c.created_at,
@@ -12114,6 +12115,89 @@ async function listAccess(ctx) {
   };
 }
 __name(listAccess, "listAccess");
+// Owner-approved project access for a live OAuth (MCP) connection (docs/connection-access.md).
+// Changes are a delta, not a replacement list: projects the owner did not touch keep their rows (and their
+// list_changes cursors), and two open tabs cannot undo each other.
+const CA_MAX_CHANGES = 100;
+// The owner's page for one connection. It grants nothing: the owner signs in, chooses and confirms. A project ID the
+// caller sent is echoed only if it could be one, whether or not it exists, so the link never confirms a hidden project.
+function manageAccessUrl(env, connectionId, projectId) {
+  const origin = appOrigin(env.APP_HOST);
+  if (!origin) return null;
+  const hint = typeof projectId === "string" && /^[A-Za-z0-9_-]{3,64}$/.test(projectId) ? "?project=" + projectId : "";
+  return `${origin}/connections/${encodeURIComponent(connectionId)}${hint}`;
+}
+function accessHelp(env, connectionId, projectId) {
+  const url = manageAccessUrl(env, connectionId, projectId);
+  return url ? { manage_access_url: url, next_action: "If the user expects you to have this access, give them manage_access_url. Only the library owner can allow it there, after signing in; the link itself grants nothing. Once they say it is done, retry the same call; no reconnect is needed unless that page says so. The project may also not exist: check the ID with the user." } : {};
+}
+const caAccess = (canWrite) => canWrite ? "read_write" : "read";
+function caChanges(raw) {
+  const bad = (m) => new HttpError(400, "invalid_input", m);
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > CA_MAX_CHANGES) throw bad(`changes must list 1-${CA_MAX_CHANGES} projects`);
+  const seen = new Set();
+  return raw.map((c) => {
+    const project_id = str(c?.project_id, "project_id", 64);
+    if (seen.has(project_id)) throw bad("Duplicate project in changes");
+    seen.add(project_id);
+    if (!["none", "read", "read_write"].includes(c.access)) throw bad("access must be none, read or read_write");
+    return { project_id, access: c.access };
+  });
+}
+// Runs inside the write batch: malformed JSON fails the statement, which rolls the whole batch back. So a save can
+// never leave a connection with no projects (or too many), and never lands on one that was just disconnected.
+const CA_GUARD_SQL = `SELECT json(CASE WHEN (SELECT COUNT(*) FROM oauth_connection_projects WHERE connection_id = ?1) BETWEEN 1 AND ?2
+  AND EXISTS (SELECT 1 FROM oauth_connections WHERE id = ?1 AND revoked_at IS NULL AND expires_at > ?3) THEN '1' ELSE 'connection_access_guard' END)`;
+async function changeConnectionProjects(ctx, connectionId, input) {
+  requireHuman(ctx);
+  const env = ctx.env, me = ctx.principal.id;
+  const changes = caChanges(input?.changes);
+  const conn = await env.DB.prepare("SELECT can_write, expires_at, revoked_at FROM oauth_connections WHERE id = ? AND owner_principal_id = ?").bind(connectionId, me).first();
+  if (!conn) throw new HttpError(404, "not_found", "Connection not found");
+  if (conn.revoked_at !== null || conn.expires_at <= nowMs()) throw new HttpError(409, "inactive", "This connection is disconnected or expired; reconnect from the app");
+  const owned = await env.DB.prepare("SELECT id FROM projects WHERE owner_id = ? AND id IN (SELECT value FROM json_each(?))").bind(me, JSON.stringify(changes.map((c) => c.project_id))).all();
+  if (owned.results.length !== changes.length) throw new HttpError(404, "not_found", "Project not found");
+  // The app's own token has no write scope when nothing was approved for editing, so a saved "edit" could never work.
+  if (!conn.can_write && changes.some((c) => c.access === "read_write"))
+    throw new HttpError(409, "reconnect_required", "This app was approved for reading only. Reconnect it from the app and choose Edit to let it make changes");
+  const current = new Map((await env.DB.prepare("SELECT project_id, can_write FROM oauth_connection_projects WHERE connection_id = ?").bind(connectionId).all()).results.map((r) => [r.project_id, caAccess(r.can_write)]));
+  const changed = changes.filter((c) => (current.get(c.project_id) ?? "none") !== c.access);
+  const added = changed.filter((c) => c.access !== "none" && current.get(c.project_id) !== "read_write");
+  if (added.length && input.confirm_new_access !== true)
+    throw new HttpError(409, "confirmation_required", "This change gives the app new access; confirm it explicitly", { new_access: added });
+  if (!changed.length) return { ok: true, changed: [] };
+  const at = nowIso();
+  const write = (c) => {
+    if (c.access === "none") return env.DB.prepare("DELETE FROM oauth_connection_projects WHERE connection_id = ? AND project_id = ?").bind(connectionId, c.project_id);
+    // Only confirmed new access may add a row; lowering access must not re-add a project another tab just removed.
+    if (added.includes(c)) return env.DB.prepare(`INSERT INTO oauth_connection_projects (connection_id, project_id, can_write) VALUES (?, ?, ?)
+      ON CONFLICT (connection_id, project_id) DO UPDATE SET can_write = excluded.can_write WHERE can_write <> excluded.can_write`).bind(connectionId, c.project_id, c.access === "read_write" ? 1 : 0);
+    return env.DB.prepare("UPDATE oauth_connection_projects SET can_write = 0 WHERE connection_id = ? AND project_id = ? AND can_write = 1").bind(connectionId, c.project_id);
+  };
+  // Another tab may have changed a row since it was read above. changes() is about the write just before it, so only
+  // changes this request really made are audited (and reported: the audit row count says which).
+  const audit = (c) => env.DB.prepare(`INSERT INTO audits (at, actor_id, project_id, action, object_id, result, request_id)
+    SELECT ?, ?, ?, 'oauth.scope', ?, ?, ? WHERE changes() = 1`).bind(at, me, c.project_id, connectionId, "ok:" + c.access, ctx.requestId);
+  const removed = changed.filter((c) => c.access === "none").map((c) => c.project_id);
+  let res;
+  try {
+    res = await env.DB.batch([
+      ...changed.flatMap((c) => [write(c), audit(c)]),
+      env.DB.prepare("DELETE FROM review_grants WHERE path_kind = 'oauth' AND path_id = ? AND project_id IN (SELECT value FROM json_each(?))").bind(connectionId, JSON.stringify(removed)),
+      env.DB.prepare(CA_GUARD_SQL).bind(connectionId, MAX_CONN_PROJECTS, nowMs())
+    ]);
+  } catch (e) {
+    if (!/malformed JSON/i.test(String(e))) throw e;
+    // Nothing was saved. Say which rule stopped it, from the current rows.
+    const now = await env.DB.prepare("SELECT revoked_at, expires_at, (SELECT json_group_array(project_id) FROM oauth_connection_projects WHERE connection_id = oc.id) AS ids FROM oauth_connections oc WHERE id = ?").bind(connectionId).first();
+    if (now.revoked_at !== null || now.expires_at <= nowMs()) throw new HttpError(409, "inactive", "This connection is disconnected or expired; reconnect from the app");
+    const ids = new Set(JSON.parse(now.ids));
+    for (const c of changed) if (c.access === "none") ids.delete(c.project_id); else if (added.includes(c)) ids.add(c.project_id);
+    if (ids.size > MAX_CONN_PROJECTS) throw new HttpError(409, "too_many_projects", `An app can use at most ${MAX_CONN_PROJECTS} projects`);
+    throw new HttpError(409, "last_project", "An app needs at least one project. Disconnect it instead to remove all access");
+  }
+  return { ok: true, changed: changed.filter((_, i) => res[2 * i + 1].meta.changes) };
+}
 async function revokeConnectionById(ctx, connectionId) {
   requireHuman(ctx);
   const row = await ctx.env.DB.prepare(
@@ -13599,7 +13683,7 @@ select{min-height:40px;padding:6px 10px}
 .scope-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:0 0 6px;font-size:13px;color:var(--muted)}
 .scope-count{font-size:12.5px}
 .scope{display:flex;flex-direction:column;border:1px solid var(--line2);border-radius:var(--r2);max-height:min(420px,60vh);overflow-y:auto;overscroll-behavior:contain}
-.scope label.scope-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0;padding:6px 6px 6px 12px;border:0;border-bottom:1px solid var(--line);color:var(--fg);font-size:14px;min-height:48px;box-sizing:border-box}
+.scope label.scope-row{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0;padding:6px 6px 6px 12px;border:0;border-bottom:1px solid var(--line);color:var(--fg);font-size:14px;min-height:48px;box-sizing:border-box}
 .scope label.scope-row:last-child{border-bottom:0}
 .scope label.scope-row:hover{background:var(--sunk)}
 .scope label.scope-row.on{background:color-mix(in srgb,var(--accent) 9%,transparent)}
@@ -13859,6 +13943,14 @@ main > .tabs,main > nav.tabs{margin:16px 0 12px}
 .conn-access{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0;padding:0}
 .conn-access li{display:inline-flex;align-items:center;gap:6px;font-size:13.5px;padding:4px 10px;border-radius:999px;background:var(--sunk);border:1px solid var(--line);overflow-wrap:anywhere;max-width:100%}
 .conn-access li b{font-weight:600}
+.access-edit{border-top:1px solid var(--line);padding-top:14px}
+.access-edit .callout{margin-bottom:10px}
+.access-changes{margin:0 0 10px}
+.scope-note{display:block;font-weight:400;color:var(--muted)}
+.scope label.scope-row.asked{box-shadow:inset 3px 0 0 var(--accent)}
+.access-host:empty{display:none}
+.share-new h2{margin-top:0;font-size:17px;text-transform:none;letter-spacing:0;color:var(--fg);overflow-wrap:anywhere}
+.share-new h2:focus{outline:none}
 .conn-foot{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--muted)}
 .callout{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:var(--r2);background:var(--accent-soft);border:1px solid var(--accent-line);font-size:14px;margin:0 0 16px}
 .callout svg{flex:none;width:18px;height:18px;margin-top:2px;stroke:var(--accent);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
@@ -14213,7 +14305,7 @@ function setCrumbs(items) {
 // ---------- primary navigation (sidebar on desktop, bottom tab bar on mobile) ----------
 var NAV = [["home", "Home", "#/", "home"], ["projects", "Projects", "#/projects", "folder"], ["connections", "Connections", "#/settings/apps", "plug", "Apps"], ["settings", "Settings", "#/settings/device", "settings"]];
 function navSection() {
-  var p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  var p = location.hash.replace(/^#\/?/, "").replace(/\?.*$/, "").split("/").filter(Boolean);
   if (p[0] === "projects" || p[0] === "p") return "projects";
   if (p[0] === "apps" || (p[0] === "settings" && ["apps", "publishing", "api-keys", "tokens"].indexOf(p[1]) >= 0)) return "connections";
   if (p[0] === "settings") return "settings";
@@ -15435,17 +15527,76 @@ async function viewHome() {
 }
 
 // ---------- projects ----------
+// "Title", or "Title (id)" when another project has the same title.
+function projectLabel(p, all) {
+  var t = p.title.trim().toLowerCase();
+  return all.some(function (x) { return x.id !== p.id && x.title.trim().toLowerCase() === t; }) ? p.title + " (" + p.id + ")" : p.title;
+}
+// After creating a project: which connected apps may use it. Nothing is preselected, and skipping shares nothing.
+function shareNewProject(project, apps, done) {
+  var msg = h("p", { class: "msg", role: "status" });
+  apps = apps.slice().sort(function (a, b) { return String(b.last_used_at || "").localeCompare(String(a.last_used_at || "")); });
+  var rows = apps.map(function (c) {
+    var sel = h("select", { "aria-label": "Access for " + c.client_name, dataset: { cid: c.id } },
+      h("option", { value: "", text: "No access" }), h("option", { value: "read", text: "Read" }), c.can_edit ? h("option", { value: "read_write", text: "Read & edit" }) : null);
+    var row = h("label", { class: "scope-row" }, h("span", { class: "scope-name" }, c.client_name,
+      h("small", { class: "scope-note", text: "Returns to " + c.redirect_host + " · " + (c.last_used_at ? "last used " + fmtDate(c.last_used_at) : "not used yet") + " · ID ends " + c.id.slice(-6) + (c.can_edit ? "" : " · read only") })), sel);
+    sel.addEventListener("change", function () { row.classList.toggle("on", !!sel.value); save.disabled = !picked().length; });
+    return row;
+  });
+  var shared = {}, later = h("button", { type: "button", class: "secondary", onclick: function () { done(); } }, "Not now");
+  function selects() { return rows.map(function (r) { return r.querySelector("select"); }); }
+  function picked() { return selects().filter(function (s) { return s.value && !shared[s.dataset.cid]; }); }
+  function busy(on) { selects().forEach(function (s) { s.disabled = on || !!shared[s.dataset.cid]; }); later.disabled = on; save.disabled = on || !picked().length; }
+  var save = h("button", { type: "button", disabled: true, onclick: async function () {
+    var ss = picked(), failed = []; showMsg(msg, ""); busy(true);
+    // One request per app; one that fails doesn't stop the others, and the page then says which did what.
+    for (var i = 0; i < ss.length; i++) {
+      var s = ss[i], c = apps.find(function (a) { return a.id === s.dataset.cid; });
+      try {
+        await api("PATCH", "/api/connections/" + enc(c.id) + "/projects", { changes: [{ project_id: project.id, access: s.value }], confirm_new_access: true });
+        shared[c.id] = true; s.parentNode.querySelector(".scope-note").textContent = "Shared";
+      } catch (err) {
+        if (err.status === 401) return; // signed out: the sign-in page is already showing
+        failed.push(c.client_name + " (ID ends " + c.id.slice(-6) + "): " + err.message);
+      }
+    }
+    var n = Object.keys(shared).length;
+    if (!failed.length) return done("Shared with " + n + (n === 1 ? " app" : " apps"));
+    if (n) later.textContent = "Open project";
+    busy(false); showMsg(msg, "Not shared with " + failed.join("; "), false, true);
+  } }, "Give access");
+  return h("section", { class: "card share-new", "aria-label": "Share the new project" },
+    h("h2", { tabindex: "-1", text: "“" + project.title + "” is ready" }),
+    h("p", { class: "muted", text: "Should any connected apps be able to use it? You can change this later in Connections." }),
+    h("div", { class: "scope-wrap" }, h("div", { class: "scope" }, rows)), msg,
+    h("div", { class: "row" }, h("span", { class: "spacer" }), later, save));
+}
 async function viewProjects() {
   var msg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
   var list = h("ul", { class: "list", "aria-label": "Projects" }), empty = h("div", { hidden: true });
   var title = h("input", { type: "text", placeholder: "Project name", required: true, maxLength: 200, "aria-label": "New project name" });
   var createBtn = h("button", { type: "submit" }, "Create project");
+  var cancelBtn = h("button", { type: "button", class: "secondary", onclick: function () { form.hidden = true; newBtn.hidden = false; newBtn.focus(); } }, "Cancel");
   var form = h("form", { class: "card row", hidden: true, "aria-label": "New project", onsubmit: async function (e) {
-    e.preventDefault(); createBtn.disabled = true; showMsg(msg, "");
+    e.preventDefault(); createBtn.disabled = cancelBtn.disabled = true; showMsg(msg, "");
     // On failure the typed name stays in the field so the owner can retry.
-    try { var r = await api("POST", "/api/projects", { title: title.value.trim() }); projectTitles[r.id] = r.title; location.hash = "#/p/" + enc(r.id); }
-    catch (err) { showErr(msg, err); createBtn.disabled = false; }
-  } }, title, createBtn, h("button", { type: "button", class: "secondary", onclick: function () { form.hidden = true; newBtn.hidden = false; newBtn.focus(); } }, "Cancel"));
+    try { var r = await api("POST", "/api/projects", { title: title.value.trim() }); projectTitles[r.id] = r.title; }
+    catch (err) { showErr(msg, err); createBtn.disabled = cancelBtn.disabled = false; return; }
+    // Apps never see a new project by themselves: offer to share it now. If connections can't load, just open it.
+    // Opening the project hides any toast (route()), so the note is shown once that is done.
+    var apps = [], open = function (note) {
+      if (!alive) return;
+      if (note) window.addEventListener("hashchange", function () { toast(note); }, { once: true });
+      location.hash = "#/p/" + enc(r.id);
+    };
+    try { apps = (await api("GET", "/api/access")).connections.filter(function (c) { return c.status === "active"; }); } catch (err2) {}
+    if (!apps.length || !alive) return open();
+    var card = shareNewProject(r, apps, open);
+    form.replaceWith(card); card.querySelector("h2").focus();
+  } }, title, createBtn, cancelBtn);
+  var alive = true;
+  S.cleanups.push(function () { alive = false; });
   var newBtn = h("button", { type: "button", onclick: function () { form.hidden = false; newBtn.hidden = true; title.focus(); } }, icon("plus"), "New project");
   shell([{ t: "Home", href: "#/" }, { t: "Projects" }], pageHead("Projects", { sub: "Each project keeps its own documents, files and access. Apps only see the projects you share with them.", actions: newBtn }), form, msg, list, empty);
   skeletonRows(list, 3);
@@ -15860,6 +16011,7 @@ function connCard(o) {
     o.accessLabel ? h("div", { class: "small muted", text: o.accessLabel }) : null,
     o.access ? (o.access.length ? h("ul", { class: "conn-access", "aria-label": "Saved project access" }, o.access.map(function (p) { return h("li", null, h("b", { text: p.title }), h("span", { text: p.access })); }))
       : h("p", { class: "small muted", text: "No projects. This connection can't open anything." })) : null,
+    o.editor || null,
     o.diagnostic || null,
     o.foot && o.foot.length ? h("div", { class: "conn-foot" }, o.foot.map(function (t) { return h("span", { text: t }); })) : null);
 }
@@ -15868,12 +16020,55 @@ function statusLabel(st) {
 }
 function accessText(a) { return a === "read+write" ? "read & edit" : "read"; }
 function statusBadge(st) { return h("span", { class: "badge" + (st === "active" ? " active" : st === "expired" ? " warnb" : ""), text: statusLabel(st) }); }
+// Change which projects a connected app can use, without reconnecting. asked: a project ID from the link an agent gave
+// the owner (/connections/<id>?project=<id>); it is only pointed out, never preselected.
+function accessEditor(c, projects, asked, saved, cancel) {
+  var msg = h("p", { class: "msg", role: "status" }), changes = h("p", { class: "access-changes small", role: "status" });
+  var hit = asked && projects.find(function (p) { return p.id === asked; });
+  // The suggested project first, then newest first: a missing project is usually a new one.
+  var order = (hit ? [hit] : []).concat(projects.filter(function (p) { return p !== hit; }).reverse());
+  var before = {}; c.projects.forEach(function (p) { before[p.id] = p.access === "read+write" ? "read_write" : "read"; });
+  var sp = scopePicker(order, c.projects.map(function (p) { return { project_id: p.id, access: before[p.id] }; }), { readOnly: !c.can_edit, asked: hit && hit.id });
+  function diff() {
+    return Array.from(sp.el.querySelectorAll("select")).map(function (s) { return { project_id: s.dataset.pid, access: s.value || "none" }; })
+      .filter(function (x) { return x.access !== (before[x.project_id] || "none"); });
+  }
+  function isNew(x) { return x.access === "read_write" || (x.access === "read" && !before[x.project_id]); }
+  function name(x) { return projectLabel(projects.find(function (p) { return p.id === x.project_id; }), projects); }
+  function busy(on) { sp.el.querySelectorAll("select").forEach(function (s) { s.disabled = on; }); back.disabled = on; save.disabled = on || !diff().length; }
+  var back = h("button", { type: "button", class: "secondary", onclick: cancel }, "Cancel");
+  function update() {
+    var d = diff(), add = d.filter(isNew), less = d.filter(function (x) { return !isNew(x); });
+    changes.textContent = [add.length ? "New access: " + add.map(function (x) { return name(x) + " (" + (x.access === "read" ? "read" : "read & edit") + ")"; }).join(", ") + "." : "",
+      less.length ? "Less access: " + less.map(function (x) { return name(x) + (x.access === "none" ? " (removed)" : " (read only)"); }).join(", ") + "." : ""].filter(Boolean).join(" ");
+    save.disabled = !d.length;
+  }
+  var save = h("button", { type: "button", class: "access-save", disabled: true, onclick: async function () {
+    var d = diff(); busy(true); showMsg(msg, "");
+    try { await api("PATCH", "/api/connections/" + enc(c.id) + "/projects", { changes: d, confirm_new_access: d.some(isNew) }); saved(); }
+    catch (err) { showErr(msg, err); busy(false); }
+  } }, "Save access");
+  sp.el.addEventListener("change", update);
+  return h("div", { class: "access-edit" },
+    hit ? h("p", { class: "callout" }, icon("plug"), h("span", null, before[hit.id] ? "This link is about " : "This link suggests giving " + c.client_name + " access to ", h("strong", { text: projectLabel(hit, projects) }), before[hit.id] ? ", which this app can already use. Change its access below if you want to." : ". Choose the access you want, then save. Nothing changes until you do."))
+      : asked ? h("p", { class: "callout" }, icon("alert"), h("span", null, "The link names a project that isn't in your library (", h("code", { text: asked }), "). If the app meant one of these, choose it.")) : null,
+    c.can_edit ? null : h("p", { class: "small muted", text: "This app was approved for reading only. To allow editing, reconnect it from the app and choose Edit." }),
+    sp.el, changes, msg,
+    h("div", { class: "row" }, h("span", { class: "spacer" }), back, save));
+}
 async function viewApps() {
+  // IDs only: anything else in a hand-made link is ignored, so it can't put its own words on this page.
+  var link = /\?connection=([A-Za-z0-9_-]+)(?:&project=([A-Za-z0-9_-]{3,64}))?(?:&|$)/.exec(location.hash);
+  var want = link && { id: link[1], project: link[2] };
+  // alive: this page is still shown. gen: the cards were not redrawn since.
+  var alive = true, gen = 0;
+  S.cleanups.push(function () { alive = false; });
   var msg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
   var conns = h("div", { "aria-busy": "true" }, h("p", { class: "muted", text: "Loading connections…" }));
   var showAll = h("input", { type: "checkbox" });
   var data = null;
   function draw() {
+    gen++;
     conns.removeAttribute("aria-busy"); conns.replaceChildren();
     var cs = data.connections.filter(function (c) { return showAll.checked || c.status === "active"; });
     if (!cs.length) conns.append(stateBox("", "plug", showAll.checked ? "No reader apps yet" : "No active reader apps",
@@ -15886,17 +16081,37 @@ async function viewApps() {
         try { await api("POST", "/api/connections/" + enc(c.id) + "/revoke", {}); toast("Disconnected " + c.client_name); load(); }
         catch (err) { showErr(msg, err); e.target.disabled = false; }
       } }, "Disconnect") : null;
-      conns.append(connCard({ name: c.client_name, sub: "Reader app · returns to " + c.redirect_host, status: statusBadge(c.status), inactive: c.status !== "active",
+      var host = h("div", { class: "access-host" });
+      var edit = c.status === "active" ? h("button", { type: "button", class: "secondary", onclick: function () { openEditor(); } }, "Projects") : null;
+      async function openEditor(asked) {
+        edit.disabled = true; var mine = gen;
+        function close() { host.replaceChildren(); edit.disabled = false; edit.focus(); }
+        try {
+          var ps = (await api("GET", "/api/projects")).projects;
+          if (!alive || mine !== gen) return;
+          host.replaceChildren(accessEditor(c, ps, asked, function () { if (alive) { toast("Access updated"); load(); } }, close));
+          if (asked) host.scrollIntoView({ block: "center" });
+          (host.querySelector(".asked select") || host.querySelector("select")).focus({ preventScroll: !!asked });
+        } catch (err) { if (alive && mine === gen) { showErr(msg, err); edit.disabled = false; } }
+      }
+      if (want && want.id === c.id && edit) { var asked = want.project; want = null; openEditor(asked); }
+      conns.append(connCard({ editor: host, name: c.client_name, sub: "Reader app · returns to " + c.redirect_host, status: statusBadge(c.status), inactive: c.status !== "active",
         diagnostic: h("div", null, rvReviewToggles("oauth", c.id, c.projects, c.status === "active"), connectionSummary("oauth", c.id, c.client_name, c.projects, c.expires_at, c.last_used_at, c.status, data.checked_at)),
         accessLabel: c.status === "active" ? "Can currently use:" : "Had access to (no longer active):",
         access: c.projects.map(function (p) { return { title: p.title, access: accessText(p.access) }; }),
         foot: [c.files === false && c.status === "active" ? "Documents only: reconnect to include files" : null, c.last_used_at ? "Last used " + fmtDate(c.last_used_at) : "Not used yet", "Connected " + fmtDate(c.created_at), c.status === "active" ? (new Date(c.expires_at).getUTCFullYear() >= 9000 ? "Until you disconnect" : "Expires " + fmtDate(c.expires_at)) : null].filter(Boolean),
-        actions: btn ? [btn] : [] }));
+        actions: btn ? [edit, btn] : [] }));
     });
+    if (link) {
+      // Used once: a reload or a later save shows the plain page.
+      link = null; history.replaceState(null, "", "#/settings/apps");
+      if (want) showMsg(msg, "That connection isn't active. It may have been disconnected or replaced; ask the app for a new link, or reconnect it.");
+      want = null;
+    }
   }
   async function load() {
-    try { data = await api("GET", "/api/access"); data.checked_at = new Date().toISOString(); draw(); }
-    catch (err) { conns.removeAttribute("aria-busy"); if (err.status === 401) return; conns.replaceChildren(stateBox("error", "alert", "Connections couldn't load", (err.status === 0 ? "You appear to be offline." : err.message) + " No access was changed.", h("button", { type: "button", class: "secondary", onclick: load }, icon("refresh"), "Try again"))); }
+    try { var got = await api("GET", "/api/access"); if (!alive) return; data = got; data.checked_at = new Date().toISOString(); draw(); }
+    catch (err) { if (!alive) return; conns.removeAttribute("aria-busy"); if (err.status === 401) return; conns.replaceChildren(stateBox("error", "alert", "Connections couldn't load", (err.status === 0 ? "You appear to be offline." : err.message) + " No access was changed.", h("button", { type: "button", class: "secondary", onclick: load }, icon("refresh"), "Try again"))); }
   }
   showAll.addEventListener("change", function () { if (data) draw(); });
   shell([{ t: "Connections" }], connHead(), connectionHelp(), settingsTabs("apps"),
@@ -16051,13 +16266,16 @@ function secretBox(box, title, secret, note) {
   box.hidden = false;
 }
 // Per-project access picker: one row per owner project, "No access" / "Read" / "Read & edit".
-function scopePicker(projects, current) {
+// opts.readOnly: don't offer editing. opts.asked: project ID to point out.
+function scopePicker(projects, current, opts) {
+  opts = opts || {};
   var rows = projects.map(function (p) {
     var cur = (current || []).find(function (c) { return c.project_id === p.id; });
     var sel = h("select", { "aria-label": "Access to " + p.title, dataset: { pid: p.id } },
-      h("option", { value: "", text: "No access" }), h("option", { value: "read", text: "Read" }), h("option", { value: "read_write", text: "Read & edit" }));
+      h("option", { value: "", text: "No access" }), h("option", { value: "read", text: "Read" }), opts.readOnly ? null : h("option", { value: "read_write", text: "Read & edit" }));
     sel.value = cur ? cur.access : "";
-    var row = h("label", { class: "scope-row" }, h("span", { class: "scope-name", text: p.title }), sel);
+    var asked = opts.asked === p.id;
+    var row = h("label", { class: "scope-row" + (asked ? " asked" : "") }, h("span", { class: "scope-name" }, projectLabel(p, projects), asked ? h("small", { class: "scope-note", text: "From the link" }) : null), sel);
     function mark() { row.classList.toggle("on", !!sel.value); summary(); }
     sel.addEventListener("change", mark);
     row.mark = mark;
@@ -18298,6 +18516,13 @@ if (/[?&](source=pwa|al_net=1)\b/.test(location.search)) history.replaceState(nu
 // Canonical deep links are paths (/p/:pid[/a/:aid], see src/links.ts) so they survive sign-in redirects.
 // Map them onto the in-app hash route before anything else (login included) so the destination is kept.
 (function adoptPathRoute() {
+  // /connections/<id>?project=<id>: the page an agent links to when it needs access (src/connection-access/service.js).
+  var c = /^\/connections\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname);
+  if (c) {
+    var want = /[?&]project=([A-Za-z0-9_-]{3,64})(?:&|$)/.exec(location.search);
+    history.replaceState(null, "", "/#/settings/apps?connection=" + c[1] + (want ? "&project=" + want[1] : ""));
+    return;
+  }
   var m = /^\/p\/([^/]+)(?:\/a\/([^/]+)(?:\/(preview|edit))?)?\/?$/.exec(location.pathname);
   if (!m) return;
   var v = m[2] && /[?&]v=([0-9]{1,9})(?:&|$)/.exec(location.search);
@@ -18649,7 +18874,13 @@ self.addEventListener("fetch", function (e) {
   var u = new URL(e.request.url);
   if (e.request.method !== "GET" || u.origin !== location.origin) return;
   var nav = e.request.mode === "navigate";
-  // Only app-shell navigations (/ and the app's /p/... deep links, the server's WEB_ROUTE) use the cached shell.
+  // Only app-shell navigations (/ and the app's /p/... deep links) use the cached shell.
+  // /connections/... is the app too, but goes to the network: it needs it anyway, and Access must see the whole address
+  // to return to it after sign-in. Its files then come from the network as well, so page and script are one version.
+  if (nav && /^\\/connections\\/[A-Za-z0-9_-]+\\/?$/.test(u.pathname)) {
+    if (e.resultingClientId) netPages[e.resultingClientId] = NET_FILES.slice();
+    return;
+  }
   // Other navigations (e.g. a PDF opened in a new tab) are never touched or cached.
   if (nav && !(u.pathname === "/" || u.pathname === "/index.html" || /^\\/p\\/([^/]+)(?:\\/a\\/([^/]+)(?:\\/(preview|edit))?)?\\/?$/.test(u.pathname))) return;
   var key = nav ? "/" : u.pathname;
@@ -19490,6 +19721,7 @@ async function route3(req, env, url, requestId) {
   if (seg[0] === "restore" && m === "POST") return json(await restoreBackup(ctx, await body(req)), 201);
   if (seg[0] === "access" && seg.length === 1 && m === "GET") return json(await listAccess(ctx));
   if (seg[0] === "connections" && seg.length === 3 && seg[2] === "revoke" && m === "POST") return json(await revokeConnectionById(ctx, str(seg[1], "connection", 80)));
+  if (seg[0] === "connections" && seg.length === 3 && seg[2] === "projects" && m === "PATCH") return json(await changeConnectionProjects(ctx, str(seg[1], "connection", 80), await body(req)));
   if (seg[0] === "api-keys") {
     if (seg.length === 1 && m === "GET") return json(await listApiKeys(ctx));
     if (seg.length === 1 && m === "POST") return json(await createApiKey(ctx, await body(req)), 201);

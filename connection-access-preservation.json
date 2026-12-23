@@ -1,0 +1,92 @@
+{
+  "base_html_page_fixes_sha256": "c94373f26c8dc8a7a42af1722540e467896e2cf09f96048e9147cb074e1c2d42",
+  "integrated_sha256": "f7744e1ca4e10f957425d187f6e8911c4c0efbdd8fc14903efefbb9d762e0cd4",
+  "preserved_outside_patches_sha256": "1f7fe7e10ddf9bd2f0ccb5ac24fb9d8f0617540e36f0629e4c51b5b3965f4f04",
+  "module_sha256": "641809987ccf3f0e681b0107eec7216b8909c7c81c17417304180b74418d7b68",
+  "patches": [
+    {
+      "name": "routing: the access page opens the app",
+      "module": "// src/links.ts",
+      "find_sha256": "0bde860f8dde7914cdd570cdf1c00956d1c668d10a6ae1cfe612dca548eb9681",
+      "replace_sha256": "76d2f3ab78e0ce99f4adf0806518ef2c9677b092b2306ae2e568b368004c2367"
+    },
+    {
+      "name": "mcp: instructions mention the access page",
+      "module": "// src/oauth/mcp.ts",
+      "find_sha256": "106ef3244345e083f9fb1a664ae18c4d9a2824d28ba35e09a1f92b4be7474fd8",
+      "replace_sha256": "422713d010091c29bfb66813f47155f1c00f828fe6fe2e04fb1b993b94091d28"
+    },
+    {
+      "name": "mcp: connection_info links the access page",
+      "module": "// src/oauth/mcp.ts",
+      "find_sha256": "e041da1a841773290da90b3766e2e6c4c2b2384b0ace1c2a883323f0849eedf4",
+      "replace_sha256": "c52855275bc95149d46a92c7a98ef094c0406764aea5d81171dc25b0fda5c658"
+    },
+    {
+      "name": "mcp: list_projects links the access page",
+      "module": "// src/oauth/mcp.ts",
+      "find_sha256": "da929d688bac586e2d36ff020f46ee4a9fdc1903bcbeff9dd67fe8a13653ce4f",
+      "replace_sha256": "41d77cdf2a678c8f7e5a0bf8b586ff872a11932d6ef0ffd8461b6dc5dbff12c2"
+    },
+    {
+      "name": "mcp: search in an unavailable project says how to ask for it",
+      "module": "// src/oauth/mcp.ts",
+      "find_sha256": "453ffb546871988732bc4acc0d0ab4eb71e2dd50272348fbe59acc8db7863f9f",
+      "replace_sha256": "26dd95321f9ce37a98b22ad6506da1a74f6289d0d5b8df78b4d39fc04b49cd91"
+    },
+    {
+      "name": "mcp: an unavailable project says how to ask for it",
+      "module": "// src/oauth/mcp.ts",
+      "find_sha256": "8ee1d70900b104ba1a8996c42c669398b50d33319fe736bcd7753d9597b0b1c4",
+      "replace_sha256": "59580811b2a48b1201c55b46b8c2500eedbf449413caee7549388d49472a00b9"
+    },
+    {
+      "name": "mcp: a read-only project says how to ask for editing",
+      "module": "// src/oauth/mcp.ts",
+      "find_sha256": "8c295ce825a469f8449e0fd1baf96f8733239353e55d208bbea5404b5d8483cd",
+      "replace_sha256": "be6804e7d7ccd36714f47560703eaa785a74820ef0dd82be20ce9080806b6609"
+    },
+    {
+      "name": "mcp: list_projects describes the access page",
+      "module": "// src/oauth/mcp.ts",
+      "find_sha256": "8396e4a3f68ef9bdab2cf285a2c6732d44d77879ce0fa76d20ac265b57e41193",
+      "replace_sha256": "04b6c7e62c13db87ed6649c9c27dd53395d8a12b7dda56962083a4fa4b7e8c8a"
+    },
+    {
+      "name": "mcp: instructions with files mention the access page",
+      "module": "// src/oauth/mcp.ts",
+      "find_sha256": "c5395cbd42823462e4c22543517a3f618291bcd4d46f9c0ea95bf242d79c5c14",
+      "replace_sha256": "d32c0876f59e2e0cb6de8882fc56c12d73079e9d7a2961b76efa6e6d0ca9c4bb"
+    },
+    {
+      "name": "access list: read whether the app was approved for editing",
+      "module": "// src/oauth/connections.ts",
+      "find_sha256": "797f22ca5b4155cb510980d8059484f15fa9027936f209ad41f4ecaecf115564",
+      "replace_sha256": "49c32224073f9657b6cc09c1c1502f1abb887b5d80fd70fc309d110e0b75ecaa"
+    },
+    {
+      "name": "access list: live connections are never cut off by disconnected ones",
+      "module": "// src/oauth/connections.ts",
+      "find_sha256": "34a274f5fea13f542b7c458ff039b675664e4cb895e5169c4a04c9e53b514390",
+      "replace_sha256": "56c62d721572a328af580db4bfa0ead9e04ca8c97c645f9fd589adaa56d20b22"
+    },
+    {
+      "name": "access list: say whether the app was approved for editing",
+      "module": "// src/oauth/connections.ts",
+      "find_sha256": "c42d286837b1ea6505c9516d8818a308cbd213bf71802139762f1050fc709da1",
+      "replace_sha256": "1627764632d8aff224138b6b2694b97a6b81551db4d2f4743082135481dbb939"
+    },
+    {
+      "name": "connections: change project access",
+      "module": "// src/oauth/connections.ts",
+      "find_sha256": "30756d7293c0d8847ff346c9865ad6f149d0646e340df4d63b2a0abd404914b0",
+      "replace_sha256": "b02ae35846bbd69bea5d3f20fb290848c1e21628bba0b3e5122ecc215ea62999"
+    },
+    {
+      "name": "routing: change project access",
+      "module": "// src/index.ts",
+      "find_sha256": "c594b37338ee3cd730f255df4cedf338d458344245ed3248e9a6ee356ffba769",
+      "replace_sha256": "03672a05623dd4ef5762f09f1805c45961f1327b2871a1be3aa5695eb6eb9612"
+    }
+  ]
+}
