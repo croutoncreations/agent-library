@@ -104,7 +104,7 @@ New migrations must be **additive and retry-safe**: `CREATE TABLE/INDEX … IF N
 Only these statements are auto-applied:
 - `CREATE TABLE/INDEX/VIEW/TRIGGER`, and retry-safe `CREATE VIRTUAL TABLE IF NOT EXISTS … USING fts5` for the derived search index;
 - `ALTER TABLE … ADD`;
-- `INSERT [OR IGNORE] INTO`.
+- `INSERT [OR IGNORE] INTO`, including `ON CONFLICT … DO NOTHING`. An upsert with `DO UPDATE` can overwrite existing rows and requires the manual process below.
 
 Anything else, such as `DROP`, `DELETE`, `UPDATE`, `REPLACE`, renames, `PRAGMA` or table rebuilds, needs:
 1. a `-- owner-approved-destructive: <who> <date> <reason>` line in the file (CI fails without it);
