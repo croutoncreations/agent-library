@@ -3492,9 +3492,14 @@ async function viewApps() {
   var msg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
   var conns = h("div", { "aria-busy": "true" }, h("p", { class: "muted", text: "Loading connections…" }));
   var showAll = h("input", { type: "checkbox" });
-  var data = null, projects = [];
+  var data = null, projects = [], refreshPending = false;
   // Editors stay open across redraws (a save redraws the list) only until the next load.
   function connActions(c, editHost) {
+    function closeEditor() {
+      editHost.hidden = true;
+      editHost.replaceChildren();
+      if (refreshPending) load(true);
+    }
     function openEditor(asked) {
       var hit = asked && projects.find(function (p) { return p.id === asked || p.path === asked; });
       // Projects of the connection's workspace that you can open; Off removes a project, and Off everywhere is allowed.
@@ -3518,7 +3523,7 @@ async function viewApps() {
               return !n || (x.access === "read+write" && n.access === "read");
             });
             var gained = next.filter(function (n) { var cur = c.projects.find(function (x) { return x.id === n.project_id; }); return !cur || (cur.access === "read" && n.access === "read_write"); });
-            if (!gained.length && !less) { editHost.hidden = true; editHost.replaceChildren(); toast("No changes"); return; }
+            if (!gained.length && !less) { closeEditor(); toast("No changes"); return; }
             if (gained.length && !confirm("Give \"" + c.display_name + "\" (returns to " + c.redirect_host + ") new access to " + gained.length + " project(s)? The app can use it immediately.")) return;
             if (less && unseen.length && !confirm("This also removes " + unseen.length + " project(s) you can't open here. Continue?")) return;
             if (!next.length && c.projects.length && !confirm("Stop sharing every project with \"" + c.display_name + "\"? It stays connected, with no projects, until you share some or disconnect it.")) return;
@@ -3527,7 +3532,7 @@ async function viewApps() {
             try { await api(less ? "PUT" : "PATCH", "/api/connections/" + enc(c.id) + "/projects", less ? { projects: next } : { add: gained }); if (alive) { toast("Projects updated"); load(); } }
             catch (err) { if (!alive || err.status === 401) return; showErr(msg, err); controls.forEach(function (x) { x.disabled = false; }); if (asked) msg.scrollIntoView({ block: "center" }); }
           } }, "Save projects"),
-          h("button", { type: "button", class: "secondary", onclick: function () { editHost.hidden = true; editHost.replaceChildren(); } }, "Cancel"))));
+          h("button", { type: "button", class: "secondary", onclick: closeEditor }, "Cancel"))));
     }
     if (want && want.id === c.id) {
       var asked = want.project; want = null;
@@ -3553,7 +3558,7 @@ async function viewApps() {
             try { await api("PATCH", "/api/connections/" + enc(c.id), { label: v }); toast("Renamed"); load(); }
             catch (err) { showErr(msg, err); ev.target.disabled = false; }
           } }, "Save name"),
-          h("button", { type: "button", class: "secondary", onclick: function () { editHost.hidden = true; editHost.replaceChildren(); } }, "Cancel")));
+          h("button", { type: "button", class: "secondary", onclick: closeEditor }, "Cancel")));
       name.focus(); name.select();
     } }, "Rename");
     // Disconnect is separate from Edit projects: it ends the app's connection entirely (the app has to connect again).
@@ -3599,11 +3604,16 @@ async function viewApps() {
   }
   // A popup can finish while the user is editing a name or access in this tab.
   async function load(background) {
-    function editing() { return background === true && conns.querySelector(".conn-editor:not([hidden])"); }
-    if (editing()) return;
+    function deferRefresh() {
+      if (background !== true || !conns.querySelector(".conn-editor:not([hidden])")) return false;
+      refreshPending = true;
+      return true;
+    }
+    if (deferRefresh()) return;
+    refreshPending = false;
     try {
       var r = await Promise.all([api("GET", "/api/access"), api("GET", "/api/projects")]);
-      if (!alive || editing()) return;
+      if (!alive || deferRefresh()) return;
       data = r[0]; data.checked_at = new Date().toISOString(); projects = r[1].projects; noteProjects(projects);
       data.connections.forEach(function (c) { c.display_name = c.display_name || c.client_name; });
       draw();

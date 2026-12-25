@@ -312,6 +312,8 @@ test("Claude setup verifies authenticated MCP use before closing a dedicated pop
     });
     assert.ok(closed, "the verified setup popup closed");
     assert.equal(page.isClosed(), false);
-    assert.equal(await page.$eval('.conn-editor input', (el) => el.value), "Work in progress");
+    assert.equal(await page.$eval(".conn-editor input", (el) => el.value), "Work in progress");
+    await page.evaluate(() => [...document.querySelectorAll(".conn-editor button")].find((b) => b.textContent === "Cancel").click());
+    await page.waitForSelector('article.conn[aria-label="Claude"]', { timeout: 5000 });
   } finally { if (!setup.isClosed()) await setup.close(); }
 });
