@@ -2669,7 +2669,16 @@ async function viewWelcome(pick) {
     var status = h("p", { class: "onb-wait", role: "status", "aria-live": "polite" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Waiting for the first save…");
     var claude = a.key === "claude" && !!d.claude_connected_at;
     var complete = claude && d.steps.first_save;
-    var heading = claude ? pageHead("Claude is connected", { eyebrow: stepLabel(), sub: claudePopup ? "Claude reached your library. This tab will close automatically." : "Claude reached your library. You can close this tab and return to Claude." })
+    // Only dismiss the dedicated setup popup. Don't offer a first-save task as the tab closes.
+    if (claude && claudePopup) {
+      var confirmation = pageHead("Claude is connected", { eyebrow: "Connection verified", sub: "Claude reached your library. This tab will close automatically." });
+      body.replaceChildren(confirmation);
+      applyRouteFocus();
+      if (window.opener) window.opener.postMessage("agent-library:claude-connected", location.origin);
+      timer = setTimeout(function () { if (alive && confirmation.isConnected) window.close(); }, 2000);
+      return;
+    }
+    var heading = claude ? pageHead("Claude is connected", { eyebrow: stepLabel(), sub: "Claude reached your library. You can close this tab and return to Claude." })
       : head(a.name + " is connected", "Now ask it to save something. Every save is kept as a version with the agent's name on it.");
     body.replaceChildren(heading,
       onbProgress(d.steps), msg,
@@ -2680,12 +2689,6 @@ async function viewWelcome(pick) {
         claude ? h("button", { type: "button", onclick: function () { finish("#/"); } }, icon("check"), "Done") : null,
         h("button", { type: "button", class: "ghost", onclick: drawAnother }, claude ? "Add another agent" : "Skip this")));
     applyRouteFocus();
-    // Only dismiss a dedicated setup popup. Never close the user's regular library tab or Claude's OAuth callback.
-    if (claude && claudePopup) {
-      window.opener.postMessage("agent-library:claude-connected", location.origin);
-      var closeTimer = setTimeout(function () { if (alive && heading.isConnected) window.close(); }, 2000);
-      S.cleanups.push(function () { clearTimeout(closeTimer); });
-    }
     if (complete) return;
     if (d.steps.first_save) return drawSaved();
     poll(function (r) { return r.steps.first_save; }, drawSaved);
@@ -3570,7 +3573,7 @@ async function viewApps() {
     cs.forEach(function (c) {
       // Actual saved access from the server; nothing here is assumed from sign-in.
       var active = c.status === "active";
-      var editHost = h("div", { class: "card", hidden: true });
+      var editHost = h("div", { class: "card conn-editor", hidden: true });
       var renamed = c.label && c.label !== c.client_name;
       var details = h("details", { class: "conn-details" }, h("summary", { text: "App details" }),
         h("p", { class: "small" }, "App reports itself as \u201C" + c.client_name + "\u201D (this name comes from the app; it isn't verified)."),
@@ -3594,18 +3597,21 @@ async function viewApps() {
       want = null;
     }
   }
-  async function load() {
+  // A popup can finish while the user is editing a name or access in this tab.
+  async function load(background) {
+    function editing() { return background === true && conns.querySelector(".conn-editor:not([hidden])"); }
+    if (editing()) return;
     try {
       var r = await Promise.all([api("GET", "/api/access"), api("GET", "/api/projects")]);
-      if (!alive) return;
+      if (!alive || editing()) return;
       data = r[0]; data.checked_at = new Date().toISOString(); projects = r[1].projects; noteProjects(projects);
       data.connections.forEach(function (c) { c.display_name = c.display_name || c.client_name; });
       draw();
     }
-    catch (err) { if (!alive) return; conns.removeAttribute("aria-busy"); if (err.status === 401) return; conns.replaceChildren(stateBox("error", "alert", "Connections couldn't load", (err.status === 0 ? "You appear to be offline." : err.message) + " No access was changed.", h("button", { type: "button", class: "secondary", onclick: load }, icon("refresh"), "Try again"))); }
+    catch (err) { if (!alive || background === true) return; conns.removeAttribute("aria-busy"); if (err.status === 401) return; conns.replaceChildren(stateBox("error", "alert", "Connections couldn't load", (err.status === 0 ? "You appear to be offline." : err.message) + " No access was changed.", h("button", { type: "button", class: "secondary", onclick: load }, icon("refresh"), "Try again"))); }
   }
   function onClaudeConnected(e) {
-    if (e.origin === location.origin && e.data === "agent-library:claude-connected" && !conns.querySelector("form")) load();
+    if (e.origin === location.origin && e.data === "agent-library:claude-connected") load(true);
   }
   window.addEventListener("message", onClaudeConnected);
   S.cleanups.push(function () { window.removeEventListener("message", onClaudeConnected); });

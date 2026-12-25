@@ -244,12 +244,12 @@ test("phone (390x844, touch): text is at least 12px and the star, checkboxes and
   assert.equal(revoked.status, 200, "the phone check's key is revoked");
 });
 
-test("touch, 390/600/760 wide: a document 8 folders deep keeps its breadcrumb clear of the account button, the page doesn't scroll sideways, and the document's name shows", { skip }, async () => {
+test("touch, phones and tablets: a document 8 folders deep keeps its breadcrumb clear of the account button, the page doesn't scroll sideways, and the document's name shows", { skip }, async () => {
   const folder = Array.from({ length: 8 }, (_, i) => `Level ${i + 1} folder`).join("/");
   const r = await owner.req("POST", "/api/projects/ppq/artifacts", { title: "Deep document", body: "deep", folder });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   try {
-    for (const width of [320, 390, 600, 760]) {
+    for (const width of [320, 390, 600, 760, 820, 1024]) {
       await page.setViewport({ ...PHONE_390, width });
       await page.goto("about:blank"); await page.goto(`${APP}/#/p/ppq/a/${r.body.artifact_id}`);
       // The folder path is filled in once the folders load.
@@ -272,7 +272,7 @@ test("touch, 390/600/760 wide: a document 8 folders deep keeps its breadcrumb cl
       // What is drawn, in order (each rendered crumb, separator and "…"): one separator between crumbs, never two.
       const shown = await page.evaluate(() => [...document.getElementById("crumbs").children].filter((e) => e.getClientRects().length).map((e) => e.textContent.trim()));
       assert.ok(!shown.some((t, i) => t === "/" && shown[i + 1] === "/"), `${width}: two separators in a row: ${JSON.stringify(shown)}`);
-      const want = width <= 480 ? "… / Level 8 folder / Deep document" : "… / Level 7 folder / Level 8 folder / Deep document";
+      const want = width <= 480 || width === 820 ? "… / Level 8 folder / Deep document" : "… / Level 7 folder / Level 8 folder / Deep document";
       assert.equal(shown.join(" "), want, `${width}: the breadcrumb reads as expected`);
       const gap = await page.$eval("#crumbs .crumb-more", (b) => ({ w: b.offsetWidth, h: b.offsetHeight }));
       assert.ok(gap.w >= 44 && gap.h >= 44, `${width}: the path button is ${gap.w}x${gap.h}`);

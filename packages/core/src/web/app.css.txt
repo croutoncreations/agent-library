@@ -73,7 +73,7 @@ body.signed-out .side{display:none}
 .col{min-width:0;display:flex;flex-direction:column}
 .top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;min-height:var(--top-h);padding:8px 24px;padding-top:calc(8px + env(safe-area-inset-top,0px));padding-right:calc(24px + env(safe-area-inset-right,0px));background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
 .top .brand{display:none;padding:0}
-.crumbs{display:flex;align-items:center;gap:6px;flex:1;min-width:0;font-size:14px;color:var(--muted)}
+.crumbs{container-type:inline-size;overflow-x:auto;display:flex;align-items:center;gap:6px;flex:1;min-width:0;font-size:14px;color:var(--muted)}
 .crumbs > a,.crumbs > span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:22rem}
 .crumbs > a{color:var(--accent);text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 45%,transparent);text-underline-offset:3px;line-height:2}
 .crumbs > a[aria-current=page]{color:var(--fg);font-weight:600}
@@ -423,13 +423,14 @@ code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anyw
  .list li.link .badge{display:none}
  .list li .ficon-sm,.list li .skel-icon{width:32px;height:32px}
 }
-/* Keep the last three links on tablets and the parent and current page on phones. */
-@media (max-width:760px){
- .crumbs{gap:4px}
+/* Fold by available space, including tablets where the sidebar takes part of the header. */
+@media (min-width:761px){#crumb-path{left:calc(var(--side-w) + 24px)}}
+@media (max-width:760px){.crumbs{gap:4px}}
+@container (max-width:680px){
  .crumbs > .crumb-more.tablet{display:inline-flex}
  .crumbs > .fold-tablet{display:none}
 }
-@media (max-width:480px){
+@container (max-width:390px){
  .crumbs > .crumb-more{display:inline-flex}
  .crumbs > .fold-phone{display:none}
 }

@@ -286,7 +286,13 @@ test("settings: own section; loading/error state for connections keeps nothing o
 });
 
 test("Claude setup verifies authenticated MCP use before closing a dedicated popup", { skip: !haveChrome }, async () => {
+  await h.connectMcpAgent({ "read-a": "read" }, { clientName: "Other reader" });
+  await page.goto(APP + "/#/settings/device");
+  await page.waitForSelector("#nav [data-nav=settings][aria-current]");
   await page.goto(APP + "/#/settings/apps");
+  await page.waitForSelector('article.conn[aria-label="Other reader"]');
+  await page.evaluate(() => [...document.querySelectorAll('article.conn[aria-label="Other reader"] button')].find((b) => b.textContent === "Rename").click());
+  await page.keyboard.type("Work in progress");
   const link = await page.waitForSelector('.connection-help a[href="#/welcome/claude"]');
   const popup = new Promise((resolve) => page.once("popup", resolve));
   await link.click();
@@ -306,5 +312,6 @@ test("Claude setup verifies authenticated MCP use before closing a dedicated pop
     });
     assert.ok(closed, "the verified setup popup closed");
     assert.equal(page.isClosed(), false);
+    assert.equal(await page.$eval('.conn-editor input', (el) => el.value), "Work in progress");
   } finally { if (!setup.isClosed()) await setup.close(); }
 });

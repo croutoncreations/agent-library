@@ -4,6 +4,7 @@
 //
 // Steps: a project exists; an agent is connected (OAuth connection or API key, live); an agent saved something (a
 // version written through an agent, the welcome document doesn't count); a second agent is connected.
+import { CLAUDE_CALLBACK } from "../oauth/callbacks.js";
 import { requireHuman } from "../auth.js";
 import { createMarkdown, createProject, getArtifact, saveMarkdown } from "../service.js";
 import { personalWorkspaceId, visibleProjects } from "../tenancy.js";
@@ -32,13 +33,13 @@ export async function onboardingProgress(env, me, row, projects) {
   // Consent creates the row before OAuth finishes. Only an authenticated MCP request proves Claude reached us.
   const counts = await env.DB.prepare(`SELECT
       (SELECT created_at FROM oauth_connections WHERE COALESCE(created_by, owner_principal_id) = ? AND revoked_at IS NULL AND expires_at > ?
-        AND redirect_uri = 'https://claude.ai/api/mcp/auth_callback' AND (last_used_at IS NOT NULL OR client_info IS NOT NULL)
+        AND redirect_uri = ? AND (last_used_at IS NOT NULL OR client_info IS NOT NULL)
         ORDER BY created_at DESC, id DESC LIMIT 1) AS claude_connected_at,
       (SELECT COUNT(*) FROM oauth_connections WHERE COALESCE(created_by, owner_principal_id) = ? AND revoked_at IS NULL AND expires_at > ?) AS oauth,
       (SELECT COUNT(*) FROM api_credentials WHERE COALESCE(created_by, owner_principal_id) = ? AND revoked_at IS NULL AND expires_at > ?) AS keys,
       (SELECT COUNT(*) FROM json_each(?)) AS projects,
       (SELECT COUNT(*) FROM (SELECT 1 FROM revisions WHERE project_id IN (SELECT value FROM json_each(?)) AND via_kind IN ('oauth','api_key','publisher','grant') AND artifact_id <> ? LIMIT 1)) AS agent_saves`)
-    .bind(me, now, me, now, me, now, visible, visible, welcome).first();
+    .bind(me, now, CLAUDE_CALLBACK, me, now, me, now, visible, visible, welcome).first();
   // The newest document an agent saved (for "Claude saved … Open it").
   const last = counts.agent_saves ? await env.DB.prepare(`SELECT r.project_id, r.artifact_id, r.via_label, a.title FROM revisions r JOIN artifacts a ON a.id = r.artifact_id
       WHERE r.project_id IN (SELECT value FROM json_each(?)) AND r.via_kind IN ('oauth','api_key','publisher','grant') AND r.artifact_id <> ? AND a.trashed_at IS NULL ORDER BY r.created_at DESC LIMIT 1`).bind(visible, welcome).first() : null;
