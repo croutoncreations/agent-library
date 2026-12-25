@@ -95,6 +95,24 @@ The generator works offline. It validates the fields (it rejects unknown keys, s
 
 It refuses to overwrite an existing output directory. For upgrades, use `--out dist/self-host-NEXT`.
 
+### Changing storage limits
+
+`.self-host.json` has no fields for the storage limits, and the generator rejects extra keys such as `PROJECT_ARTIFACT_LIMIT`. To change a limit, add it to `vars` in the generated `dist/self-host/wrangler.json`, as a string, next to the values already there:
+
+```json
+"vars": {
+  "PROJECT_ARTIFACT_LIMIT": "5000",
+  "PROJECT_BINARY_BYTES": "524288000"
+}
+```
+
+| Var | Sets | Default |
+|---|---|---|
+| `PROJECT_ARTIFACT_LIMIT` | documents per project, 1 to 10,000 | 1000 |
+| `PROJECT_BINARY_BYTES` | bytes of binary files per project, digits only, up to 12 of them (the example is 500 MiB) | 104857600 (100 MiB) |
+
+A value in any other format is ignored and the default applies. The change takes effect when you deploy. The generator doesn't copy hand-added vars, so **add them again every time you regenerate the config**, for example during an [upgrade](operations.md#upgrade).
+
 Optional local check (no account access):
 
 ```sh
