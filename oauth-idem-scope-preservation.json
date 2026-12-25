@@ -1,6 +1,6 @@
 {
   "base_connection_access_sha256": "b822ec92f435a34d1831a2cab993ac90b260052eb66194a65bab5d54f76d76ee",
-  "integrated_sha256": "278bc9b7e347f7e322f444862c2c866935609e5658cbc0245f9d2e6f8c6d514c",
+  "integrated_sha256": "ca29dc5faace832013f6f64336b60055f3d9915009ecd8eae46931c4c2233997",
   "preserved_outside_patches_sha256": "e3ad57d6e8dae2d0522454108a4ec1d8ece47141208a9c3919b78cba8825551e",
   "patches": [
     {
@@ -19,13 +19,13 @@
       "name": "service: isolate OAuth retries and recognize pre-upgrade writes",
       "module": "// src/service.ts",
       "find_sha256": "ade869fd4be2af9d550e8f312b33373688100830c65b7fdfca9d21d0168959c8",
-      "replace_sha256": "3aee7ca6b3be373752575dc1caa0dfa70366373de60cece24deaf11501893f49"
+      "replace_sha256": "6b15ae6b8d746670435fe91313e5408cc1093e37394c423315276f2d69f34b4b"
     },
     {
       "name": "service: idemInsert writes the caller's scope",
       "module": "// src/service.ts",
       "find_sha256": "d16e9bc3872c544e3c4d47c4a425372829ac859de02997616f682294223145ce",
-      "replace_sha256": "8684969126a065e26ddcd4168cafbeec70b425081478ef8567ffdd37e80eaf83"
+      "replace_sha256": "6154d559a5c0ae5b00f5967d909464162c47606962d088b306fc21638f114974"
     },
     {
       "name": "uploads: upload begin records its key in the caller's scope",

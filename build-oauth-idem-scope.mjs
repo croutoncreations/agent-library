@@ -34,9 +34,25 @@ function idemScope(ctx) {
   if (typeof ctx.grant?.id !== "string" || !ctx.grant.id.startsWith("oac_")) throw new Error("OAuth context without its connection id");
   return "oap_" + ctx.grant.id.slice(4);
 }
-// Distinguish new browser writes from untagged records in the old shared namespace.
-function idemDigest(ctx, i) {
-  return ctx.principal.kind === "human" && !ctx.oauthConnection ? "browser:" + i.digest : i.digest;
+// The old owner namespace also contains browser writes. Only treat a matching record as
+// independent when server-recorded provenance identifies a browser revision. Never replay
+// an owner response to an OAuth caller, even if the revision has since been removed.
+async function ambiguousOwnerWrite(ctx, i) {
+  const prior = await db(ctx).prepare(
+    "SELECT json_extract(response, '$.artifact_id') AS artifact, json_extract(response, '$.revision_id') AS revision, json_extract(response, '$.meta_version') AS meta FROM idempotency WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ? AND digest = ?"
+  ).bind(ctx.principal.id, i.projectId, i.op, i.key, i.digest).first();
+  if (!prior) return false;
+  if (prior.artifact && prior.revision) {
+    return !await db(ctx).prepare(
+      "SELECT 1 AS ok FROM revisions WHERE project_id = ? AND artifact_id = ? AND id = ? AND via_kind = 'browser'"
+    ).bind(i.projectId, prior.artifact, prior.revision).first();
+  }
+  if (prior.artifact && prior.meta) {
+    return !await db(ctx).prepare(
+      "SELECT 1 AS ok FROM meta_versions WHERE project_id = ? AND artifact_id = ? AND version = ? AND via_kind = 'browser'"
+    ).bind(i.projectId, prior.artifact, prior.meta).first();
+  }
+  return true;
 }
 async function idemLookup(ctx, i) {
   const scope = idemScope(ctx);
@@ -44,18 +60,15 @@ async function idemLookup(ctx, i) {
     "SELECT digest, status, response FROM idempotency WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ?"
   ).bind(scope, i.projectId, i.op, i.key).first();
   if (!row) {
-    // Old records have no connection ID. Never return their response or repeat a possible write.
-    if (ctx.oauthConnection && scope !== ctx.principal.id && await db(ctx).prepare(
-      "SELECT 1 AS found FROM idempotency WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ? AND digest = ?"
-    ).bind(ctx.principal.id, i.projectId, i.op, i.key, i.digest).first())
+    if (ctx.oauthConnection && scope !== ctx.principal.id && await ambiguousOwnerWrite(ctx, i))
       throw new HttpError(409, "idempotency_scope_changed", "This request may have completed before an upgrade. Check the result before trying a new key.");
     return null;
   }
-  if (row.digest !== i.digest && row.digest !== idemDigest(ctx, i))
+  if (row.digest !== i.digest)
 `],
   ['service: idemInsert writes the caller\'s scope', '// src/service.ts',
     '  ).bind(ctx.principal.id, i.projectId, i.op, i.key, i.digest, status, JSON.stringify(body2), nowIso(), ...gateParams);',
-    '  ).bind(idemScope(ctx), i.projectId, i.op, i.key, idemDigest(ctx, i), status, JSON.stringify(body2), nowIso(), ...gateParams);'],
+    '  ).bind(idemScope(ctx), i.projectId, i.op, i.key, i.digest, status, JSON.stringify(body2), nowIso(), ...gateParams);'],
   ['templates: ownership gate reads the row idemInsert wrote', '// src/service.ts',
     '  const ownParams = [ctx.principal.id, projectId, i.op, key, JSON.stringify(result.body)];',
     '  const ownParams = [idemScope(ctx), projectId, i.op, key, JSON.stringify(result.body)];'],
