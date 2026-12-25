@@ -1,5 +1,5 @@
 // App icon integration step (run AFTER build-ui-fixes.mjs).
-// Starts from the UI-fixes bundle 260ec845 and replaces the installed-app (PWA) icons with the approved "Fold"
+// Starts from the UI-fixes bundle 7b03a347 and replaces the installed-app (PWA) icons with the approved "Fold"
 // brand mark the nav already shows (src/web/brand/app-*.png, made by scripts/design/make-app-icons.mjs).
 // Changes exactly these spans; every other byte must stay identical:
 //   1. the icon data module (// src/pwa-icons.ts), rebuilt from the committed PNGs
@@ -11,9 +11,9 @@
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const sha=b=>createHash('sha256').update(b).digest('hex');
-const UI_FIXES='79e0b907f80c2cb9b9ec252840bf965816e072b84fc063ace7bbb804c93d5de0';
+const UI_FIXES='7b03a347075b747939de63dae2c7939ab719c791a6362d14927aaad5bdab86e0';
 const input=readFileSync('src/index.js','utf8');
-if(sha(input)!==UI_FIXES)throw Error('Input is not the UI-fixes bundle 79e0b907; run build-ui-fixes.mjs first');
+if(sha(input)!==UI_FIXES)throw Error('Input is not the UI-fixes bundle 7b03a347; run build-ui-fixes.mjs first');
 const once=(s,needle,what,from=0)=>{const i=s.indexOf(needle,from);if(i<0||s.indexOf(needle,i+1)>=0)throw Error('Expected exactly one '+what);return i;};
 
 // New icon file name -> committed PNG. Old names are served the matching new image.

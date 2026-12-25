@@ -1,0 +1,14 @@
+/* diagrams (src/diagrams/browser.js): no white box; the SVG is transparent and drawn in the app palette */
+.preview figure.diagram{margin:0 0 1em;padding:0;position:relative}
+.preview .diagram-tools{display:flex;justify-content:flex-end;align-items:center;gap:4px;min-height:0}
+.preview .diagram-tools:has(> :not([hidden])){margin-bottom:4px}
+.preview .diagram-toggle{min-height:30px;padding:4px 10px;font-size:13px}
+.preview .diagram-full-btn{width:32px;height:32px;min-height:32px}
+.preview .diagram-view{overflow-x:auto;padding:4px 0;text-align:center}
+.preview img.diagram-img{display:inline-block;max-width:100%;height:auto;background:transparent;border-radius:0;cursor:zoom-in;vertical-align:top}
+.preview img.diagram-img:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.preview .diagram-status{margin:0 0 8px}
+.preview .diagram-error{font-size:14px}
+.preview .diagram-error .diagram-msg{margin:8px 0 0;padding:8px 10px;white-space:pre-wrap;font-size:13px;background:transparent;border:1px solid var(--banner-line)}
+.lightbox img.diagram-full,.lightbox img.diagram-full.small{background:var(--card);border-radius:var(--r3);padding:16px;box-sizing:border-box;image-rendering:auto}
+@media print{.preview .diagram-tools{display:none}}

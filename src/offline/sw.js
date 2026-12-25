@@ -109,7 +109,13 @@ self.addEventListener("fetch", function (e) {
   var u = new URL(e.request.url);
   if (e.request.method !== "GET" || u.origin !== location.origin) return;
   var nav = e.request.mode === "navigate";
-  // Only app-shell navigations (/ and the app's /p/... deep links, the server's WEB_ROUTE) use the cached shell.
+  // Only app-shell navigations (/ and the app's /p/... deep links) use the cached shell.
+  // /connections/... is the app too, but goes to the network: it needs it anyway, and Access must see the whole address
+  // to return to it after sign-in. Its files then come from the network as well, so page and script are one version.
+  if (nav && /^\/connections\/[A-Za-z0-9_-]+\/?$/.test(u.pathname)) {
+    if (e.resultingClientId) netPages[e.resultingClientId] = NET_FILES.slice();
+    return;
+  }
   // Other navigations (e.g. a PDF opened in a new tab) are never touched or cached.
   if (nav && !(u.pathname === "/" || u.pathname === "/index.html" || /^\/p\/([^/]+)(?:\/a\/([^/]+)(?:\/(preview|edit))?)?\/?$/.test(u.pathname))) return;
   var key = nav ? "/" : u.pathname;

@@ -248,7 +248,7 @@ function setCrumbs(items) {
 // ---------- primary navigation (sidebar on desktop, bottom tab bar on mobile) ----------
 var NAV = [["home", "Home", "#/", "home"], ["projects", "Projects", "#/projects", "folder"], ["connections", "Connections", "#/settings/apps", "plug", "Apps"], ["settings", "Settings", "#/settings/device", "settings"]];
 function navSection() {
-  var p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  var p = location.hash.replace(/^#\/?/, "").replace(/\?.*$/, "").split("/").filter(Boolean);
   if (p[0] === "projects" || p[0] === "p") return "projects";
   if (p[0] === "apps" || (p[0] === "settings" && ["apps", "publishing", "api-keys", "tokens"].indexOf(p[1]) >= 0)) return "connections";
   if (p[0] === "settings") return "settings";
@@ -492,17 +492,76 @@ async function viewHome() {
 }
 
 // ---------- projects ----------
+// "Title", or "Title (id)" when another project has the same title.
+function projectLabel(p, all) {
+  var t = p.title.trim().toLowerCase();
+  return all.some(function (x) { return x.id !== p.id && x.title.trim().toLowerCase() === t; }) ? p.title + " (" + p.id + ")" : p.title;
+}
+// After creating a project: which connected apps may use it. Nothing is preselected, and skipping shares nothing.
+function shareNewProject(project, apps, done) {
+  var msg = h("p", { class: "msg", role: "status" });
+  apps = apps.slice().sort(function (a, b) { return String(b.last_used_at || "").localeCompare(String(a.last_used_at || "")); });
+  var rows = apps.map(function (c) {
+    var sel = h("select", { "aria-label": "Access for " + c.client_name, dataset: { cid: c.id } },
+      h("option", { value: "", text: "No access" }), h("option", { value: "read", text: "Read" }), c.can_edit ? h("option", { value: "read_write", text: "Read & edit" }) : null);
+    var row = h("label", { class: "scope-row" }, h("span", { class: "scope-name" }, c.client_name,
+      h("small", { class: "scope-note", text: "Returns to " + c.redirect_host + " · " + (c.last_used_at ? "last used " + fmtDate(c.last_used_at) : "not used yet") + " · ID ends " + c.id.slice(-6) + (c.can_edit ? "" : " · read only") })), sel);
+    sel.addEventListener("change", function () { row.classList.toggle("on", !!sel.value); save.disabled = !picked().length; });
+    return row;
+  });
+  var shared = {}, later = h("button", { type: "button", class: "secondary", onclick: function () { done(); } }, "Not now");
+  function selects() { return rows.map(function (r) { return r.querySelector("select"); }); }
+  function picked() { return selects().filter(function (s) { return s.value && !shared[s.dataset.cid]; }); }
+  function busy(on) { selects().forEach(function (s) { s.disabled = on || !!shared[s.dataset.cid]; }); later.disabled = on; save.disabled = on || !picked().length; }
+  var save = h("button", { type: "button", disabled: true, onclick: async function () {
+    var ss = picked(), failed = []; showMsg(msg, ""); busy(true);
+    // One request per app; one that fails doesn't stop the others, and the page then says which did what.
+    for (var i = 0; i < ss.length; i++) {
+      var s = ss[i], c = apps.find(function (a) { return a.id === s.dataset.cid; });
+      try {
+        await api("PATCH", "/api/connections/" + enc(c.id) + "/projects", { changes: [{ project_id: project.id, access: s.value }], confirm_new_access: true });
+        shared[c.id] = true; s.parentNode.querySelector(".scope-note").textContent = "Shared";
+      } catch (err) {
+        if (err.status === 401) return; // signed out: the sign-in page is already showing
+        failed.push(c.client_name + " (ID ends " + c.id.slice(-6) + "): " + err.message);
+      }
+    }
+    var n = Object.keys(shared).length;
+    if (!failed.length) return done("Shared with " + n + (n === 1 ? " app" : " apps"));
+    if (n) later.textContent = "Open project";
+    busy(false); showMsg(msg, "Not shared with " + failed.join("; "), false, true);
+  } }, "Give access");
+  return h("section", { class: "card share-new", "aria-label": "Share the new project" },
+    h("h2", { tabindex: "-1", text: "“" + project.title + "” is ready" }),
+    h("p", { class: "muted", text: "Should any connected apps be able to use it? You can change this later in Connections." }),
+    h("div", { class: "scope-wrap" }, h("div", { class: "scope" }, rows)), msg,
+    h("div", { class: "row" }, h("span", { class: "spacer" }), later, save));
+}
 async function viewProjects() {
   var msg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
   var list = h("ul", { class: "list", "aria-label": "Projects" }), empty = h("div", { hidden: true });
   var title = h("input", { type: "text", placeholder: "Project name", required: true, maxLength: 200, "aria-label": "New project name" });
   var createBtn = h("button", { type: "submit" }, "Create project");
+  var cancelBtn = h("button", { type: "button", class: "secondary", onclick: function () { form.hidden = true; newBtn.hidden = false; newBtn.focus(); } }, "Cancel");
   var form = h("form", { class: "card row", hidden: true, "aria-label": "New project", onsubmit: async function (e) {
-    e.preventDefault(); createBtn.disabled = true; showMsg(msg, "");
+    e.preventDefault(); createBtn.disabled = cancelBtn.disabled = true; showMsg(msg, "");
     // On failure the typed name stays in the field so the owner can retry.
-    try { var r = await api("POST", "/api/projects", { title: title.value.trim() }); projectTitles[r.id] = r.title; location.hash = "#/p/" + enc(r.id); }
-    catch (err) { showErr(msg, err); createBtn.disabled = false; }
-  } }, title, createBtn, h("button", { type: "button", class: "secondary", onclick: function () { form.hidden = true; newBtn.hidden = false; newBtn.focus(); } }, "Cancel"));
+    try { var r = await api("POST", "/api/projects", { title: title.value.trim() }); projectTitles[r.id] = r.title; }
+    catch (err) { showErr(msg, err); createBtn.disabled = cancelBtn.disabled = false; return; }
+    // Apps never see a new project by themselves: offer to share it now. If connections can't load, just open it.
+    // Opening the project hides any toast (route()), so the note is shown once that is done.
+    var apps = [], open = function (note) {
+      if (!alive) return;
+      if (note) window.addEventListener("hashchange", function () { toast(note); }, { once: true });
+      location.hash = "#/p/" + enc(r.id);
+    };
+    try { apps = (await api("GET", "/api/access")).connections.filter(function (c) { return c.status === "active"; }); } catch (err2) {}
+    if (!apps.length || !alive) return open();
+    var card = shareNewProject(r, apps, open);
+    form.replaceWith(card); card.querySelector("h2").focus();
+  } }, title, createBtn, cancelBtn);
+  var alive = true;
+  S.cleanups.push(function () { alive = false; });
   var newBtn = h("button", { type: "button", onclick: function () { form.hidden = false; newBtn.hidden = true; title.focus(); } }, icon("plus"), "New project");
   shell([{ t: "Home", href: "#/" }, { t: "Projects" }], pageHead("Projects", { sub: "Each project keeps its own documents, files and access. Apps only see the projects you share with them.", actions: newBtn }), form, msg, list, empty);
   skeletonRows(list, 3);
@@ -700,7 +759,7 @@ async function viewList(pid, trash) {
     var href = "#/p/" + enc(pid) + "/a/" + enc(a.id);
     var main = h("div", { class: "grow" }, trash ? h("span", { text: a.title }) : rowLink(href, a.title), info);
     var li = h("li", trash ? null : { class: "link" }, h("span", { class: "ficon-sm", "aria-hidden": "true" }, icon(kindIcon(a))), main, h("span", { class: "badge", text: a.is_template ? "Template" : kindLabel(a) }));
-    if (trash) li.append(h("button", { type: "button", class: "secondary", onclick: async function (e) {
+    if (trash) li.append(h("button", { type: "button", class: "secondary", "aria-label": "Restore " + a.title, onclick: async function (e) {
       e.target.disabled = true;
       try { await api("PATCH", "/api/projects/" + enc(pid) + "/artifacts/" + enc(a.id), { expected_meta_version: a.meta_version, trashed: false }, { key: uuid() }); li.remove(); showMsg(msg, "Restored \"" + a.title + "\".", true); }
       catch (err) { showErr(msg, err); e.target.disabled = false; if (err.status === 409) load(true); }
@@ -902,6 +961,7 @@ function connCard(o) {
     o.accessLabel ? h("div", { class: "small muted", text: o.accessLabel }) : null,
     o.access ? (o.access.length ? h("ul", { class: "conn-access", "aria-label": "Saved project access" }, o.access.map(function (p) { return h("li", null, h("b", { text: p.title }), h("span", { text: p.access })); }))
       : h("p", { class: "small muted", text: "No projects. This connection can't open anything." })) : null,
+    o.editor || null,
     o.diagnostic || null,
     o.foot && o.foot.length ? h("div", { class: "conn-foot" }, o.foot.map(function (t) { return h("span", { text: t }); })) : null);
 }
@@ -910,35 +970,98 @@ function statusLabel(st) {
 }
 function accessText(a) { return a === "read+write" ? "read & edit" : "read"; }
 function statusBadge(st) { return h("span", { class: "badge" + (st === "active" ? " active" : st === "expired" ? " warnb" : ""), text: statusLabel(st) }); }
+// Change which projects a connected app can use, without reconnecting. asked: a project ID from the link an agent gave
+// the owner (/connections/<id>?project=<id>); it is only pointed out, never preselected.
+function accessEditor(c, projects, asked, saved, cancel) {
+  var msg = h("p", { class: "msg", role: "status" }), changes = h("p", { class: "access-changes small", role: "status" });
+  var hit = asked && projects.find(function (p) { return p.id === asked; });
+  // The suggested project first, then newest first: a missing project is usually a new one.
+  var order = (hit ? [hit] : []).concat(projects.filter(function (p) { return p !== hit; }).reverse());
+  var before = {}; c.projects.forEach(function (p) { before[p.id] = p.access === "read+write" ? "read_write" : "read"; });
+  var sp = scopePicker(order, c.projects.map(function (p) { return { project_id: p.id, access: before[p.id] }; }), { readOnly: !c.can_edit, asked: hit && hit.id });
+  function diff() {
+    return Array.from(sp.el.querySelectorAll("select")).map(function (s) { return { project_id: s.dataset.pid, access: s.value || "none" }; })
+      .filter(function (x) { return x.access !== (before[x.project_id] || "none"); });
+  }
+  function isNew(x) { return x.access === "read_write" || (x.access === "read" && !before[x.project_id]); }
+  function name(x) { return projectLabel(projects.find(function (p) { return p.id === x.project_id; }), projects); }
+  function busy(on) { sp.el.querySelectorAll("select").forEach(function (s) { s.disabled = on; }); back.disabled = on; save.disabled = on || !diff().length; }
+  var back = h("button", { type: "button", class: "secondary", onclick: cancel }, "Cancel");
+  function update() {
+    var d = diff(), add = d.filter(isNew), less = d.filter(function (x) { return !isNew(x); });
+    changes.textContent = [add.length ? "New access: " + add.map(function (x) { return name(x) + " (" + (x.access === "read" ? "read" : "read & edit") + ")"; }).join(", ") + "." : "",
+      less.length ? "Less access: " + less.map(function (x) { return name(x) + (x.access === "none" ? " (removed)" : " (read only)"); }).join(", ") + "." : ""].filter(Boolean).join(" ");
+    save.disabled = !d.length;
+  }
+  var save = h("button", { type: "button", class: "access-save", disabled: true, onclick: async function () {
+    var d = diff(); busy(true); showMsg(msg, "");
+    try { await api("PATCH", "/api/connections/" + enc(c.id) + "/projects", { changes: d, confirm_new_access: d.some(isNew) }); saved(); }
+    catch (err) { showErr(msg, err); busy(false); }
+  } }, "Save access");
+  sp.el.addEventListener("change", update);
+  return h("div", { class: "access-edit" },
+    hit ? h("p", { class: "callout" }, icon("plug"), h("span", null, before[hit.id] ? "This link is about " : "This link suggests giving " + c.client_name + " access to ", h("strong", { text: projectLabel(hit, projects) }), before[hit.id] ? ", which this app can already use. Change its access below if you want to." : ". Choose the access you want, then save. Nothing changes until you do."))
+      : asked ? h("p", { class: "callout" }, icon("alert"), h("span", null, "The link names a project that isn't in your library (", h("code", { text: asked }), "). If the app meant one of these, choose it.")) : null,
+    c.can_edit ? null : h("p", { class: "small muted", text: "This app was approved for reading only. To allow editing, reconnect it from the app and choose Edit." }),
+    sp.el, changes, msg,
+    h("div", { class: "row" }, h("span", { class: "spacer" }), back, save));
+}
 async function viewApps() {
+  // IDs only: anything else in a hand-made link is ignored, so it can't put its own words on this page.
+  var link = /\?connection=([A-Za-z0-9_-]+)(?:&project=([A-Za-z0-9_-]{3,64}))?(?:&|$)/.exec(location.hash);
+  var want = link && { id: link[1], project: link[2] };
+  // alive: this page is still shown. gen: the cards were not redrawn since.
+  var alive = true, gen = 0;
+  S.cleanups.push(function () { alive = false; });
   var msg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
   var conns = h("div", { "aria-busy": "true" }, h("p", { class: "muted", text: "Loading connections…" }));
   var showAll = h("input", { type: "checkbox" });
   var data = null;
   function draw() {
+    gen++;
     conns.removeAttribute("aria-busy"); conns.replaceChildren();
     var cs = data.connections.filter(function (c) { return showAll.checked || c.status === "active"; });
     if (!cs.length) conns.append(stateBox("", "plug", showAll.checked ? "No reader apps yet" : "No active reader apps",
       "Add Agent Library as a connector in ChatGPT, Claude or another app. You'll sign in, then choose exactly which projects it may read or edit."));
     cs.forEach(function (c) {
       // Actual saved access from the server; nothing here is assumed from sign-in.
-      var btn = c.status === "active" ? h("button", { type: "button", class: "danger", onclick: async function (e) {
+      var btn = c.status === "active" ? h("button", { type: "button", class: "danger", "aria-label": "Disconnect " + c.client_name, onclick: async function (e) {
         if (!confirm("Disconnect " + c.client_name + "? It loses access to " + c.projects.length + " project(s) immediately.")) return;
         e.target.disabled = true;
         try { await api("POST", "/api/connections/" + enc(c.id) + "/revoke", {}); toast("Disconnected " + c.client_name); load(); }
         catch (err) { showErr(msg, err); e.target.disabled = false; }
       } }, "Disconnect") : null;
-      conns.append(connCard({ name: c.client_name, sub: "Reader app · returns to " + c.redirect_host, status: statusBadge(c.status), inactive: c.status !== "active",
+      var host = h("div", { class: "access-host" });
+      var edit = c.status === "active" ? h("button", { type: "button", class: "secondary", "aria-label": "Projects for " + c.client_name, onclick: function () { openEditor(); } }, "Projects") : null;
+      async function openEditor(asked) {
+        edit.disabled = true; var mine = gen;
+        function close() { host.replaceChildren(); edit.disabled = false; edit.focus(); }
+        try {
+          var ps = (await api("GET", "/api/projects")).projects;
+          if (!alive || mine !== gen) return;
+          host.replaceChildren(accessEditor(c, ps, asked, function () { if (alive) { toast("Access updated"); load(); } }, close));
+          if (asked) host.scrollIntoView({ block: "center" });
+          (host.querySelector(".asked select") || host.querySelector("select")).focus({ preventScroll: !!asked });
+        } catch (err) { if (alive && mine === gen) { showErr(msg, err); edit.disabled = false; } }
+      }
+      if (want && want.id === c.id && edit) { var asked = want.project; want = null; openEditor(asked); }
+      conns.append(connCard({ editor: host, name: c.client_name, sub: "Reader app · returns to " + c.redirect_host, status: statusBadge(c.status), inactive: c.status !== "active",
         diagnostic: connectionSummary("oauth", c.id, c.client_name, c.projects, c.expires_at, c.last_used_at, c.status, data.checked_at),
         accessLabel: c.status === "active" ? "Can currently use:" : "Had access to (no longer active):",
         access: c.projects.map(function (p) { return { title: p.title, access: accessText(p.access) }; }),
         foot: [c.files === false && c.status === "active" ? "Documents only: reconnect to include files" : null, c.last_used_at ? "Last used " + fmtDate(c.last_used_at) : "Not used yet", "Connected " + fmtDate(c.created_at), c.status === "active" ? "Expires " + fmtDate(c.expires_at) : null].filter(Boolean),
-        actions: btn ? [btn] : [] }));
+        actions: btn ? [edit, btn] : [] }));
     });
+    if (link) {
+      // Used once: a reload or a later save shows the plain page.
+      link = null; history.replaceState(null, "", "#/settings/apps");
+      if (want) showMsg(msg, "That connection isn't active. It may have been disconnected or replaced; ask the app for a new link, or reconnect it.");
+      want = null;
+    }
   }
   async function load() {
-    try { data = await api("GET", "/api/access"); data.checked_at = new Date().toISOString(); draw(); }
-    catch (err) { conns.removeAttribute("aria-busy"); if (err.status === 401) return; conns.replaceChildren(stateBox("error", "alert", "Connections couldn't load", (err.status === 0 ? "You appear to be offline." : err.message) + " No access was changed.", h("button", { type: "button", class: "secondary", onclick: load }, icon("refresh"), "Try again"))); }
+    try { var got = await api("GET", "/api/access"); if (!alive) return; data = got; data.checked_at = new Date().toISOString(); draw(); }
+    catch (err) { if (!alive) return; conns.removeAttribute("aria-busy"); if (err.status === 401) return; conns.replaceChildren(stateBox("error", "alert", "Connections couldn't load", (err.status === 0 ? "You appear to be offline." : err.message) + " No access was changed.", h("button", { type: "button", class: "secondary", onclick: load }, icon("refresh"), "Try again"))); }
   }
   showAll.addEventListener("change", function () { if (data) draw(); });
   shell([{ t: "Connections" }], connHead(), connectionHelp(), settingsTabs("apps"),
@@ -1023,7 +1146,7 @@ async function viewTokens() {
         h("div", { class: "grow" }, h("strong", { text: g.label }), h("small", { text: g.project_title + " (" + accessText(g.access) + ")" }),
           h("small", { class: "muted", text: "Created " + fmtDate(g.created_at) + (g.status === "active" ? " · expires " + fmtDate(g.expires_at) : "") })),
         statusBadge(g.status));
-      if (g.status === "active") li.append(h("button", { type: "button", class: "danger", onclick: async function (e) {
+      if (g.status === "active") li.append(h("button", { type: "button", class: "danger", "aria-label": "Revoke " + g.label, onclick: async function (e) {
         if (!confirm("Revoke \"" + g.label + "\"? Anything using it loses access immediately.")) return;
         e.target.disabled = true;
         try { await api("PATCH", "/api/projects/" + enc(g.project_id) + "/grants/" + enc(g.id), { revoke: true }); toast("Revoked " + g.label); load(); }
@@ -1092,13 +1215,16 @@ function secretBox(box, title, secret, note) {
   box.hidden = false;
 }
 // Per-project access picker: one row per owner project, "No access" / "Read" / "Read & edit".
-function scopePicker(projects, current) {
+// opts.readOnly: don't offer editing. opts.asked: project ID to point out.
+function scopePicker(projects, current, opts) {
+  opts = opts || {};
   var rows = projects.map(function (p) {
     var cur = (current || []).find(function (c) { return c.project_id === p.id; });
     var sel = h("select", { "aria-label": "Access to " + p.title, dataset: { pid: p.id } },
-      h("option", { value: "", text: "No access" }), h("option", { value: "read", text: "Read" }), h("option", { value: "read_write", text: "Read & edit" }));
+      h("option", { value: "", text: "No access" }), h("option", { value: "read", text: "Read" }), opts.readOnly ? null : h("option", { value: "read_write", text: "Read & edit" }));
     sel.value = cur ? cur.access : "";
-    var row = h("label", { class: "scope-row" }, h("span", { class: "scope-name", text: p.title }), sel);
+    var asked = opts.asked === p.id;
+    var row = h("label", { class: "scope-row" + (asked ? " asked" : "") }, h("span", { class: "scope-name" }, projectLabel(p, projects), asked ? h("small", { class: "scope-note", text: "From the link" }) : null), sel);
     function mark() { row.classList.toggle("on", !!sel.value); summary(); }
     sel.addEventListener("change", mark);
     row.mark = mark;
@@ -1144,7 +1270,7 @@ async function viewApiKeys() {
       if (k.status === "active") {
         var editHost = h("div", { class: "card", hidden: true });
         li.append(h("span", { class: "row" },
-          h("button", { type: "button", class: "secondary", onclick: async function (e) {
+          h("button", { type: "button", class: "secondary", "aria-label": "Replace " + k.label, onclick: async function (e) {
             var nl = lifeSelect(90);
             editHost.hidden = false;
             editHost.replaceChildren(h("p", { class: "small", text: "Create a replacement with the same projects and access. The current key keeps working until you revoke it, so you can update the app first." }),
@@ -1160,7 +1286,7 @@ async function viewApiKeys() {
                 } }, "Create replacement"),
                 h("button", { type: "button", class: "secondary", onclick: function () { editHost.hidden = true; } }, "Cancel")));
           } }, "Replace"),
-          h("button", { type: "button", class: "secondary", onclick: function () {
+          h("button", { type: "button", class: "secondary", "aria-label": "Projects for " + k.label, onclick: function () {
             var sp = scopePicker(projects, k.projects);
             editHost.hidden = false;
             editHost.replaceChildren(h("p", { class: "small", text: "Choose which projects this key can use. Adding projects gives the app new access immediately." }), sp.el,
@@ -1176,7 +1302,7 @@ async function viewApiKeys() {
                 } }, "Save access"),
                 h("button", { type: "button", class: "secondary", onclick: function () { editHost.hidden = true; } }, "Cancel")));
           } }, "Projects"),
-          h("button", { type: "button", class: "danger", onclick: async function (e) {
+          h("button", { type: "button", class: "danger", "aria-label": "Revoke " + k.label, onclick: async function (e) {
             if (!confirm("Revoke \"" + k.label + "\"? Anything using it loses access immediately.")) return;
             e.target.disabled = true;
             try { await api("POST", "/api/api-keys/" + enc(k.id) + "/revoke", {}); toast("Revoked " + k.label); load(); }
@@ -1609,13 +1735,14 @@ function openGallery(items, start) {
     cap.textContent = title; box.setAttribute("aria-label", title);
     count.textContent = (i + 1) + " / " + items.length;
     said.textContent = title + ", " + (i + 1) + " of " + items.length;
-    openLink.href = it.src;
+    // A drawn diagram is a blob: SVG made by this page; it is only ever shown as an image, never opened as a document.
+    openLink.href = it.src; openLink.hidden = !!it.noOpen;
     // blob: URLs (offline copies) are downloaded as they are; server URLs ask for an attachment.
-    dlLink.href = /^blob:/.test(it.src) ? it.src : downloadUrl(it.src); dlLink.setAttribute("download", it.title || (it.type === "video" ? "video.mp4" : "image.png"));
+    dlLink.href = /^blob:/.test(it.src) ? it.src : downloadUrl(it.src); dlLink.setAttribute("download", it.download || it.title || (it.type === "video" ? "video.mp4" : "image.png"));
     if (it.type === "video") el = h("video", { src: it.src, controls: true, playsInline: true, preload: "metadata" });
     else {
       // Fill the viewport (contain); crisp scaling for tiny images. Natural size is shown in the caption.
-      el = h("img", { src: it.src, alt: title });
+      el = h("img", { src: it.src, alt: title, class: it.cls || null });
       el.addEventListener("load", function () { if (!stage.contains(el)) return; if (el.naturalWidth < 300) el.classList.add("small"); cap.textContent = title + " - " + el.naturalWidth + "x" + el.naturalHeight; });
     }
     stage.replaceChildren(el);
@@ -2257,7 +2384,7 @@ function renderMarkdownEditor(A, data, ui) {
       return;
     }
     try {
-      var r = await api("GET", A.base + "/preview?rev=" + A.rev); previewBox.innerHTML = r.html; enhanceTables(previewBox); enhanceCodeBlocks(previewBox);
+      var r = await api("GET", A.base + "/preview?rev=" + A.rev); previewBox.innerHTML = r.html; enhanceTables(previewBox); enhanceCodeBlocks(previewBox); enhanceDiagrams(previewBox);
       previewBox.querySelectorAll("video[data-artifact]").forEach(function (v) { v.preload = "metadata"; });
       wireGallery(previewBox, "img[data-artifact], video[data-artifact]");
     }
@@ -2378,7 +2505,7 @@ async function offSave(pid, aid) {
   if (d.artifact.kind === "markdown") {
     it.body = d.body;
     var pv = await api("GET", base + "/preview?rev=" + d.revision.rev, undefined, { noAuthRedirect: true });
-    it.html = pv.html; it.images = {};
+    it.html = pv.html; it.images = {}; dgWarm(pv.html);
     var doc = new DOMParser().parseFromString(pv.html, "text/html");
     var srcs = Array.from(doc.querySelectorAll("img[data-artifact]")).map(function (im) { return im.getAttribute("src"); })
       .filter(function (s, i, a) { return s && s.charAt(0) === "/" && a.indexOf(s) === i; });
@@ -2524,13 +2651,13 @@ async function viewOfflineItem(pid, aid, tab) {
   var info = h("p", { class: "muted small", text: "Saved copy · rev " + it.rev + " · " + offAge(it.saved_at) + " · " + fmtBytes(it.size) });
   var body = h("div");
   if (it.kind === "markdown") {
-    var pv = h("div", { class: "preview" }); pv.innerHTML = it.html || ""; enhanceTables(pv); enhanceCodeBlocks(pv); // server-sanitized HTML saved while online
-    pv.querySelectorAll("img").forEach(function (im) {
+    var pv = h("div", { class: "preview" }); pv.innerHTML = it.html || ""; enhanceTables(pv); enhanceCodeBlocks(pv); enhanceDiagrams(pv); // server-sanitized HTML saved while online
+    pv.querySelectorAll("img:not(.diagram-img)").forEach(function (im) {
       var src = im.getAttribute("src"), b = it.images && it.images[src];
       if (b) im.src = blobUrl(b);
       else { im.replaceWith(h("span", { class: "muted small", text: "[image not saved offline]" })); }
     });
-    wireGallery(pv, "img"); // videos need the network, so the offline gallery holds the saved images only
+    wireGallery(pv, "img:not(.diagram-img)"); // videos need the network, so the offline gallery holds the saved images only
     var raw = h("pre", { class: "raw", text: it.body || "" });
     var tabs = tabList("Saved copy views");
     var sel = tab === "raw" ? "raw" : "preview";
@@ -2793,6 +2920,13 @@ if (/[?&]source=pwa\b/.test(location.search)) history.replaceState(null, "", loc
 // Canonical deep links are paths (/p/:pid[/a/:aid], see src/links.ts) so they survive sign-in redirects.
 // Map them onto the in-app hash route before anything else (login included) so the destination is kept.
 (function adoptPathRoute() {
+  // /connections/<id>?project=<id>: the page an agent links to when it needs access (src/connection-access/service.js).
+  var c = /^\/connections\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname);
+  if (c) {
+    var want = /[?&]project=([A-Za-z0-9_-]{3,64})(?:&|$)/.exec(location.search);
+    history.replaceState(null, "", "/#/settings/apps?connection=" + c[1] + (want ? "&project=" + want[1] : ""));
+    return;
+  }
   var m = /^\/p\/([^/]+)(?:\/a\/([^/]+)(?:\/(preview|edit))?)?\/?$/.exec(location.pathname);
   if (!m) return;
   history.replaceState(null, "", "/#/p/" + m[1] + (m[2] ? "/a/" + m[2] + (m[3] ? "/" + m[3] : "") : ""));
