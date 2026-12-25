@@ -5,7 +5,7 @@ import { provenance } from "../history/service.js";
 import { appOrigin, artifactWebUrl, previewWebUrl } from "../links.js";
 import { renderMarkdown } from "../markdown.js";
 import { rtReadAuthzSql } from "../reads/service.js";
-import { audit, db, folderCheck, idemInsert, idemLookup, mdBody, runBatch } from "../service.js";
+import { audit, db, folderCheck, idemInsert, idemLookup, idemScope, mdBody, runBatch } from "../service.js";
 import { HttpError, idemKey, int, nowIso, randomId, sha256Hex, str } from "../util.js";
 import { explainLimit, projectLimitGuard } from "../limits.js";
 import { rvCreateNew, rvNewGated } from "../review/service.js";
@@ -102,7 +102,7 @@ async function tplCopy(ctx, projectId, input, key, definition = false) {
     ...tplLinks(ctx, projectId, id), source_artifact_id: sourceId, source_revision: revision,
     ...definition ? { is_template: true } : { source_template_id: sourceId, source_template_revision: revision, date } } };
   const ownGate = "EXISTS (SELECT 1 FROM idempotency WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ? AND response = ?)";
-  const ownParams = [ctx.principal.id, projectId, i.op, key, JSON.stringify(result.body)];
+  const ownParams = [idemScope(ctx), projectId, i.op, key, JSON.stringify(result.body)];
   const created = "EXISTS (SELECT 1 FROM artifacts WHERE id = ?)";
   const bodyKey = await stageTextWrite(ctx.env, projectId, id, rid, body);
   const out = await commitTextWrites(ctx.env, [bodyKey], (guarded) => runBatch(ctx, guarded([

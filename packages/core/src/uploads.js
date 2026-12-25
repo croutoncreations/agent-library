@@ -4,7 +4,7 @@ import { PUT_MARGIN_MS, reconcileUploads } from "./cleanup.js";
 import { CONTENT_TYPE, MEASUREMENTS, checkFile, spreadsheetSafeCsv } from "./formats.js";
 import { __name } from "./runtime.js";
 import { FILE_BYTES_CEILING, explainLimit, fileTooLarge, guardSql, projectLimitGuard } from "./limits.js";
-import { BINARY_TYPES, IMAGE_TYPES, VIDEO_TYPES, appConnectEnabled, assertWritable, audit, idemLookup, loadArtifact, mdBody, provenance, publishRevision, requireAppConnect, servedContentType, textCreateMetadata } from "./service.js";
+import { BINARY_TYPES, IMAGE_TYPES, VIDEO_TYPES, appConnectEnabled, assertWritable, audit, idemLookup, idemScope, loadArtifact, mdBody, provenance, publishRevision, requireAppConnect, servedContentType, textCreateMetadata } from "./service.js";
 import { RV_PLACEHOLDER, rvGateUpload, rvGatedActor, rvNewCap, rvNewGated, rvResolveRev } from "./review/service.js";
 import { APP_TEXT_MAX_BYTES, TEXT_MAX_BYTES } from "./text-limits.js";
 import { FD_FOLDER_PROP, fdResolve } from "./folders.js";
@@ -185,7 +185,7 @@ async function uploadBegin(ctx, projectId, input, key, { allowText = false, allo
       WHERE (?12 = 0 OR ${quotaUsedSql(nowMs())} + ?6 <= ?12) AND EXISTS (SELECT 1 FROM artifacts WHERE id = ?3 AND project_id = ?1)
         AND ${az.sql} AND ${sg.sql}`).bind(projectId, uploadId, artifactId, ctx.principal.id, baseRev, size, sha2, mime, `staging/${projectId}/${uploadId}`, expires, nowIso(), kind ? 0 : limits.projectBinaryBytes, finalKeyFor(projectId, artifactId), note, ...az.params, ...sg.params),
     db2(ctx).prepare(`INSERT INTO idempotency (principal_id, project_id, op, key, digest, status, response, created_at)
-      SELECT ?, ?, ?, ?, ?, 201, ?, ? WHERE ${gate}`).bind(ctx.principal.id, projectId, i.op, i.key, i.digest, JSON.stringify(body2), nowIso(), uploadId),
+      SELECT ?, ?, ?, ?, ?, 201, ?, ? WHERE ${gate}`).bind(idemScope(ctx), projectId, i.op, i.key, i.digest, JSON.stringify(body2), nowIso(), uploadId),
     audit(ctx, projectId, "upload.begin", artifactId, baseRev, "ok", gate, [uploadId])
   );
   // Title and folder of a gated new document, held until upload_finish turns the upload into its first proposal.
