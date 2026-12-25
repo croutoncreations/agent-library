@@ -95,6 +95,24 @@ The generator works offline. It validates the fields (it rejects unknown keys, s
 
 It refuses to overwrite an existing output directory. For upgrades, use `--out dist/self-host-NEXT`.
 
+### Changing storage limits
+
+`.self-host.json` has no fields for the storage limits, and the generator rejects extra keys such as `PROJECT_ARTIFACT_LIMIT`. To change a limit, add it to `vars` in the generated `dist/self-host/wrangler.json`, as a string, next to the values already there:
+
+```json
+"vars": {
+  "PROJECT_ARTIFACT_LIMIT": "5000",
+  "PROJECT_BINARY_BYTES": "524288000"
+}
+```
+
+| Var | Sets | Default |
+|---|---|---|
+| `PROJECT_ARTIFACT_LIMIT` | documents per project, 1 to 10,000 | 1000 |
+| `PROJECT_BINARY_BYTES` | bytes of binary files per project, 1 to 12 digits (the example is 500 MiB) | 104857600 (100 MiB) |
+
+Setting `PROJECT_BINARY_BYTES` to `"0"` gives the project a zero-byte binary allowance. A value outside the accepted format uses the default. The change takes effect when you deploy. The generator doesn't copy hand-added vars, so **add them again every time you regenerate the config**, for example during an [upgrade](operations.md#upgrade).
+
 Optional local check (no account access):
 
 ```sh
@@ -116,7 +134,7 @@ For a brand-new Worker, `secret put` may offer to create it first. That's expect
 
 1. Open `https://YOUR-APP-HOST` and sign in through Access. You should land in an empty library. A private window with a different email should be denied.
 2. Create a project and a Markdown document. Edit it on your phone too.
-3. Connect an agent ([agent-setup.md](agent-setup.md)): add `https://YOUR-MCP-HOST/mcp` as a remote MCP server. Approve one project read-only, ask the agent to list files, and confirm it can't write or see other projects. Then revoke it under Settings → Connections and confirm it loses access.
+3. Connect an agent ([agent-setup.md](agent-setup.md)): add `https://YOUR-MCP-HOST/mcp` as a remote MCP server. Approve one project read-only, ask the agent to list files, and confirm it can't write or see other projects. Then revoke it under Connections and confirm it loses access.
 4. Upload an image or PDF and download it again.
 
 If sign-in fails, check the Access audience, team domain, owner email, OIDC client ID, issuer and secret, and the exact `/callback` URL. Don't work around a failure by widening Access policies or disabling checks.
