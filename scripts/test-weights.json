@@ -36,6 +36,7 @@
   "oauth-browser.test.mjs": 12,
   "oauth-chatgpt.test.mjs": 17,
   "oauth-files.test.mjs": 29,
+  "oauth-idem-scope.test.mjs": 14,
   "oauth-renewal.test.mjs": 1,
   "offline-image-keyboard.test.mjs": 1,
   "offline-network.test.mjs": 275,

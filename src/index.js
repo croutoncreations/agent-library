@@ -5895,7 +5895,7 @@ async function tplCopy(ctx, projectId, input, key, definition = false) {
     ...tplLinks(ctx, projectId, id), source_artifact_id: sourceId, source_revision: revision,
     ...definition ? { is_template: true } : { source_template_id: sourceId, source_template_revision: revision, date } } };
   const ownGate = "EXISTS (SELECT 1 FROM idempotency WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ? AND response = ?)";
-  const ownParams = [ctx.principal.id, projectId, i.op, key, JSON.stringify(result.body)];
+  const ownParams = [idemScope(ctx), projectId, i.op, key, JSON.stringify(result.body)];
   const created = "EXISTS (SELECT 1 FROM artifacts WHERE id = ?)";
   const out = await runBatch(ctx, [
     idemInsert(ctx, i, 201, result.body, gate, gp),
@@ -7176,7 +7176,7 @@ async function fdUpdate(ctx, projectId, id, input, key) {
   }
   const after = await fdGet(ctx, projectId, f.id);
   const body2 = { ...fdView(after), moved_items: res[2].meta.changes ?? 0 };
-  await db(ctx).prepare("UPDATE idempotency SET response = ? WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ?").bind(JSON.stringify(body2), ctx.principal.id, projectId, i.op, key).run();
+  await db(ctx).prepare("UPDATE idempotency SET response = ? WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ?").bind(JSON.stringify(body2), idemScope(ctx), projectId, i.op, key).run();
   return { status: 200, body: body2 };
 }
 __name(fdUpdate, "fdUpdate");
@@ -7311,11 +7311,42 @@ function audit(ctx, projectId, action, objectId, rev, result, gate, gateParams =
 async function auditDenied(ctx, projectId, action, code) {
   await audit(ctx, projectId, action, null, null, "denied:" + code).run();
 }
+// Only the retry namespace changes. Authorship and authorization still use the owner.
+function idemScope(ctx) {
+  if (!ctx.oauthConnection) return ctx.principal.id;
+  if (typeof ctx.grant?.id !== "string" || !ctx.grant.id.startsWith("oac_")) throw new Error("OAuth context without its connection id");
+  return "oap_" + ctx.grant.id.slice(4);
+}
+// The old owner namespace also contains browser writes. Only treat a matching record as
+// independent when server-recorded provenance identifies a browser revision. Never replay
+// an owner response to an OAuth caller, even if the revision has since been removed.
+async function ambiguousOwnerWrite(ctx, i) {
+  const prior = await db(ctx).prepare(
+    "SELECT json_extract(response, '$.artifact_id') AS artifact, json_extract(response, '$.revision_id') AS revision, json_extract(response, '$.meta_version') AS meta FROM idempotency WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ? AND digest = ?"
+  ).bind(ctx.principal.id, i.projectId, i.op, i.key, i.digest).first();
+  if (!prior) return false;
+  if (prior.artifact && prior.revision) {
+    return !await db(ctx).prepare(
+      "SELECT 1 AS ok FROM revisions WHERE project_id = ? AND artifact_id = ? AND id = ? AND via_kind = 'browser'"
+    ).bind(i.projectId, prior.artifact, prior.revision).first();
+  }
+  if (prior.artifact && prior.meta) {
+    return !await db(ctx).prepare(
+      "SELECT 1 AS ok FROM meta_versions WHERE project_id = ? AND artifact_id = ? AND version = ? AND via_kind = 'browser'"
+    ).bind(i.projectId, prior.artifact, prior.meta).first();
+  }
+  return true;
+}
 async function idemLookup(ctx, i) {
+  const scope = idemScope(ctx);
   const row = await db(ctx).prepare(
     "SELECT digest, status, response FROM idempotency WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ?"
-  ).bind(ctx.principal.id, i.projectId, i.op, i.key).first();
-  if (!row) return null;
+  ).bind(scope, i.projectId, i.op, i.key).first();
+  if (!row) {
+    if (ctx.oauthConnection && scope !== ctx.principal.id && await ambiguousOwnerWrite(ctx, i))
+      throw new HttpError(409, "idempotency_scope_changed", "This request may have completed before an upgrade. Check the result before trying a new key.");
+    return null;
+  }
   if (row.digest !== i.digest)
     throw new HttpError(422, "idempotency_key_reused", "Idempotency key was used with a different request");
   return { status: row.status, body: { ...JSON.parse(row.response), idempotent_replay: true } };
@@ -7324,7 +7355,7 @@ function idemInsert(ctx, i, status, body2, gate, gateParams) {
   return db(ctx).prepare(
     `INSERT INTO idempotency (principal_id, project_id, op, key, digest, status, response, created_at)
      SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${gate}`
-  ).bind(ctx.principal.id, i.projectId, i.op, i.key, i.digest, status, JSON.stringify(body2), nowIso(), ...gateParams);
+  ).bind(idemScope(ctx), i.projectId, i.op, i.key, i.digest, status, JSON.stringify(body2), nowIso(), ...gateParams);
 }
 async function runBatch(ctx, stmts, i) {
   try {
@@ -12321,7 +12352,7 @@ async function uploadBegin(ctx, projectId, input, key) {
       SELECT ?2, ?1, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10, ?11
       WHERE ${quotaUsedSql(nowMs())} + ?6 <= ?12 AND ${az.sql} AND EXISTS (SELECT 1 FROM artifacts WHERE id = ?3)`).bind(projectId, uploadId, artifactId, ctx.principal.id, baseRev, size, sha2, mime, `staging/${projectId}/${uploadId}`, expires, nowIso(), limits.projectBinaryBytes, ...az.params),
     db2(ctx).prepare(`INSERT INTO idempotency (principal_id, project_id, op, key, digest, status, response, created_at)
-      SELECT ?, ?, ?, ?, ?, 201, ?, ? WHERE ${gate}`).bind(ctx.principal.id, projectId, i.op, i.key, i.digest, JSON.stringify(body2), nowIso(), uploadId),
+      SELECT ?, ?, ?, ?, ?, 201, ?, ? WHERE ${gate}`).bind(idemScope(ctx), projectId, i.op, i.key, i.digest, JSON.stringify(body2), nowIso(), uploadId),
     audit(ctx, projectId, "upload.begin", artifactId, baseRev, "ok", gate, [uploadId])
   );
   if (rvMeta) stmts.push(db2(ctx).prepare("UPDATE uploads SET review_meta = ? WHERE id = ?").bind(rvMeta, uploadId));

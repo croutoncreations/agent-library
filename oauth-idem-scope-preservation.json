@@ -1,0 +1,37 @@
+{
+  "base_connection_access_sha256": "b822ec92f435a34d1831a2cab993ac90b260052eb66194a65bab5d54f76d76ee",
+  "integrated_sha256": "ca29dc5faace832013f6f64336b60055f3d9915009ecd8eae46931c4c2233997",
+  "preserved_outside_patches_sha256": "e3ad57d6e8dae2d0522454108a4ec1d8ece47141208a9c3919b78cba8825551e",
+  "patches": [
+    {
+      "name": "templates: ownership gate reads the row idemInsert wrote",
+      "module": "// src/service.ts",
+      "find_sha256": "d1303bbd7486f11559b50f1192f5da596f70bca03ba2a79bcc7286d95a78d40f",
+      "replace_sha256": "78b903a788b3c63090571e25fbf8a8d8f4335719cf8b4e877b7f3c32dd65fdd0"
+    },
+    {
+      "name": "folders: rename rewrites its stored response in the scope it was inserted under",
+      "module": "// src/service.ts",
+      "find_sha256": "0e7d8d1d3a705bca0f0419446cdb4758af5adbfc469ee7302e6a901ffe497830",
+      "replace_sha256": "5c8700ec958531c287779462ab57100c4cbb0f6019afc95b0810c7240c05e538"
+    },
+    {
+      "name": "service: isolate OAuth retries and recognize pre-upgrade writes",
+      "module": "// src/service.ts",
+      "find_sha256": "ade869fd4be2af9d550e8f312b33373688100830c65b7fdfca9d21d0168959c8",
+      "replace_sha256": "6b15ae6b8d746670435fe91313e5408cc1093e37394c423315276f2d69f34b4b"
+    },
+    {
+      "name": "service: idemInsert writes the caller's scope",
+      "module": "// src/service.ts",
+      "find_sha256": "d16e9bc3872c544e3c4d47c4a425372829ac859de02997616f682294223145ce",
+      "replace_sha256": "6154d559a5c0ae5b00f5967d909464162c47606962d088b306fc21638f114974"
+    },
+    {
+      "name": "uploads: upload begin records its key in the caller's scope",
+      "module": "// src/uploads.ts",
+      "find_sha256": "e702013d7e691fdb24273f8ee76fcc26dea8844a9b7a8fbc3ce261b9d754022e",
+      "replace_sha256": "10e6642566cacaba1b009f35d1f11d449df0bc8c2af79182a76a22f01952a785"
+    }
+  ]
+}
