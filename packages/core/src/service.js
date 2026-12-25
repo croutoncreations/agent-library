@@ -37,12 +37,30 @@ function audit(ctx, projectId, action, objectId, rev, result, gate, gateParams =
 async function auditDenied(ctx, projectId, action, code) {
   await audit(ctx, projectId, action, null, null, "denied:" + code).run();
 }
+// Only the retry namespace changes. Authorship and authorization still use the owner.
+export function idemScope(ctx) {
+  if (!ctx.oauthConnection) return ctx.principal.id;
+  if (typeof ctx.grant?.id !== "string" || !ctx.grant.id.startsWith("oac_")) throw new Error("OAuth context without its connection id");
+  return "oap_" + ctx.grant.id.slice(4);
+}
+// Distinguish new browser writes from untagged records in the old shared namespace.
+function idemDigest(ctx, i) {
+  return ctx.principal.kind === "human" && !ctx.oauthConnection ? "browser:" + i.digest : i.digest;
+}
 async function idemLookup(ctx, i) {
+  const scope = idemScope(ctx);
   const row = await db(ctx).prepare(
     "SELECT digest, status, response FROM idempotency WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ?"
-  ).bind(ctx.principal.id, i.projectId, i.op, i.key).first();
-  if (!row) return null;
-  if (row.digest !== i.digest)
+  ).bind(scope, i.projectId, i.op, i.key).first();
+  if (!row) {
+    // Old records have no connection ID. Never return their response or repeat a possible write.
+    if (ctx.oauthConnection && scope !== ctx.principal.id && await db(ctx).prepare(
+      "SELECT 1 AS found FROM idempotency WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ? AND digest = ?"
+    ).bind(ctx.principal.id, i.projectId, i.op, i.key, i.digest).first())
+      throw new HttpError(409, "idempotency_scope_changed", "This request may have completed before an upgrade. Check the result before trying a new key.");
+    return null;
+  }
+  if (row.digest !== i.digest && row.digest !== idemDigest(ctx, i))
     throw new HttpError(422, "idempotency_key_reused", "Idempotency key was used with a different request");
   return { status: row.status, body: { ...JSON.parse(row.response), idempotent_replay: true } };
 }
@@ -50,7 +68,7 @@ function idemInsert(ctx, i, status, body2, gate, gateParams) {
   return db(ctx).prepare(
     `INSERT INTO idempotency (principal_id, project_id, op, key, digest, status, response, created_at)
      SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${gate}`
-  ).bind(ctx.principal.id, i.projectId, i.op, i.key, i.digest, status, JSON.stringify(body2), nowIso(), ...gateParams);
+  ).bind(idemScope(ctx), i.projectId, i.op, i.key, idemDigest(ctx, i), status, JSON.stringify(body2), nowIso(), ...gateParams);
 }
 async function runBatch(ctx, stmts, i) {
   try {

@@ -12,7 +12,7 @@
 //  - Every write re-checks project authorization in the same statement (authzSql).
 import { authorizeProject, authzSql, requireHuman } from "./auth.js";
 import { humanGate, requireProjectRole } from "./tenancy.js";
-import { FOLDERS_PER_PROJECT, audit, idemInsert, idemLookup, tooManyFolders } from "./service.js";
+import { FOLDERS_PER_PROJECT, audit, idemInsert, idemLookup, idemScope, tooManyFolders } from "./service.js";
 import { HttpError, idemKey, nowIso, randomId, sha256Hex, str } from "./util.js";
 
 export const FD_MAX_DEPTH = 8;
@@ -306,7 +306,7 @@ export async function fdUpdate(ctx, projectId, id, input, key) {
   }
   const after = await fdGet(ctx, projectId, f.id);
   const body = { ...fdView(after), moved_items: res[2].meta.changes ?? 0 };
-  await db(ctx).prepare("UPDATE idempotency SET response = ? WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ?").bind(JSON.stringify(body), ctx.principal.id, projectId, i.op, key).run();
+  await db(ctx).prepare("UPDATE idempotency SET response = ? WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ?").bind(JSON.stringify(body), idemScope(ctx), projectId, i.op, key).run();
   return { status: 200, body };
 }
 
