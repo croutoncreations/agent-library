@@ -49,7 +49,7 @@ function main(argv) {
   const check = argv.includes("--check");
   const [index, count] = argv.filter((a) => /^\d+$/.test(a)).map(Number);
   if (!count || index === undefined || index < 1 || index > count) {
-    console.error("usage: node scripts/test-shard.mjs <index 1..count> <count> [--check] [--check]\n" +
+    console.error("usage: node scripts/test-shard.mjs <index 1..count> <count> [--check]\n" +
       "       node scripts/test-shard.mjs --update-weights <test-file-times.jsonl ...>");
     process.exit(2);
   }
