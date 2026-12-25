@@ -92,14 +92,14 @@ test("a retry across the upgrade cannot duplicate an old write or disclose its r
   const browserKey = key("browser");
   const created = await owner.req("POST", `/api/projects/${P}/artifacts`, doc, { idem: browserKey });
   assert.equal(created.status, 201);
-  // Recreate the previous Worker's untagged owner rows in this test's isolated local D1.
+  // Recreate the previous Worker's shared owner namespace in this test's isolated local D1.
   const files = globSync("**/*.sqlite", { cwd: h.dir }).filter((p) => p.includes("miniflare-D1DatabaseObject/") && !p.endsWith("/metadata.sqlite"));
   assert.equal(files.length, 1);
   const db = new DatabaseSync(join(h.dir, files[0]));
   try {
     const ownerId = db.prepare("SELECT principal_id FROM idempotency WHERE key = ?").get(browserKey).principal_id;
     assert.equal(db.prepare("UPDATE idempotency SET principal_id = ? WHERE key = ?").run(ownerId, k).changes, 1);
-    assert.equal(db.prepare("UPDATE idempotency SET digest = substr(digest, 9) WHERE key = ? AND digest LIKE 'browser:%'").run(browserKey).changes, 1);
+    assert.match(db.prepare("SELECT digest FROM idempotency WHERE key = ?").get(browserKey).digest, /^[a-f0-9]{64}$/);
     const retry = await a.call("create_markdown", input);
     assert.equal(retry.isError, true);
     assert.equal((retry.data?.error ?? retry.data).code, "idempotency_scope_changed");
