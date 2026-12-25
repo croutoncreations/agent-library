@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With App Connect off, creating a document through `/v1` now respects `folder_id`. File lists and individual file responses include the ID for documents in folders.
+- Skip to content keeps the current page open. Saved images support keyboard activation, favorites announce their pressed state, and the sign-in and comment fields have accessible names.
+- Starting tools on both MCP endpoints mention Agent Library in their descriptions so agents can find them by product name.
+
 - Per-row buttons name what they act on for screen readers: Restore (trash), Disconnect and Projects (Connections), and Revoke, Projects and Replace (Agent tokens, App keys) read, for example, "Revoke backup script" instead of an identical "Revoke" on every row.
 
 - Give a connected app another project without reconnecting it ([docs/connection-access.md](docs/connection-access.md)). Each card in **Connections** has a **Projects** button, and creating a project offers to share it with your connected apps. When an agent asks for a project it can't use, the error now includes a link for you that opens its card with that project listed first; you choose the access and the agent retries. The link itself grants nothing, and looks the same for hidden and nonexistent projects. No migration.
