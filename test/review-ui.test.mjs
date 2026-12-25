@@ -46,14 +46,17 @@ test("Chrome: Home hides Needs review when empty and shows it when an edit waits
     await page.goto(h.appUi + `/p/${P}/a/${doc}`);
     await page.waitForFunction(() => [...document.querySelectorAll("summary")].some((e) => e.textContent === "Details"));
     await page.evaluate(() => [...document.querySelectorAll("summary")].find((e) => e.textContent === "Details").click());
+    // The async preview above Details can move a different radio under the pointer.
+    await page.waitForSelector(".preview h1", { visible: true });
     // Choosing explains first; nothing changes until Save, which confirms that v1 counts as reviewed.
-    await page.click('.rv-docmode input[value="required"]');
+    await page.locator('.rv-docmode input[value="required"]').click();
+    assert.equal(await page.$eval(".rv-docmode input:checked", (el) => el.value), "required");
     assert.equal(await page.evaluate(() => /Edits by apps and agents wait for your approval/.test(document.querySelector(".rv-docmode").textContent)), true);
     assert.equal((await owner.req("GET", base + "/artifacts/" + doc)).body.artifact.review, undefined, "choosing alone saves nothing");
     let asked = ""; page.once("dialog", (d) => { asked = d.message(); d.accept(); });
     await page.evaluate(() => [...document.querySelectorAll(".rv-docmode button")].find((b) => b.textContent === "Save review setting").click());
-    await page.waitForFunction(() => /Review is now required/i.test(document.querySelector(".rv-docmode")?.textContent || "") || /Review required/.test(document.querySelector(".rv-chip")?.textContent || ""));
     assert.match(asked, /Version 1 counts as reviewed/);
+    await page.waitForFunction(() => /Review is now required/i.test(document.querySelector(".rv-docmode")?.textContent || "") || /Review required/.test(document.querySelector(".rv-chip")?.textContent || ""));
     await page.waitForFunction(() => /Review required/.test(document.querySelector(".rv-chip")?.textContent || ""));
     assert.equal((await owner.req("GET", base + "/artifacts/" + doc)).body.artifact.review.mode, "required");
     await shot(page, "doc-setting");

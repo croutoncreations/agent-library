@@ -14,7 +14,7 @@ Tell the agent:
 
 Templates: use `list_templates`, inspect a pinned revision with `read_artifact`, then `create_from_template` with an explicit date when required. Fill the independent copy using `save_markdown`. Template definitions are maintained by the owner. See [Document templates](templates.md).
 
-Tools: `list_projects`, `list_artifacts`, `read_artifact`, `read_file`, `create_markdown`, `save_markdown`, `upload_file`, `upload_begin`, `upload_finish`, `artifact_history`, `diff_revisions`, `restore_revision`, `restore_metadata`, `list_templates` and `create_from_template` (plus `read_records` with App Connect enabled). Read-only connections only see the read tools. Clients that can't do remote MCP with OAuth can use the HTTP API below.
+Tools: `connection_info`, `list_projects`, `list_artifacts`, `search_artifacts` ([ranked search](ranked-search.md)), `list_changes` ([project changes](project-changes.md)), `read_artifact`, `read_file`, `create_markdown`, `save_markdown`, `upload_file`, `upload_begin`, `upload_finish`, `artifact_history`, `diff_revisions`, `restore_revision`, `restore_metadata`, `list_templates`, `create_from_template`, `list_folders` and `create_folder` ([folders](folders.md)) (plus `read_records` with App Connect enabled, and the review tools described under Review below). Read-only connections only see the read tools. Clients that can't do remote MCP with OAuth can use the HTTP API below.
 
 ### Adding a project later
 
@@ -30,7 +30,20 @@ Connections see files (images, PDFs, videos and other uploads), not just documen
 - **Upload in one call** (Edit access): `upload_file` takes the bytes as `content_base64` (up to 2 MiB decoded) with the same `title` or `artifact_id` + `expected_revision`, `mime` and `change_note`. It runs the same begin/PUT/finish steps on the server, so checks, quotas, history and retries are identical. It is meant for hosted agents that can't make HTTP requests; MCP request bodies for connections with files may be up to 3 MiB for this.
 - **Rate limits:** each connection gets 20 changes and 60 reads per minute. Going over returns a tool error the agent can read: code `rate_limited`, `retry_after_seconds`, `limit_per_minute`, and a message saying to wait and retry the same call.
 
-Connections approved before files were offered (including a consent page opened before the upgrade and submitted after it) keep documents only, as their consent page said: files are absent for every tool, including history, diff and restore. Settings → Connections marks them **Documents only**. Reconnect the app to include files.
+Connections approved before files were offered (including a consent page opened before the upgrade and submitted after it) keep documents only, as their consent page said: files are absent for every tool, including history, diff and restore. Connections marks them **Documents only**. Reconnect the app to include files.
+
+## Command line
+
+The [`al` CLI](https://github.com/croutoncreations/agent-library-cli) can use an existing API key from **Connections → API keys**. On this self-hosted Worker, use `--token-stdin` and omit `--email`. Browser device sign-in requires a server with the device authorization endpoints.
+
+Replace the example host and secret-manager command with your own. The CLI stores the key in its local profile.
+
+```sh
+my-secret-manager read agent-library | al --profile self-host --host https://mcp.library.example.com auth login --token-stdin
+al --profile self-host projects
+```
+
+Only commands backed by the routes your installation serves will work.
 
 ## HTTP API
 
@@ -50,7 +63,7 @@ Routes (all under `https://YOUR_MCP_HOST`):
 | `/v1/projects/{project}/folders` | GET, POST | the folder tree (`?parent=`, `?parent_id=`); create by `path` ([folders](folders.md)) |
 | `…/files/{file}/records` | GET | data records (with App Connect enabled) |
 
-Writes need an `Idempotency-Key` header. Request and response shapes are in `src/api/v1.ts`, and `test/api-v1.test.mjs` has working examples. Don't log request headers.
+Writes need an `Idempotency-Key` header. For request and response shapes, see the shipped `/v1` router in `src/index.js`. Look for `var R2 =` after the second `// src/api/v1.ts` marker. The standalone `src/api/v1.ts` file is an older snapshot. See `test/api-v1.test.mjs` for working examples. Don't log request headers.
 
 ## Review
 
