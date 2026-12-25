@@ -1,7 +1,7 @@
 {
-  "base_html_page_fixes_sha256": "b74962695b7c4f525f6534862b5c03a6cd96c2a6da1439cd10b4e50e67cb8a4a",
-  "integrated_sha256": "026fd63206bdc1d836dc9a6049425aa0f3a1d9cc2b48d4d82e6b23f47cd37f67",
-  "preserved_outside_patches_sha256": "a95b8d9bba34209d523126e13d1087ce53e41a88421d049bc3707a6dd3045231",
+  "base_html_page_fixes_sha256": "660d6730b7825c0fb0377e560f65f05f950fabeed6a2f0cdffc15ab8226f6cdb",
+  "integrated_sha256": "b822ec92f435a34d1831a2cab993ac90b260052eb66194a65bab5d54f76d76ee",
+  "preserved_outside_patches_sha256": "48e8a7705d3a88b227f77e111049da4ba356619d5055686554a992f857b41fea",
   "module_sha256": "2f05e8f66df16691d3d79488d6155ea05068381c287d9d8adb04bdd418a5fe4b",
   "patches": [
     {
@@ -49,8 +49,8 @@
     {
       "name": "mcp: list_projects describes the access page",
       "module": "// src/oauth/mcp.ts",
-      "find_sha256": "8396e4a3f68ef9bdab2cf285a2c6732d44d77879ce0fa76d20ac265b57e41193",
-      "replace_sha256": "04b6c7e62c13db87ed6649c9c27dd53395d8a12b7dda56962083a4fa4b7e8c8a"
+      "find_sha256": "e8d795f9b6c782037d83d747b693c546f3610e721f1f4dca075c55b6a076f40e",
+      "replace_sha256": "b33451d6184e91dd56c55cccebef06da4ebf1adaee4d61fc61f519cad6db2bba"
     },
     {
       "name": "mcp: instructions with files mention the access page",

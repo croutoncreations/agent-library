@@ -108,6 +108,18 @@ test("browser: follows the device theme (light and dark)", { skip: !haveChrome &
   await page.screenshot({ path: "tmp/test-evidence/ui-light-editor.png" });
 });
 
+test("browser: Skip to content focuses the main region and stays on the current page", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  await page.goto(`${ORIGIN}/#/p/${PID}/a/${docId}`); await page.waitForSelector(".preview");
+  const before = await page.evaluate(() => location.hash);
+  await page.focus("#skip");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.activeElement.id === "app");
+  const after = await page.evaluate(() => ({ hash: location.hash, active: document.activeElement && document.activeElement.id, preview: !!document.querySelector(".preview") }));
+  assert.equal(after.hash, before, "the skip link does not change the route");
+  assert.equal(after.active, "app");
+  assert.ok(after.preview, "the document is still shown");
+});
+
 test("browser: copy link/title/contents; save + details below the document; no 'Projects' crumb", { skip: !haveChrome && "Chrome not installed" }, async () => {
   const ctx = browser.defaultBrowserContext();
   await ctx.overridePermissions(ORIGIN, ["clipboard-read", "clipboard-write", "clipboard-sanitized-write"]);
@@ -130,8 +142,16 @@ test("browser: copy link/title/contents; save + details below the document; no '
   // copy controls are compact icon buttons (no visible text), labelled for screen readers
   const icons = await page.evaluate(() => [...document.querySelectorAll(".titlebar .icons button")].map((b) => [b.getAttribute("aria-label"), b.innerText.trim(), Math.round(b.getBoundingClientRect().width)]));
   // Upstream cf8af9e added favorite + offline controls to the title bar.
-  assert.deepEqual(icons.map((i) => i[0]), ["Copy link", "Copy title", "Copy contents", "Add to favorites", "Make available offline"]);
-  assert.ok(icons.every((i) => (/^Add to favorites/.test(i[0]) ? i[1] === "☆" : i[1] === "") && i[2] <= 44), JSON.stringify(icons));
+  assert.deepEqual(icons.map((i) => i[0]), ["Copy link", "Copy title", "Copy contents", "Favorite", "Make available offline"]);
+  assert.ok(icons.every((i) => (/^Favorite/.test(i[0]) ? i[1] === "☆" : i[1] === "") && i[2] <= 44), JSON.stringify(icons));
+  // The favorite toggle keeps one name and exposes its state through aria-pressed (a name that flips to
+  // "Remove from favorites" while also pressed reads as a double negative in a screen reader).
+  const fav = () => page.evaluate(() => { const b = document.querySelector(".titlebar button.favorite"); return [b.getAttribute("aria-label"), b.getAttribute("aria-pressed")]; });
+  assert.deepEqual(await fav(), ["Favorite", "false"]);
+  await page.click(".titlebar button.favorite");
+  assert.deepEqual(await fav(), ["Favorite", "true"]);
+  await page.click(".titlebar button.favorite");
+  assert.deepEqual(await fav(), ["Favorite", "false"]);
   const crumbs = await page.evaluate(() => document.getElementById("crumbs").innerText);
   assert.doesNotMatch(crumbs, /Projects/);
   assert.match(crumbs, /UI Polish/);
@@ -142,13 +162,23 @@ test("browser: inline image in preview opens a full-size overlay with download; 
   await page.waitForSelector(".preview img[data-artifact]");
   const loaded = await page.waitForFunction(() => { const i = document.querySelector(".preview img[data-artifact]"); return i.complete && i.naturalWidth === 64; }, { timeout: 5000 }).then(() => true, () => false);
   assert.ok(loaded, "inline image loaded (64px wide)");
-  await page.click(".preview img[data-artifact]");
+  await page.focus(".preview img[data-artifact]");
+  await page.keyboard.press("Enter");
   await page.waitForSelector(".lightbox img");
   const dl = await page.evaluate(() => [...document.querySelectorAll(".lightbox a")].map((a) => [a.getAttribute("aria-label"), a.getAttribute("href")]));
   assert.ok(dl.some(([t, href]) => t === "Download" && /\/content\?download=1$/.test(href)), JSON.stringify(dl));
+  // The gallery makes the page inert. Check both tab directions and the opener on dismissal.
+  const activeLabel = () => page.evaluate(() => document.activeElement.getAttribute("aria-label"));
+  assert.equal(await activeLabel(), "Close");
+  assert.equal(await page.$eval("main", el => el.inert), true);
+  await page.keyboard.down("Shift"); await page.keyboard.press("Tab"); await page.keyboard.up("Shift");
+  assert.equal(await activeLabel(), "Download");
+  await page.keyboard.press("Tab");
+  assert.equal(await activeLabel(), "Close");
   await page.screenshot({ path: "tmp/test-evidence/ui-lightbox.png" });
   await page.keyboard.press("Escape");
   assert.equal(await page.$(".lightbox"), null);
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector(".preview img[data-artifact]")), true);
   // Binary PNG view: View full size + Download
   await page.goto(`${ORIGIN}/#/p/${PID}/a/${imgId}`); await page.waitForSelector(".media img");
   await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "View full size").click());
@@ -375,4 +405,18 @@ test("browser: Save now is the accent (primary) button only while there are unsa
   await page.screenshot({ path: "tmp/test-evidence/ui-save-dirty.png" });
   await page.waitForFunction(() => document.querySelector(".status").dataset.state === "saved", { timeout: 8000 });
   assert.equal(await isPrimary(), false, "saved again: secondary");
+});
+
+test("browser: sign-in passphrase and comment fields have accessible names beyond their placeholders", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  const ctx = await (browser.createBrowserContext ?? browser.createIncognitoBrowserContext).call(browser);
+  const anon = await ctx.newPage();
+  try {
+    await anon.goto(ORIGIN + "/");
+    await anon.waitForSelector('input[name="passphrase"]');
+    assert.equal(await anon.$eval('input[name="passphrase"]', (e) => e.getAttribute("aria-label")), "Passphrase");
+  } finally { await ctx.close(); }
+  await page.goto(`${ORIGIN}/#/p/${PID}/a/${docId}`);
+  await page.waitForSelector("textarea[placeholder='Comment on the current revision']");
+  const name = await page.evaluate(() => document.querySelector("textarea[placeholder='Comment on the current revision']")?.getAttribute("aria-label") ?? null);
+  assert.equal(name, "Comment on the current revision");
 });

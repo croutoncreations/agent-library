@@ -9079,16 +9079,16 @@ var init_mcp = __esm({
     RT_MAXB = { type: "integer", minimum: 4096, maximum: 524288, description: "Upper bound in bytes for this whole tool result as encoded (default 65536)" };
     RW = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
     TOOLS = [
-      { name: "connection_info", title: "Check connection access", description: "Identify this authenticated connection and its current effective project access. No document reads or writes. Compare the safe ID in Connections.", inputSchema: S({}, []), annotations: RO, write: false },
+      { name: "connection_info", title: "Check connection access", description: "Identify this authenticated Agent Library connection and its current effective project access. No document reads or writes. Compare the safe ID in Connections.", inputSchema: S({}, []), annotations: RO, write: false },
       ...tplTools(true),
       ...fdTools(true),
       ...rvTools(true),
       { name: "list_changes", title: "List project changes", description: "Poll published changes in one explicit project. WITHOUT cursor establishes a current checkpoint and returns NO history (initialized=true). Store next_cursor; follow has_more, then poll again. At-least-once: deduplicate by event_id. Cursors expire after 30 days; checkpoint BEFORE reconciling current content. Publishers excluded. No bodies or push notifications.", inputSchema: S({ project_id: { type: "string", maxLength: 64 }, cursor: { type: "string", maxLength: 2048 }, limit: { type: "integer", minimum: 1, maximum: 50 } }, ["project_id"]), annotations: RO, write: false, run: (c,p,a) => listChanges(c,p,a) },
-      { name: "search_artifacts", title: "Search library", description: "Ranked lexical search across currently readable projects. All words must match stored title/text; punctuation separates words. Returns bounded plain-text excerpts and revision-pinned links. Live pagination expires after 15 minutes.", inputSchema: RS_SCHEMA, annotations: RO, write: false, run: (c, p, a) => searchArtifacts(c,a,"mcp") },
+      { name: "search_artifacts", title: "Search library", description: "Ranked lexical search across currently readable Agent Library projects. All words must match stored title/text; punctuation separates words. Returns bounded plain-text excerpts and revision-pinned links. Live pagination expires after 15 minutes.", inputSchema: RS_SCHEMA, annotations: RO, write: false, run: (c, p, a) => searchArtifacts(c,a,"mcp") },
       {
         name: "list_projects",
         title: "List projects",
-        description: "List the projects this connection can access, with whether each allows editing. manage_access_url is where the owner can add projects or allow editing.",
+        description: "List the Agent Library projects this connection can access, with whether each allows editing. manage_access_url is where the owner can add projects or allow editing.",
         inputSchema: S({}, []),
         annotations: RO,
         write: false,
@@ -9178,7 +9178,7 @@ var init_mcp = __esm({
       {
         name: "create_markdown",
         title: "Create document",
-        description: 'Create a new document in a connected project that allows editing. Markdown by default; set format "html" for an HTML page (static HTML/CSS: scripts and external resources are removed when shown; embed same-project images/videos with src="art_\u2026").',
+        description: 'Create a new document in a connected Agent Library project that allows editing. Markdown by default; set format "html" for an HTML page (static HTML/CSS: scripts and external resources are removed when shown; embed same-project images/videos with src="art_\u2026").',
         inputSchema: S({ project_id: P, title: { type: "string", minLength: 1, maxLength: 200 }, body: { type: "string" }, format: { type: "string", enum: ["markdown", "html"], description: "Document format (default markdown)" }, folder: FD_FOLDER_PROP, change_note: NOTE, idempotency_key: K }, ["title", "idempotency_key"]),
         annotations: RW,
         write: true,
@@ -12658,13 +12658,13 @@ var A2 = { type: "string", description: "Artifact ID" };
 var K2 = { type: "string", description: "Idempotency key (8-128 chars); reuse it when retrying the same request" };
 var unwrap2 = /* @__PURE__ */ __name((r) => r && typeof r.status === "number" && "body" in r ? r.body : r, "unwrap");
 var TOOLS2 = [
-  { name: "connection_info", description: "Identify this authenticated grant and current project access. Read-only; compare the safe ID in Connections.", inputSchema: S2({}, []), annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, run: (c) => legacyConnectionInfo(c) },
+  { name: "connection_info", description: "Identify this authenticated Agent Library grant and current project access. Read-only; compare the safe ID in Connections.", inputSchema: S2({}, []), annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, run: (c) => legacyConnectionInfo(c) },
   ...tplTools(false),
   ...fdTools(false),
   ...rvTools(false),
   { name: "list_changes", description: "Poll published changes in one explicit project. WITHOUT cursor establishes a current checkpoint and returns NO history (initialized=true). Store next_cursor; follow has_more, then poll again. At-least-once: deduplicate by event_id. Cursors expire after 30 days; checkpoint BEFORE reconciling current content. Publishers excluded. No bodies or push notifications.", inputSchema: S2({ project_id: { type: "string", maxLength: 64 }, cursor: { type: "string", maxLength: 2048 }, limit: { type: "integer", minimum: 1, maximum: 50 } }, ["project_id"]), run: (c,a) => listChanges(c,a.project_id,a) },
-  { name: "search_artifacts", description: "Ranked lexical search of currently readable projects, with excerpts and revision-pinned links. All words must match. Live pagination.", inputSchema: RS_SCHEMA, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, run: (c,a) => searchArtifacts(c,a,"mcp") },
-  { name: "list_projects", description: "List projects this identity may access.", inputSchema: S2({}, []), run: /* @__PURE__ */ __name((c) => listProjects(c), "run") },
+  { name: "search_artifacts", description: "Ranked lexical search of currently readable Agent Library projects, with excerpts and revision-pinned links. All words must match. Live pagination.", inputSchema: RS_SCHEMA, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, run: (c,a) => searchArtifacts(c,a,"mcp") },
+  { name: "list_projects", description: "List the Agent Library projects this identity may access.", inputSchema: S2({}, []), run: /* @__PURE__ */ __name((c) => listProjects(c), "run") },
   {
     name: "list_artifacts",
     description: "List/search artifacts (title and Markdown body). Paginated (50).",
@@ -12704,7 +12704,7 @@ var TOOLS2 = [
 
   {
     name: "create_markdown",
-    description: 'Create a document: Markdown by default, or format "html" for a static HTML page (scripts/external resources removed when shown; embed same-project media with src="art_\u2026").',
+    description: 'Create an Agent Library document: Markdown by default, or format "html" for a static HTML page (scripts/external resources removed when shown; embed same-project media with src="art_\u2026").',
     inputSchema: S2({ project_id: P2, title: { type: "string" }, body: { type: "string" }, folder: { type: "string" }, format: { type: "string", enum: ["markdown", "html"] }, change_note: CHANGE_NOTE_SCHEMA, idempotency_key: K2 }, ["project_id", "title", "idempotency_key"]),
     run: /* @__PURE__ */ __name(async (c, a) => unwrap2(await createMarkdown(c, a.project_id, a, idemKey(a.idempotency_key), a.format === "html" ? "html" : "markdown")), "run")
   },
@@ -14460,7 +14460,7 @@ function viewLogin(note) {
     return;
   }
   var msg = h("p", { class: "msg", role: "status" });
-  var pass = h("input", { type: "password", autocomplete: "current-password", placeholder: "Local dev passphrase", required: true, name: "passphrase" });
+  var pass = h("input", { type: "password", autocomplete: "current-password", placeholder: "Local dev passphrase", "aria-label": "Passphrase", required: true, name: "passphrase" });
   var btn = h("button", { type: "submit" }, "Sign in");
   var form = h("form", { class: "card", onsubmit: async function (e) {
     e.preventDefault(); btn.disabled = true; showMsg(msg, "");
@@ -15412,11 +15412,12 @@ function fdArtifactCrumbs(pid, meta) {
 // ---------- home: authorized recents and browser-local personal favorites ----------
 function favoriteButton(pid, aid, changed, title) {
   var uid = S.me && S.me.id;
-  var b = h("button", { type: "button", class: "icon favorite", "aria-label": "Add to favorites", "aria-pressed": "false" });
+  var b = h("button", { type: "button", class: "icon favorite", "aria-label": "Favorite", "aria-pressed": "false" });
   function draw() {
     var on = HOME.has(HOME.read(uid), pid, aid);
     b.textContent = on ? "★" : "☆"; b.setAttribute("aria-pressed", String(on));
-    b.setAttribute("aria-label", (on ? "Remove from favorites" : "Add to favorites") + (title ? ": " + title : ""));
+    // One stable name; aria-pressed carries the state (a name that flips to "Remove…" while pressed reads as a double negative).
+    b.setAttribute("aria-label", "Favorite" + (title ? ": " + title : ""));
     b.title = on ? "Remove from favorites" : "Add to favorites";
   }
   draw();
@@ -16961,7 +16962,7 @@ async function viewArtifact(pid, aid, initialTab) {
     }
   }
   // comments
-  var comMsg = h("p", { class: "msg", role: "status" }), comList = h("ul", { class: "list" }), comText = h("textarea", { class: "half", maxLength: 4000, placeholder: "Comment on the current revision" });
+  var comMsg = h("p", { class: "msg", role: "status" }), comList = h("ul", { class: "list" }), comText = h("textarea", { class: "half", maxLength: 4000, placeholder: "Comment on the current revision", "aria-label": "Comment on the current revision" });
   var comPending = null;
   async function loadComments() {
     try {
@@ -18293,7 +18294,7 @@ async function viewOfflineItem(pid, aid, tab) {
     body.append(tabsD, dpv, drawRaw, h("p", { class: "row" }, h("a", { class: "btn secondary", href: du, download: it.title || "file" }, icon("download"), "Save to device")));
   } else {
     var u = blobUrl(it.blob), dl = h("a", { class: "btn secondary", href: u, download: it.title || "file" }, icon("download"), "Save to device");
-    if (/^image\/(png|jpeg|webp|gif)$/.test(it.mime)) body.append(h("div", { class: "media" }, h("img", { src: u, alt: it.title, tabIndex: 0, onclick: function () { openLightbox(u, it.title); } }), h("p", { class: "row" }, dl)));
+    if (/^image\/(png|jpeg|webp|gif)$/.test(it.mime)) body.append(h("div", { class: "media" }, h("img", { src: u, alt: it.title, tabIndex: 0, role: "button", "aria-label": "View full size: " + it.title, title: "View full size", onclick: function () { openLightbox(u, it.title); }, onkeydown: function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openLightbox(u, it.title); } } }), h("p", { class: "row" }, h("button", { type: "button", class: "secondary", onclick: function () { openLightbox(u, it.title); } }, icon("expand"), "View full size"), dl)));
     else if (it.mime === "video/mp4" || it.mime === "video/webm") body.append(h("div", { class: "media" }, h("video", { src: u, controls: true, playsInline: true }), h("p", { class: "row" }, dl)));
     else body.append(h("div", { class: "filecard" }, h("span", { class: "ficon" }, icon("file")),
       h("div", { class: "grow" }, h("strong", { text: it.title }), h("div", { class: "muted small", text: (it.mime === "application/pdf" ? "PDF document" : it.mime) + " · opens in your device's viewer" })),
@@ -18507,6 +18508,9 @@ document.addEventListener("click", function (e) { if (e.target.closest && e.targ
 
 // ---------- boot ----------
 window.addEventListener("hashchange", route);
+// "Skip to content" must not touch the hash: "#app" would be read as a route and send the user Home.
+var skipLink = document.getElementById("skip");
+if (skipLink) skipLink.addEventListener("click", function (e) { e.preventDefault(); app.focus(); });
 // Installable app (PWA): register the service worker that keeps the app shell (no library data) for instant,
 // offline launches (docs/offline.md). Registration is async and failure is harmless (the site works without it).
 if ("serviceWorker" in navigator && (location.protocol === "https:" || /^(localhost|127\.0\.0\.1)$/.test(location.hostname))) {
@@ -19219,7 +19223,7 @@ var writeAllowed = /* @__PURE__ */ __name((k, pid) => {
   if (!p) throw new HttpError(404, "not_found", "Project not found");
   if (!p.can_write) throw new HttpError(403, "forbidden", "This credential cannot write to this project");
 }, "writeAllowed");
-var P1_FIELDS = ["id", "project_id", "kind", "title", "folder", "tags", "revision", "meta_version", "trashed", "updated_at"];
+var P1_FIELDS = ["id", "project_id", "kind", "title", "folder", "folder_id", "tags", "revision", "meta_version", "trashed", "updated_at"];
 function fileView2(origin, a, env) {
   const base = appConnectEnabled(env) ? a : Object.fromEntries(P1_FIELDS.map((k) => [k, a[k]]));
   const linkable = appConnectEnabled(env) ? ["markdown", "html", "json", "csv"].includes(a.kind) : a.kind === "markdown" || a.kind === "html";
@@ -19328,7 +19332,7 @@ async function route2(req, env, url, requestId) {
       const b = await readJson(req);
       if (!appConnectEnabled(env)) {
         if (b.kind !== void 0 && b.kind !== "markdown" && b.kind !== "html") throw new HttpError(422, "unsupported_kind", 'Only kind "markdown" or "html" is supported in this version');
-        const r2 = await createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body ?? "", folder: b.folder, change_note: b.change_note }, key, b.kind === "html" ? "html" : "markdown");
+        const r2 = await createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body ?? "", folder: b.folder, folder_id: b.folder_id, change_note: b.change_note }, key, b.kind === "html" ? "html" : "markdown");
         return json(withLinks(origin, pid, r2).body, r2.status);
       }
       const r = await createFile(

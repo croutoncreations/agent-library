@@ -386,7 +386,7 @@ async function logout() {
 // ---------- login ----------
 function viewLogin(note) {
   var msg = h("p", { class: "msg", role: "status" });
-  var pass = h("input", { type: "password", autocomplete: "current-password", placeholder: "Local dev passphrase", required: true, name: "passphrase" });
+  var pass = h("input", { type: "password", autocomplete: "current-password", placeholder: "Local dev passphrase", "aria-label": "Passphrase", required: true, name: "passphrase" });
   var btn = h("button", { type: "submit" }, "Sign in");
   var form = h("form", { class: "card", onsubmit: async function (e) {
     e.preventDefault(); btn.disabled = true; showMsg(msg, "");
@@ -409,11 +409,12 @@ function viewLogin(note) {
 // ---------- home: authorized recents and browser-local personal favorites ----------
 function favoriteButton(pid, aid, changed, title) {
   var uid = S.me && S.me.id;
-  var b = h("button", { type: "button", class: "icon favorite", "aria-label": "Add to favorites", "aria-pressed": "false" });
+  var b = h("button", { type: "button", class: "icon favorite", "aria-label": "Favorite", "aria-pressed": "false" });
   function draw() {
     var on = HOME.has(HOME.read(uid), pid, aid);
     b.textContent = on ? "★" : "☆"; b.setAttribute("aria-pressed", String(on));
-    b.setAttribute("aria-label", (on ? "Remove from favorites" : "Add to favorites") + (title ? ": " + title : ""));
+    // One stable name; aria-pressed carries the state (a name that flips to "Remove…" while pressed reads as a double negative).
+    b.setAttribute("aria-label", "Favorite" + (title ? ": " + title : ""));
     b.title = on ? "Remove from favorites" : "Add to favorites";
   }
   draw();
@@ -1568,7 +1569,7 @@ async function viewArtifact(pid, aid, initialTab) {
     }
   }
   // comments
-  var comMsg = h("p", { class: "msg", role: "status" }), comList = h("ul", { class: "list" }), comText = h("textarea", { class: "half", maxLength: 4000, placeholder: "Comment on the current revision" });
+  var comMsg = h("p", { class: "msg", role: "status" }), comList = h("ul", { class: "list" }), comText = h("textarea", { class: "half", maxLength: 4000, placeholder: "Comment on the current revision", "aria-label": "Comment on the current revision" });
   var comPending = null;
   async function loadComments() {
     try {
@@ -2694,7 +2695,7 @@ async function viewOfflineItem(pid, aid, tab) {
     body.append(tabsD, dpv, drawRaw, h("p", { class: "row" }, h("a", { class: "btn secondary", href: du, download: it.title || "file" }, icon("download"), "Save to device")));
   } else {
     var u = blobUrl(it.blob), dl = h("a", { class: "btn secondary", href: u, download: it.title || "file" }, icon("download"), "Save to device");
-    if (/^image\/(png|jpeg|webp|gif)$/.test(it.mime)) body.append(h("div", { class: "media" }, h("img", { src: u, alt: it.title, tabIndex: 0, onclick: function () { openLightbox(u, it.title); } }), h("p", { class: "row" }, dl)));
+    if (/^image\/(png|jpeg|webp|gif)$/.test(it.mime)) body.append(h("div", { class: "media" }, h("img", { src: u, alt: it.title, tabIndex: 0, role: "button", "aria-label": "View full size: " + it.title, title: "View full size", onclick: function () { openLightbox(u, it.title); }, onkeydown: function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openLightbox(u, it.title); } } }), h("p", { class: "row" }, h("button", { type: "button", class: "secondary", onclick: function () { openLightbox(u, it.title); } }, icon("expand"), "View full size"), dl)));
     else if (it.mime === "video/mp4" || it.mime === "video/webm") body.append(h("div", { class: "media" }, h("video", { src: u, controls: true, playsInline: true }), h("p", { class: "row" }, dl)));
     else body.append(h("div", { class: "filecard" }, h("span", { class: "ficon" }, icon("file")),
       h("div", { class: "grow" }, h("strong", { text: it.title }), h("div", { class: "muted small", text: (it.mime === "application/pdf" ? "PDF document" : it.mime) + " · opens in your device's viewer" })),
@@ -2908,6 +2909,9 @@ document.addEventListener("click", function (e) { if (e.target.closest && e.targ
 
 // ---------- boot ----------
 window.addEventListener("hashchange", route);
+// "Skip to content" must not touch the hash: "#app" would be read as a route and send the user Home.
+var skipLink = document.getElementById("skip");
+if (skipLink) skipLink.addEventListener("click", function (e) { e.preventDefault(); app.focus(); });
 // Installable app (PWA): register the network-only service worker (it caches nothing). Registration is async
 // and failure is harmless (the site works the same without it).
 if ("serviceWorker" in navigator && (location.protocol === "https:" || /^(localhost|127\.0\.0\.1)$/.test(location.hostname))) {
