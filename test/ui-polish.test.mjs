@@ -170,7 +170,10 @@ test("browser: inline image in preview opens a full-size overlay with download; 
   // The gallery makes the page inert. Check both tab directions and the opener on dismissal.
   const activeLabel = () => page.evaluate(() => document.activeElement.getAttribute("aria-label"));
   assert.equal(await activeLabel(), "Close");
-  assert.equal(await page.$eval("main", el => el.inert), true);
+  // The frame containing main is a sibling of the gallery. Its inert state covers all descendants.
+  assert.equal(await page.$eval("main", el => !!el.closest("[inert]")), true);
+  await page.$eval(".preview img[data-artifact]", el => el.focus());
+  assert.equal(await activeLabel(), "Close", "focus cannot move to the image behind the gallery");
   await page.keyboard.down("Shift"); await page.keyboard.press("Tab"); await page.keyboard.up("Shift");
   assert.equal(await activeLabel(), "Download");
   await page.keyboard.press("Tab");
