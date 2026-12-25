@@ -29,12 +29,16 @@ export async function onboardingProgress(env, me, row, projects) {
   // API keys) and versions written through an agent in those projects (not the welcome document).
   // One bound JSON array (json_each), so any number of projects stays within D1's 100 bound parameters.
   const visible = JSON.stringify(projects.map((p) => p.id));
+  // Consent creates the row before OAuth finishes. Only an authenticated MCP request proves Claude reached us.
   const counts = await env.DB.prepare(`SELECT
+      (SELECT created_at FROM oauth_connections WHERE COALESCE(created_by, owner_principal_id) = ? AND revoked_at IS NULL AND expires_at > ?
+        AND redirect_uri = 'https://claude.ai/api/mcp/auth_callback' AND (last_used_at IS NOT NULL OR client_info IS NOT NULL)
+        ORDER BY created_at DESC, id DESC LIMIT 1) AS claude_connected_at,
       (SELECT COUNT(*) FROM oauth_connections WHERE COALESCE(created_by, owner_principal_id) = ? AND revoked_at IS NULL AND expires_at > ?) AS oauth,
       (SELECT COUNT(*) FROM api_credentials WHERE COALESCE(created_by, owner_principal_id) = ? AND revoked_at IS NULL AND expires_at > ?) AS keys,
       (SELECT COUNT(*) FROM json_each(?)) AS projects,
       (SELECT COUNT(*) FROM (SELECT 1 FROM revisions WHERE project_id IN (SELECT value FROM json_each(?)) AND via_kind IN ('oauth','api_key','publisher','grant') AND artifact_id <> ? LIMIT 1)) AS agent_saves`)
-    .bind(me, now, me, now, visible, visible, welcome).first();
+    .bind(me, now, me, now, me, now, visible, visible, welcome).first();
   // The newest document an agent saved (for "Claude saved … Open it").
   const last = counts.agent_saves ? await env.DB.prepare(`SELECT r.project_id, r.artifact_id, r.via_label, a.title FROM revisions r JOIN artifacts a ON a.id = r.artifact_id
       WHERE r.project_id IN (SELECT value FROM json_each(?)) AND r.via_kind IN ('oauth','api_key','publisher','grant') AND r.artifact_id <> ? AND a.trashed_at IS NULL ORDER BY r.created_at DESC LIMIT 1`).bind(visible, welcome).first() : null;
@@ -46,7 +50,7 @@ export async function onboardingProgress(env, me, row, projects) {
     second_agent: connections > 1,
   };
   const lastSave = last ? { project_id: last.project_id, artifact_id: last.artifact_id, title: last.title, agent: last.via_label } : null;
-  return { steps, connections, lastSave };
+  return { steps, connections, lastSave, claudeConnectedAt: counts.claude_connected_at ?? null };
 }
 
 /** How the account was created (signup_sources): guided setup is for direct sign-ups that weren't invited. */
@@ -69,11 +73,11 @@ export async function onboardingStatus(ctx) {
   requireHuman(ctx);
   // The independent reads run together (this is on the first screen a new person sees, and it's polled).
   const [row, signup, projects] = await Promise.all([stateRow(ctx.env, ctx.principal.id), signupKind(ctx.env, ctx.principal.id), visibleProjects(ctx.env, ctx.principal.id)]);
-  const { steps, connections, lastSave } = await onboardingProgress(ctx.env, ctx.principal.id, row, projects);
+  const { steps, connections, lastSave, claudeConnectedAt } = await onboardingProgress(ctx.env, ctx.principal.id, row, projects);
   let agents = [];
   try { agents = JSON.parse(row?.agents ?? "[]"); } catch {}
   return {
-    steps, connections, last_save: lastSave,
+    steps, connections, last_save: lastSave, claude_connected_at: claudeConnectedAt,
     signup,
     // Guided setup opens by itself once: a direct (not invited) sign-up with nothing set up yet. Opening it creates the
     // starter project, which ends this, so Home never sends the person back on later visits. Everyone else sees the Home setup card until they're done or dismiss it.

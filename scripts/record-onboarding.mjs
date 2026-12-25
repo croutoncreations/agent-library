@@ -238,6 +238,7 @@ const paths = {
         await sleep(600);
         await click(p, 'button[name="decision"][value="approve"].primary');
       } });
+    await mcp(token, "list_projects", {}); // Claude contacts the server after consent.
     await sleep(1800);
     await tab.close();
     await rec.attach(page);

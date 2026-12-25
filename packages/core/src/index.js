@@ -2,7 +2,7 @@ import { accountSummary } from "./account.js";
 import { cleanupDeviceRequests, deviceAction } from "./cli/device.js";
 import { handleAgentConnectPage } from "./cli/agent-connect.js";
 import { agentCatalog } from "./onboarding/agents.js";
-import { onboardingStatus, refreshWelcome, startOnboarding, updateOnboarding } from "./onboarding/service.js";
+import { directoryLinks, onboardingStatus, refreshWelcome, startOnboarding, updateOnboarding } from "./onboarding/service.js";
 import { TEXT_WRITE_BODY_BYTES } from "./text-limits.js";
 import { adapters, afterResponse, notify, resolveAdapters, withAdapters, withWaitUntil } from "./adapters.js";
 import { PASSWORD_MIN } from "./identity/password.js";
@@ -260,7 +260,7 @@ function legalLinks(env) {
   }
   if (seg[0] === "search" && seg[1] === "status" && seg.length === 2 && m === "GET") { requireHuman(ctx); return json({ready: await rsReady(env)}); }
   if (seg[0] === "search" && seg.length === 1 && m === "GET") { requireHuman(ctx); return json(await searchArtifacts(ctx, rsQuery(url.searchParams))); }
-  if (seg[0] === "me" && m === "GET") return json({ principal: ctx.principal, csrf: ctx.csrf ?? null, api_base: ctx.env.MCP_HOST ? originFor(ctx.env.MCP_HOST) + "/v1" : null, multi_user: multiUser(ctx.env) });
+  if (seg[0] === "me" && m === "GET") return json({ principal: ctx.principal, csrf: ctx.csrf ?? null, directory: directoryLinks(ctx.env), api_base: ctx.env.MCP_HOST ? originFor(ctx.env.MCP_HOST) + "/v1" : null, multi_user: multiUser(ctx.env) });
   if (seg[0] === "account" && seg.length === 1 && m === "GET") return json(await accountSummary(ctx));
   if (seg[0] === "logout" && m === "POST") {
     requireHuman(ctx);

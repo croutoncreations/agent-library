@@ -365,6 +365,15 @@ function onUnauthenticated() {
 function runCleanups(discard) { var c = S.cleanups; S.cleanups = []; c.forEach(function (f) { try { f(discard); } catch (e) {} }); }
 function setCrumbs(items) {
   crumbsEl.replaceChildren();
+  // Always go up one level, even for a deep link opened from outside the library.
+  var back = document.getElementById("project-back");
+  if (back) back.remove();
+  if (items.length && /^#\/p\//.test(items[0].href || "")) {
+    var parent = items.slice(0, -1).reverse().find(function (item) { return item.href; }) || { t: "Projects", href: "#/projects" };
+    var label = "Back to " + parent.t;
+    crumbsEl.before(h("a", { id: "project-back", class: "btn secondary", href: parent.href, title: label, "aria-label": label },
+      icon("arrow"), h("span", { text: "Back" })));
+  }
   // No empty "Breadcrumb" landmark (sign-in); the element keeps its layout space.
   if (items.length) { crumbsEl.removeAttribute("role"); crumbsEl.setAttribute("aria-label", "Breadcrumb"); }
   else { crumbsEl.setAttribute("role", "presentation"); crumbsEl.removeAttribute("aria-label"); }
@@ -401,16 +410,66 @@ function navSection() {
   if (p[0] === "search") return null;
   return "home";
 }
+// Keep the disclosure open across routes. Only fetch projects when the sidebar is expanded.
+var projectsOpen = false, navProjects = null;
+function projectNav(link) {
+  var list = h("div", { id: "nav-projects", hidden: !projectsOpen });
+  var toggle = h("button", { type: "button", class: "icon nav-toggle", "aria-controls": list.id, "aria-label": "Projects",
+    "aria-expanded": String(projectsOpen), onclick: function () {
+      projectsOpen = !projectsOpen;
+      toggle.setAttribute("aria-expanded", String(projectsOpen));
+      list.hidden = !projectsOpen;
+      navProjects = null;
+      if (projectsOpen) load(); else list.replaceChildren();
+    } }, icon("chevron"));
+  async function load() {
+    var pending = h("span", { class: "small muted", role: "status", text: "Loading projects…" });
+    list.replaceChildren(pending);
+    try {
+      // A document opens in two renders. Reuse the same request while browsing within a project.
+      var pid = location.hash.match(/^#\/p\/([^/?]+)/);
+      var key = pid && S.me.id + "/" + pid[1];
+      if (!key || !navProjects || navProjects.key !== key) navProjects = { key: key, request: api("GET", "/api/projects") };
+      var r = await navProjects.request;
+      if (!pending.isConnected) return;
+      var rows = document.createDocumentFragment(), current = null, workspace;
+      var grouped = r.projects.some(function (p) { return p.workspace_id !== r.projects[0].workspace_id; });
+      r.projects.forEach(function (p) {
+        if (grouped && workspace !== p.workspace_id) {
+          workspace = p.workspace_id;
+          rows.append(h("span", { class: "nav-workspace", text: (p.path || "").split("/")[0] || "Workspace" }));
+        }
+        var href = fdHref(p.id);
+        var active = location.hash.split("?")[0] === href || location.hash.indexOf(href + "/") === 0;
+        var row = h("a", { href: href, title: p.title, "aria-current": active ? "location" : null }, h("span", { text: p.title }));
+        if (active) current = row;
+        rows.append(row);
+      });
+      if (!r.projects.length) rows.append(h("span", { class: "small muted", text: "No projects yet" }));
+      var cut = truncatedNote(r, "projects", 1000, "projects you can open"); if (cut) rows.append(cut);
+      list.replaceChildren(rows);
+      if (current) list.scrollTop = current.offsetTop - (list.clientHeight - current.offsetHeight) / 2;
+    } catch (err) {
+      if (!pending.isConnected) return;
+      navProjects = null;
+      list.replaceChildren(h("button", { type: "button", class: "ghost", onclick: load }, icon("refresh"), "Retry projects"));
+    }
+  }
+  navEl.append(h("div", { class: "nav-project-row" }, link, toggle), list);
+  if (projectsOpen) load();
+}
 function setNav() {
   var signedIn = !!S.me && !S.offline;
   document.body.classList.toggle("signed-out", !signedIn);
   navEl.replaceChildren();
-  if (!signedIn) return;
+  if (!signedIn) { projectsOpen = false; navProjects = null; return; }
   var cur = navSection();
   NAV.forEach(function (n) {
     // Single-user installations (self-host behind Access) have no shared workspaces: no Workspaces section.
     if (n[0] === "workspaces" && !S.multiUser) return;
-    navEl.append(h("a", { href: n[2], "aria-current": n[0] === cur ? "page" : null, dataset: { nav: n[0] } }, icon(n[3]), h("span", { class: "full", text: n[1] }), n[4] ? h("span", { class: "short", text: n[4] }) : null));
+    var link = h("a", { href: n[2], "aria-current": n[0] === cur ? "page" : null, dataset: { nav: n[0] } }, icon(n[3]), h("span", { class: "full", text: n[1] }), n[4] ? h("span", { class: "short", text: n[4] }) : null);
+    if (n[0] === "projects") projectNav(link);
+    else navEl.append(link);
   });
 }
 function initials(s) { var t = String(s || "?").trim(); return (t[0] || "?").toUpperCase(); }
@@ -917,7 +976,7 @@ function viewLogin(note) {
       pass.value = "";
       S.csrf = r.csrf;
       var me = await api("GET", "/api/me", undefined, { noAuthRedirect: true });
-      API_BASE_HINT = me.api_base || "See your installation configuration"; S.me = me.principal; S.csrf = me.csrf || S.csrf; S.multiUser = !!me.multi_user;
+      API_BASE_HINT = me.api_base || "See your installation configuration"; S.me = me.principal; S.csrf = me.csrf || S.csrf; S.multiUser = !!me.multi_user; S.directory = me.directory || {};
       purgeForeignDrafts(S.me.id);
       route();
     } catch (err) { showErr(msg, err); btn.disabled = false; }
@@ -1348,7 +1407,7 @@ function toggleProjectSettings(pid, opener) {
     try {
       var r = await api("PATCH", "/api/projects/" + enc(pid), b);
       projectTitles[pid] = r.title; if (r.path) projectPaths[pid] = r.path;
-      toast("Project updated"); focusAddrAfterRender = true; route();
+      navProjects = null; toast("Project updated"); focusAddrAfterRender = true; route();
     } catch (err) { if (b.slug) addrError(sl, msg, err); else sectionErr(msg, err); save.disabled = false; }
   } }, h("h2", { text: "Project settings" }), msg,
     h("label", { class: "field" }, h("span", { text: "Title" }), title),
@@ -2518,7 +2577,7 @@ async function viewWelcome(pick) {
 
   // Step 1: pick an agent.
   function drawPicker() {
-    clearTimeout(timer);
+    clearTimeout(timer); showMsg(msg, "");
     var grid = h("div", { class: "onb-grid", role: "list" });
     cat.forEach(function (a) {
       grid.append(h("div", { role: "listitem" }, h("a", { class: "onb-agent" + (a.generic ? " generic" : ""), href: "#/welcome/" + enc(a.key), onclick: function (e) { e.preventDefault(); chosen = a.key; save({ agents: [a.key] }); drawConnect(); } },
@@ -2537,13 +2596,34 @@ async function viewWelcome(pick) {
     if (starting) { var wait = starting, sk = h("ul", { class: "onb-card" }); starting = null; body.replaceChildren(head("Connect " + a.name), onbProgress(d.steps), msg, sk); skeletonRows(sk, 2); return wait.then(function () { if (alive) drawConnect(); }); }
     clearTimeout(timer);
     var status = h("p", { class: "onb-wait", role: "status", "aria-live": "polite" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Waiting for " + a.name + " to connect…");
-    // "I've connected it" sits with the waiting line (the page also notices by itself).
-    var checkNow = h("button", { type: "button", class: "secondary", onclick: function () { onbLoad(true).then(function (r) { d = r; if (r.connections > connectedAt) drawTry(); else showMsg(msg, "No new connection yet. Finish the steps in " + a.name + ", then check again."); }, function () { showMsg(msg, "Couldn't check. Try again."); }); } }, "I've connected it");
+    var claudeBefore = d.claude_connected_at;
+    function connected(r) {
+      if (a.key === "claude") return r.claude_connected_at && (!claudeBefore || r.claude_connected_at > claudeBefore);
+      return r.connections > connectedAt;
+    }
+    function verified() {
+      if (!alive || !waitRow.isConnected) return;
+      clearTimeout(timer);
+      showMsg(msg, "");
+      drawTry();
+    }
+    var checkNow = h("button", { type: "button", class: "secondary", onclick: async function () {
+      checkNow.disabled = true; checkNow.textContent = "Checking…";
+      try {
+        var r = await onbLoad(true);
+        if (!alive || !waitRow.isConnected) return;
+        d = r;
+        if (connected(r)) return verified();
+        showMsg(msg, a.key === "claude" ? "No new connection from Claude yet. Finish connecting in Claude, then check again." : "No new connection yet. Finish the steps in " + a.name + ", then check again.");
+      } catch (e) {
+        if (waitRow.isConnected) showMsg(msg, "Couldn't check. Try again.");
+      } finally { checkNow.disabled = false; checkNow.textContent = "Check connection"; }
+    } }, "Check connection");
     var waitRow = h("div", { class: "onb-wait-row" }, status, checkNow);
     var ol = h("ol", { class: "onb-steps" });
     a.steps.forEach(function (t, i) {
       var li = h("li", null, h("span", { text: t }));
-      if (i === 0 && a.directory_url) li.append(" ", h("a", { class: "btn", href: a.directory_url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), "Open " + a.name + " listing"));
+      if (i === 0 && a.directory_url) li.append(" ", h("a", { class: "btn", href: a.directory_url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), "Open Agent Library in " + a.name));
       // The label follows "Copy " in the button's name: a file name such as mcp.json stays as written, the default reads "Copy command".
       if (i === 0 && a.command) li.append(onbCopyBox(a.command, a.command_label && a.command_label !== "Command" ? a.command_label : "command"));
       if (i === 0 && a.message) li.append(onbCopyBox(a.message, "message for " + a.name));
@@ -2551,27 +2631,39 @@ async function viewWelcome(pick) {
       ol.append(li);
     });
     var alt = a.mcp_url && a.how !== "api-key" ? h("details", { class: "onb-alt" }, h("summary", null, "Other ways to connect"),
-      h("p", { class: "small" }, "Any agent that can add a remote MCP server can use this address. It will ask you to sign in and choose projects:"), onbCopyBox(a.mcp_url, "MCP address"),
+      h("p", { class: "small" }, a.key === "claude" ? "In Claude, go to Customize → Connectors → Add → Custom → Web. Name it Agent Library and paste this address." : "Any agent that can add a remote MCP server can use this address. It will ask you to sign in and choose projects:"), onbCopyBox(a.mcp_url, "MCP address"),
       a.how !== "agent-connect" ? h("p", { class: "small" }, "Agent can't add MCP servers? Ask it to open " + a.mcp_url.replace(/\/mcp$/, "/agent-connect") + " instead; it will send you a link and a code to approve.") : null) : null;
     body.replaceChildren(head("Connect " + a.name, a.how === "agent-connect" ? a.name + " connects itself; you approve it and choose what it can see." : "You'll sign in to Agent Library and choose which projects " + a.name + " can use. Start with one project; you can change it any time."),
       onbProgress(d.steps), msg,
       h("div", { class: "card onb-card" }, h("div", { class: "onb-card-head" }, a.generic ? null : onbAgentLogo(a), h("h2", { text: a.name })), ol, waitRow, alt),
       h("div", { class: "row onb-card-foot" }, h("button", { type: "button", class: "ghost", onclick: drawPicker }, "Choose a different agent")));
     applyRouteFocus();
-    poll(function (r) { return r.connections > connectedAt; }, function () { drawTry(); });
+    poll(connected, verified, a.key === "claude" && pick === "claude" && !!window.opener);
   }
 
   // Step 3: try it. Done when an agent saves a document (the welcome document doesn't count).
   function drawTry() {
     var a = byKey[chosen] || { name: "your agent", prompt: 'Save a short note called "Hello" to my Agent Library.' };
     var status = h("p", { class: "onb-wait", role: "status", "aria-live": "polite" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Waiting for the first save…");
-    body.replaceChildren(head(a.name + " is connected", "Now ask it to save something. Every save is kept as a version with the agent's name on it."),
+    var claude = a.key === "claude" && !!d.claude_connected_at;
+    var complete = claude && d.steps.first_save;
+    var heading = claude ? pageHead("Claude is connected", { eyebrow: stepLabel(), sub: "Claude reached your library. You can close this tab and return to Claude." })
+      : head(a.name + " is connected", "Now ask it to save something. Every save is kept as a version with the agent's name on it.");
+    body.replaceChildren(heading,
       onbProgress(d.steps), msg,
       h("div", { class: "card onb-card" }, h("div", { class: "onb-card-head" }, a.icon && !a.generic ? onbAgentLogo(a) : null, h("h2", { text: "Try it" })),
         a.prompt ? [h("p", null, "Send " + a.name + " this:"), onbCopyBox(a.prompt, "prompt")] : h("p", null, "Save a document with your agent or script, then come back here."),
-        status),
-      h("div", { class: "row onb-card-foot" }, h("button", { type: "button", class: "ghost", onclick: drawAnother }, "Skip this")));
+        complete ? null : status),
+      h("div", { class: "row onb-card-foot" },
+        claude ? h("button", { type: "button", onclick: function () { finish("#/"); } }, icon("check"), "Done") : null,
+        h("button", { type: "button", class: "ghost", onclick: drawAnother }, claude ? "Add another agent" : "Skip this")));
     applyRouteFocus();
+    // Only dismiss a dedicated setup popup. Never close the user's regular library tab or Claude's OAuth callback.
+    if (claude && pick === "claude" && window.opener && history.length === 1) {
+      var closeTimer = setTimeout(function () { if (alive && heading.isConnected) window.close(); }, 2000);
+      S.cleanups.push(function () { clearTimeout(closeTimer); });
+    }
+    if (complete) return;
     if (d.steps.first_save) return drawSaved();
     poll(function (r) { return r.steps.first_save; }, drawSaved);
   }
@@ -2598,21 +2690,29 @@ async function viewWelcome(pick) {
       h("div", { class: "row onb-foot" }, h("span", { class: "spacer" }), h("button", { type: "button", onclick: function () { finish(d.welcome ? "#/p/" + enc(d.welcome.project_id) + "/a/" + enc(d.welcome.artifact_id) : "#/"); } }, "Finish setup")));
     applyRouteFocus();
   }
-  // Poll /api/onboarding while the page is visible (every 3 s for 10 minutes, then stop and offer a check button).
-  function poll(test, next) {
+  // Poll while visible or waiting to dismiss a dedicated popup (every 3 s for 10 minutes, then stop and offer a check button).
+  function poll(test, next, popup) {
+    var waiting = body.querySelector(".onb-wait");
     clearTimeout(timer); pollStop = Date.now() + 10 * 60 * 1000;
     (function tick() {
       timer = setTimeout(async function () {
         if (!alive) return;
-        if (document.hidden) return tick();
-        try { var r = await onbLoad(true); if (!alive) return; d = r; if (test(r)) return next(); } catch (e) {}
+        if (document.hidden && !popup) return tick();
+        try {
+          var r = await onbLoad(true);
+          if (!alive || !waiting.isConnected) return;
+          d = r; if (test(r)) return next();
+        } catch (e) { if (!waiting.isConnected) return; }
         if (Date.now() < pollStop) tick();
-        else { var w = body.querySelector(".onb-wait"); if (w) w.replaceChildren("Still waiting. ", h("button", { type: "button", class: "ghost", onclick: function () { poll(test, next); w.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), "Checking…"); } }, "Check again")); }
+        else { var w = body.querySelector(".onb-wait"); if (w) w.replaceChildren("Still waiting. ", h("button", { type: "button", class: "ghost", onclick: function () { poll(test, next, popup); w.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), "Checking…"); } }, "Check again")); }
       }, 3000);
     })();
   }
   if (chosen && pick) drawConnect();
-  else if (d.connections > 0 && !d.steps.first_save) { chosen = chosen || (d.agents && d.agents[0]) || null; drawTry(); }
+  else if (d.connections > 0 && !d.steps.first_save) {
+    chosen = chosen || (d.agents && d.agents[0]) || null;
+    if (chosen === "claude" && !d.claude_connected_at) drawConnect(); else drawTry();
+  }
   else if (d.connections > 0) drawAnother();
   else drawPicker();
 }
@@ -2886,6 +2986,10 @@ async function ensureProjectTitle(pid) {
 function setCrumbsTitle(pid) {
   var a = crumbsEl.querySelector("a[href='#/p/" + enc(pid) + "']");
   if (a && projectTitles[pid]) { a.textContent = projectTitles[pid]; a.title = projectTitles[pid]; }
+  var back = document.getElementById("project-back");
+  if (back && back.getAttribute("href") === "#/p/" + enc(pid) && projectTitles[pid]) {
+    back.title = "Back to " + projectTitles[pid]; back.setAttribute("aria-label", back.title);
+  }
   // Current-page crumb (project page) is text, not a link.
   var only = crumbsEl.children.length === 1 && crumbsEl.firstChild.getAttribute("aria-current") === "page" && crumbsEl.firstChild.textContent === pid ? crumbsEl.firstChild : null;
   if (only && projectTitles[pid]) { only.textContent = projectTitles[pid]; only.title = projectTitles[pid]; }
@@ -3306,7 +3410,9 @@ function connectionHelp(open) {
   var base = /^https?:\/\//.test(API_BASE_HINT) ? API_BASE_HINT.replace(/\/v1\/?$/, "") : null;
   // Steps exist only with an address (MCP_HOST set): each one pastes it.
   var mcp = base ? base + "/mcp" : null;
-  var steps = mcp ? [["Claude", "Settings → Connectors → Add custom connector. Name it Agent Library and paste the address."],
+  var claude = S.directory && S.directory.claude;
+  var steps = mcp ? [["Claude", [claude ? [h("a", { href: claude, target: "_blank", rel: "noopener noreferrer" }, "Open Agent Library in Claude"), " and choose Connect. For manual setup, use "] : null,
+    "Customize → Connectors → Add → Custom → Web. Name it Agent Library and paste the address."]],
     ["ChatGPT", "Settings → Plugins (called Apps in some versions), turn on developer mode, then Create. Paste the address and choose OAuth."],
     // Commands are <code> (it wraps anywhere, so a long address never widens the page at phone width).
     ["Codex", ["Run ", h("code", { text: "codex mcp add agent-library --url " + mcp }), ", then ", h("code", { text: "codex mcp login agent-library" }), "."]],
@@ -3981,6 +4087,7 @@ async function viewArtifact(pid, aid, initialTab) {
       var r = await api("PATCH", base, Object.assign({ expected_meta_version: expectedMeta != null ? expectedMeta : A.meta.meta_version }, fields), { key: uuid() });
       if (fDescription) A.meta.template_description = r.template_description;
       A.meta.meta_version = r.meta_version; A.meta.title = r.title; A.meta.folder = r.folder; A.meta.tags = r.tags; A.meta.trashed = r.trashed;
+      if (fields.folder !== undefined) fdInvalidate(pid);
       fillMeta(); if (A.refreshUpdated) A.refreshUpdated(); showMsg(metaMsg, okText, true); return r;
     } catch (err) {
       if (err.status === 409) { showMsg(metaMsg, "Details were changed elsewhere (now version " + (err.data.error.current_meta_version || "?") + "). Reloaded; review and try again."); await reloadMeta(); }
@@ -6571,7 +6678,7 @@ function bootRefused(e) {
 }
 // Use a signed-in identity. False for a non-human principal.
 async function bootApply(me) {
-  API_BASE_HINT = me.api_base || "See your installation configuration"; S.me = me.principal; S.csrf = me.csrf; S.multiUser = !!me.multi_user;
+  API_BASE_HINT = me.api_base || "See your installation configuration"; S.me = me.principal; S.csrf = me.csrf; S.multiUser = !!me.multi_user; S.directory = me.directory || {};
   if (S.me.kind !== "human") { S.me = null; return false; }
   purgeForeignDrafts(S.me.id);
   await offCheckOwner(S.me.id);

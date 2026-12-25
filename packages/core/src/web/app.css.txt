@@ -57,6 +57,18 @@ body.signed-out .side{display:none}
 .nav a[aria-current=page] svg{color:var(--accent)}
 .side .grow-space{flex:1}
 .nav .short{display:none}
+.nav-project-row{position:relative}
+.nav-project-row a{padding-right:42px}
+.nav-project-row .nav-toggle{position:absolute;top:0;right:0;width:40px;height:40px;color:var(--muted)}
+.nav-toggle[aria-expanded=true] svg{transform:rotate(90deg)}
+#nav-projects{position:relative;max-height:45vh;overflow-y:auto;margin:2px 0 6px 19px;padding-left:8px;border-left:1px solid var(--line2)}
+#nav-projects > span{display:block;padding:6px 10px;overflow-wrap:anywhere}
+#nav-projects .nav-workspace{color:var(--faint);font-size:12px;font-weight:600}
+#nav-projects a{font-size:14px;min-height:34px;padding:6px 10px}
+#nav-projects a span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#nav-projects a[aria-current]{background:var(--accent-soft);color:var(--accent);font-weight:600}
+#project-back{flex:none;min-height:36px;padding:6px 11px;gap:6px}
+#project-back svg{transform:rotate(180deg);width:18px;height:18px}
 .side .side-note{padding:8px 10px;font-size:12.5px;color:var(--faint)}
 .col{min-width:0;display:flex;flex-direction:column}
 .top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;min-height:var(--top-h);padding:8px 24px;padding-top:calc(8px + env(safe-area-inset-top,0px));padding-right:calc(24px + env(safe-area-inset-right,0px));background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
@@ -385,6 +397,10 @@ code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anyw
  .side{position:fixed;z-index:30;left:0;right:0;bottom:0;top:auto;height:auto;flex-direction:row;padding:6px max(8px,env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) max(8px,env(safe-area-inset-left,0px));border-right:0;border-top:1px solid var(--line);background:color-mix(in srgb,var(--side) 94%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);overflow:visible}
  .side .brand,.side .grow-space,.side .side-note{display:none}
  .nav{flex-direction:row;flex:1;gap:4px}
+ .nav-project-row{display:contents}
+ .nav-project-row .nav-toggle,#nav-projects,#project-back span{display:none}
+ #project-back{width:44px;min-height:44px;padding:0}
+ .top:has(#project-back) .brand{display:none}
  .nav a{flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;gap:2px;min-height:52px;padding:4px 2px;font-size:12px;text-align:center}
  .nav a:has(.short) .full{display:none}.nav .short{display:inline}
  .nav a span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -407,6 +423,12 @@ code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anyw
  .list li{padding:12px 14px;gap:4px 10px}
  .list li.link .badge{display:none}
  .list li .ficon-sm,.list li .skel-icon{width:32px;height:32px}
+}
+/* Give short project paths room for the parent and the current page on phones.
+   Longer paths already have the link that skips over hidden ancestors. */
+@media (max-width:480px){
+ #project-back + .crumbs:not(:has(.crumb-gap)) > :nth-last-child(n+4){display:none}
+ #project-back + .crumbs{gap:4px}
 }
 @media (max-width:360px){.crumbs .sep,.crumbs a,.crumbs .crumb-gap.crumb-gap{display:none}.page-head .ph-actions > *{flex:1 1 100%}}
 /* ---------- document reader / editor ---------- */
@@ -872,7 +894,7 @@ code.wrap{overflow-wrap:anywhere;word-break:break-all}
 .onb-card-head h2{margin:0;font-size:18px}
 .onb-steps{margin:0 0 12px;padding-left:22px;display:flex;flex-direction:column;gap:10px}
 .onb-steps li{line-height:1.5}
-.onb-steps .btn{margin-top:6px}
+.onb-steps .btn{margin-top:6px;max-width:100%;white-space:normal}
 .onb-copy{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 0}
 .onb-copy-text{flex:1 1 260px;display:block;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sunk);user-select:all}
 .onb-copy .msg{flex-basis:100%;margin:0}

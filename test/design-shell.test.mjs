@@ -106,6 +106,21 @@ test("breadcrumb: earlier crumbs are links, the current page is text with aria-c
   await page.goto(ORIGIN + "/#/p/alpha"); await page.waitForFunction(() => document.querySelector("#crumbs [aria-current=page]")?.textContent === "Alpha notes");
 });
 
+test("the Projects disclosure switches projects without leaving the current page to expand it", { skip: !haveChrome }, async () => {
+  await page.goto(ORIGIN + "/#/p/alpha");
+  await page.waitForSelector('#project-back[href="#/projects"]');
+  await page.focus(".nav-toggle"); await page.keyboard.press("Enter");
+  await page.waitForSelector('#nav-projects a[aria-current="location"][href="#/p/alpha"]');
+  assert.equal(await page.evaluate(() => location.hash), "#/p/alpha");
+  await page.click('#nav-projects a[href="#/p/empty-one"]');
+  await page.waitForSelector('#nav-projects a[aria-current="location"][href="#/p/empty-one"]');
+  assert.equal(await page.$eval(".nav-toggle", (b) => b.getAttribute("aria-expanded")), "true");
+  await page.click(".nav-toggle");
+  assert.equal(await page.$eval("#nav-projects", (list) => list.hidden), true);
+  await page.click("#project-back");
+  await page.waitForFunction(() => location.hash === "#/projects" && !document.querySelector("#project-back"));
+});
+
 test("account menu is labelled with the signed-in account, keyboard operable, and returns focus", { skip: !haveChrome && "Chrome not installed" }, async () => {
   await page.goto(ORIGIN + "/#/"); await page.waitForSelector("button.acct");
   assert.equal(await page.$eval("button.acct", (b) => b.getAttribute("aria-label")), "Account: Owner");

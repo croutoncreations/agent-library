@@ -311,6 +311,16 @@ test("Chrome: browse folders, breadcrumbs, create a subfolder, upload into it, r
       const crumbs = await page.evaluate(() => [...document.querySelectorAll("#crumbs a, #crumbs span:not(.sep)")].map((e) => e.textContent));
       assert.deepEqual(crumbs.slice(-3), ["UI tree", "folder1", "nesteda"], JSON.stringify(crumbs));
       await page.screenshot({ path: `tmp/test-evidence/folders-${vp.n}.png`, fullPage: true });
+      // Back follows the hierarchy even after a reload, independently of the previous history entry.
+      const folderHash = await page.evaluate(() => location.hash);
+      await page.click("ul.list:not(.fd-sub) a");
+      await page.waitForSelector('#project-back[aria-label="Back to nesteda"]');
+      await page.reload();
+      await page.waitForSelector('#project-back[aria-label="Back to nesteda"]');
+      assert.equal(await page.$eval("#project-back", (b) => b.hash), folderHash);
+      await page.click("#project-back");
+      await page.waitForSelector('#project-back[aria-label="Back to folder1"]');
+      await page.waitForFunction(() => [...document.querySelectorAll("ul.list:not(.fd-sub) a")].some((a) => a.textContent === "Inside"));
       // Folder actions: an inline labelled group on desktop; one "Folder actions" menu on phones.
       const vis = () => page.evaluate(() => [...document.querySelectorAll(".fd-group button")].filter((b) => b.offsetParent).map((b) => b.textContent));
       if (vp.n === "mobile") {
