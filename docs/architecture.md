@@ -62,7 +62,8 @@ The deployable Worker is a committed, byte-pinned bundle. `npm run build:design`
 - `src/auth.ts` (the per-project document cap, `PROJECT_ARTIFACT_LIMIT`, `build-artifact-limits.mjs`);
 - `src/diagrams/*` plus the pinned Mermaid bundle from `node_modules/mermaid` (diagrams in Markdown, [diagrams.md](diagrams.md), `build-diagrams.mjs`);
 - the rendered HTML page wrapper (`build-html-page-fixes.mjs`);
-- `src/connection-access/*` (changing a connected app's projects, [connection-access.md](connection-access.md), `build-connection-access.mjs`, the last step).
+- `src/connection-access/*` (changing a connected app's projects, [connection-access.md](connection-access.md), `build-connection-access.mjs`).
+- `build-oauth-idem-scope.mjs` isolates OAuth retry keys per connection in the final step. An identical request matching an untagged owner record gets `idempotency_scope_changed` (409). Verify the outcome before using a new key. New browser records have a `browser:` digest prefix. Older Workers may reject browser retries of those records after rollback.
 
 Diagrams are drawn in the reader's browser, never on the server: a same-origin Web Worker runs Mermaid and returns SVG text, which the app shows as an `<img>` from a `blob:` URL. Nothing in a diagram can run script, and the app CSP is unchanged.
 
