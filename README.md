@@ -50,7 +50,7 @@ cp scripts/self-host/example.json .self-host.json   # fill in your resource IDs 
 npm run setup:self-host -- --input .self-host.json  # offline: validates and stages dist/self-host/
 ```
 
-Then [connect your agents](docs/agent-setup.md).
+Then [connect your agents](docs/agent-setup.md) or [use the `al` CLI with an API key](docs/agent-setup.md#command-line).
 
 ## Limits
 

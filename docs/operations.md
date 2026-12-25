@@ -6,7 +6,7 @@ How to upgrade, back up and roll back your installation. Keep your config, the r
 
 1. Read the [changelog](../CHANGELOG.md) for the new release, including any new migrations. Use a tagged release and the Node version in `.node-version`.
 2. Back up the projects you care about (see below).
-3. In the new checkout, run `npm ci`, then generate config into a **new** directory with the same `.self-host.json`: `npm run setup:self-host -- --input .self-host.json --out dist/self-host-NEXT`. Compare it with your previous `dist/self-host/wrangler.json`. The generator never overwrites existing output or touches your Cloudflare resources.
+3. In the new checkout, run `npm ci`, then generate config into a **new** directory with the same `.self-host.json`: `npm run setup:self-host -- --input .self-host.json --out dist/self-host-NEXT`. Compare it with your previous `dist/self-host/wrangler.json`, and copy over any `vars` you added or changed by hand, such as [storage limits](self-hosting.md#changing-storage-limits): the generator doesn't carry them over, and deploying without them puts the defaults back. The generator never overwrites existing output or touches your Cloudflare resources.
 4. See what will change: `npx wrangler d1 migrations list DB --config dist/self-host-NEXT/wrangler.json --remote`. Migrations shipped here are additive only.
 5. Apply and deploy: `npx wrangler d1 migrations apply DB --config dist/self-host-NEXT/wrangler.json --remote`, then `npx wrangler deploy --config dist/self-host-NEXT/wrangler.json`. (Pipeline users: merge to `main` instead; never deploy by hand alongside the pipeline.)
 6. Check that you can sign in, an agent can read and write, revoking still works, and an upload round-trips. Keep the previous output directory until you're happy.
@@ -23,7 +23,7 @@ Project backups cover projects, documents and files you and your agents create, 
 
 Limits:
 - It's one project at a time, held in memory, so very large projects may exceed Worker limits. A project can hold up to `PROJECT_ARTIFACT_LIMIT` documents (default 1,000, at most 10,000), and a library near that size is more likely to hit this limit. Check that a large project exports and restores before you rely on it. There's no whole-account backup yet.
-- Folders and App Connect data aren't included (see above).
+- The folder tree and each document's `folder_id` are included, so folders restore with their documents ([folders.md](folders.md#backup)). App Connect data isn't included (see above).
 - Cloudflare D1's own point-in-time recovery restores the database but not R2 files, so it isn't a complete backup on its own.
 
 Backups use format `agent-library-backup/3`: documents' review mode, pending and closed proposals (with their files) and review records are included, and the project's default for new documents. Older `/1` and `/2` backups still restore. Restore imports history exactly as it was, including agent versions from before a document required review.
