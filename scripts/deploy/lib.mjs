@@ -206,7 +206,9 @@ export function sqlStatements(sql) {
 }
 
 export function nonAdditiveStatements(sql) {
-  return sqlStatements(sql).filter((st) => !ADDITIVE.some((re) => re.test(st)) || /^INSERT\s+OR\s+(REPLACE|ROLLBACK|ABORT|FAIL)\b/i.test(st));
+  // An upsert (INSERT ... ON CONFLICT ... DO UPDATE) overwrites existing rows, like UPDATE; DO NOTHING does not.
+  return sqlStatements(sql).filter((st) => !ADDITIVE.some((re) => re.test(st)) || /^INSERT\s+OR\s+(REPLACE|ROLLBACK|ABORT|FAIL)\b/i.test(st)
+    || (/^INSERT\s/i.test(st) && /\bON\s+CONFLICT\b.*\bDO\s+UPDATE\b/i.test(st)));
 }
 
 export function readMigrations(dir) {
