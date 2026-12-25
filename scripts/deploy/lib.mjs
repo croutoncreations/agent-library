@@ -183,30 +183,76 @@ const ADDITIVE = [
 ];
 export const APPROVAL_MARKER = /^--\s*owner-approved-destructive:\s*\S.+$/m;
 
-// Split SQL into statements, dropping -- and /* */ comments but never inside quoted
-// strings or identifiers ('..', "..", `..`, [..]). Trigger bodies (BEGIN ... END) stay whole.
-export function sqlStatements(sql) {
-  const out = []; let cur = ''; let i = 0;
+// Retain SQL for diagnostics and a parallel copy with quoted tokens masked for classification.
+// SQLite completes a trigger at "; END ;" (also accept EOF after END). The END of a CASE
+// expression is part of the preceding statement, never a standalone terminator.
+function scanStatements(sql) {
+  const out = [];
   const closer = { "'": "'", '"': '"', '`': '`', '[': ']' };
-  while (i < sql.length) {
-    const c = sql[i], two = sql.slice(i, i + 2);
-    if (two === '--') { while (i < sql.length && sql[i] !== '\n') i++; cur += ' '; continue; }
-    if (two === '/*') { const e = sql.indexOf('*/', i + 2); i = e < 0 ? sql.length : e + 2; cur += ' '; continue; }
-    if (closer[c]) { const e = sql.indexOf(closer[c], i + 1); const j = e < 0 ? sql.length : e + 1; cur += sql.slice(i, j); i = j; continue; }
-    if (c === ';') {
-      const t = cur.trim();
-      if (/^CREATE\s+(TEMP\s+|TEMPORARY\s+)?TRIGGER\s/i.test(t) && !/\bEND$/i.test(t)) { cur += ';'; i++; continue; }
-      if (t) out.push(t.replace(/\s+/g, ' '));
-      cur = ''; i++; continue;
+  let text = '', code = '', bodyStart = 0, malformed = false;
+  function finish(eof) {
+    const trigger = /^\s*CREATE\s+(TEMP\s+|TEMPORARY\s+)?TRIGGER\s/i.test(code);
+    const open = trigger && !(bodyStart && /^\s*END\s*$/i.test(code.slice(bodyStart)));
+    if (open && !eof) {
+      text += ';';
+      code += ';';
+      bodyStart = code.length;
+      return;
     }
-    cur += c; i++;
+    if (text.trim() || malformed) out.push({
+      sql: text.trim().replace(/\s+/g, ' '), code: code.trim(), invalid: malformed || open,
+    });
+    text = code = '';
+    bodyStart = 0;
   }
-  if (cur.trim()) out.push(cur.trim().replace(/\s+/g, ' '));
+  for (let i = 0; i < sql.length;) {
+    const c = sql[i], two = sql.slice(i, i + 2);
+    if (two === '--' || two === '/*') {
+      if (two === '--') {
+        while (i < sql.length && sql[i] !== '\n') i++;
+      } else {
+        const end = sql.indexOf('*/', i + 2);
+        if (end < 0) { malformed = true; break; }
+        i = end + 2;
+      }
+      text += ' ';
+      code += ' ';
+    } else if (closer[c]) {
+      const start = i++;
+      for (;;) {
+        const end = sql.indexOf(closer[c], i);
+        if (end < 0) { malformed = true; i = sql.length; break; }
+        i = end + 1;
+        if (c === '[' || sql[i] !== c) break;
+        i++; // doubled quote
+      }
+      text += sql.slice(start, i);
+      code += '?';
+    } else if (c === ';') {
+      finish(false);
+      i++;
+    } else {
+      text += c;
+      code += c;
+      i++;
+    }
+  }
+  finish(true);
   return out;
 }
 
+export function sqlStatements(sql) {
+  return scanStatements(sql).map((st) => st.sql);
+}
+
+// SQLite identifiers may contain dollars and non-ASCII characters. Match whole keywords,
+// including conflict clauses after a DO NOTHING and comments between tokens.
+const UPSERT = /(?:^|[^\w$\u0080-\uffff])ON\s+CONFLICT(?![\w$\u0080-\uffff])[\s\S]*?[^\w$\u0080-\uffff]DO\s+UPDATE(?![\w$\u0080-\uffff])/i;
+
 export function nonAdditiveStatements(sql) {
-  return sqlStatements(sql).filter((st) => !ADDITIVE.some((re) => re.test(st)) || /^INSERT\s+OR\s+(REPLACE|ROLLBACK|ABORT|FAIL)\b/i.test(st));
+  return scanStatements(sql).filter(({ code, invalid }) =>
+    invalid || !ADDITIVE.some((re) => re.test(code)) || (/^INSERT\s/i.test(code) && UPSERT.test(code))
+  ).map((st) => st.sql);
 }
 
 export function readMigrations(dir) {
