@@ -245,7 +245,7 @@ test("browser: document media open as a gallery with Previous/Next, arrow keys a
   // A single image has no gallery controls.
   await page.goto(`${ORIGIN}/#/p/${PID}/a/${docId}`);
   await page.waitForSelector(".preview img[data-artifact]");
-  await page.click(".preview img[data-artifact]");
+  await page.locator(".preview img[data-artifact]").filter((img) => img.complete && img.naturalWidth > 0).click();
   await page.waitForSelector(".lightbox img");
   assert.equal(await page.$(".lightbox .gnav"), null);
   await page.keyboard.press("Escape");
@@ -274,7 +274,7 @@ test("browser: Preview has a full-screen mode that covers the app chrome; Escape
     await page.keyboard.down("Shift"); for (let k = 0; k < 8; k++) await page.keyboard.press("Tab"); await page.keyboard.up("Shift");
     assert.ok(await page.evaluate(() => document.querySelector("section.fs-on").contains(document.activeElement) || document.activeElement === document.body), "Shift+Tab stays in full screen");
     // The gallery still opens on top of full screen; Escape closes only the gallery first.
-    await page.click("section.fs-on .preview img[data-artifact]");
+    await page.locator("section.fs-on .preview img[data-artifact]").filter((img) => img.complete && img.naturalWidth > 0).click();
     await page.waitForSelector(".lightbox");
     await page.keyboard.press("Escape");
     assert.equal(await page.$(".lightbox"), null);
