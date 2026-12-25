@@ -363,6 +363,14 @@ function onUnauthenticated() {
 
 // ---------- shell / routing ----------
 function runCleanups(discard) { var c = S.cleanups; S.cleanups = []; c.forEach(function (f) { try { f(discard); } catch (e) {} }); }
+function currentCrumbHref() {
+  // Never copy one-time codes, invite tokens, checkout sessions or access prompts into a link.
+  var route = location.hash.split("?")[0];
+  if (/^#\/invite(?:\/|$)/.test(route)) return "#/workspaces";
+  if (/^#\/cli(?:\/|$)/.test(route)) return "#/cli";
+  if (route === "#/settings/upgraded") return "#/settings/account";
+  return /^#\/p\/[^/]+\/a\//.test(route) ? location.hash : route || "#/";
+}
 function setCrumbs(items) {
   crumbsEl.replaceChildren();
   // Always go up one level, even for a deep link opened from outside the library.
@@ -377,25 +385,33 @@ function setCrumbs(items) {
   // No empty "Breadcrumb" landmark (sign-in); the element keeps its layout space.
   if (items.length) { crumbsEl.removeAttribute("role"); crumbsEl.setAttribute("aria-label", "Breadcrumb"); }
   else { crumbsEl.setAttribute("role", "presentation"); crumbsEl.removeAttribute("aria-label"); }
-  // A long path (a document deep in folders) keeps its first crumb, the last folder and the current page on a narrow
-  // screen (the folder before that too, from 481px); the ones between fold into "…" there (CSS: .crumb-mid,
-  // .crumb-near, .crumb-gap), so 44px touch links fit beside the account button. Each crumb owns the separator before
-  // it, so hidden ones take theirs along. The "…" is a link up to the nearest folder it hides (one per width).
-  var n = items.length, long = n > 4;
-  function gapLink(it, cls) {
-    return it && it.href ? h("a", { href: it.href, class: "crumb-gap " + cls, title: it.t, "aria-label": "Up to " + it.t, text: "…" }) : h("span", { class: "crumb-gap " + cls, "aria-hidden": "true", text: "…" });
+  // Compact paths keep their last two or three links. The popover gives every ancestor a full-size target.
+  var n = items.length, path = null;
+  if (n >= 3 && "popover" in HTMLElement.prototype) {
+    path = h("div", { id: "crumb-path", popover: "auto", class: "menu" });
+    crumbsEl.append(h("button", { type: "button", class: "icon crumb-more" + (n > 3 ? " tablet" : ""), popovertarget: path.id,
+      "aria-label": "Show full path", title: "Show full path", text: "…" }));
   }
   items.forEach(function (it, i) {
-    var mid = long && i > 0 && i < n - 3, near = long && i > 0 && i === n - 3;
-    if (long && i === 1) crumbsEl.append(h("span", { class: "sep crumb-gap", "aria-hidden": "true", text: "/" }), gapLink(items[n - 4], "gap-wide"), gapLink(items[n - 3], "gap-narrow"));
-    var hide = mid ? " crumb-mid" : near ? " crumb-near" : "";
-    if (i) crumbsEl.append(h("span", { class: "sep" + hide, "aria-hidden": "true", text: "/" }));
     var last = i === n - 1;
-    // The current page is plain text (not a link); earlier crumbs stay navigable.
-    var el = it.href && !last ? h("a", { href: it.href, text: it.t, title: it.t }) : h("span", { text: it.t, title: it.t, "aria-current": last ? "page" : null });
-    if (hide) el.className = hide.trim();
+    var fold = path && i < n - 2 ? (i < n - 3 ? " fold-tablet" : " fold-phone") : "";
+    if (i) crumbsEl.append(h("span", { class: "sep" + fold, "aria-hidden": "true", text: "/" }));
+    var href = last ? currentCrumbHref() : it.href;
+    var el = h(href ? "a" : "span", { href: href, text: it.t, title: it.t, "aria-current": last ? "page" : null });
+    if (fold) el.className = fold.trim();
+    if (last) {
+      // Jump to the top without reloading the reader, losing edits or clearing a filter.
+      // Modified clicks and Copy Link still use the current view's address.
+      el.addEventListener("click", function (e) {
+        if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        app.focus({ preventScroll: true });
+        window.scrollTo(0, 0);
+      });
+    } else if (path && href) path.append(h("a", { href: href, text: it.t }));
     crumbsEl.append(el);
   });
+  if (path) crumbsEl.append(path);
 }
 // ---------- primary navigation (sidebar on desktop, bottom tab bar on mobile) ----------
 var NAV = [["home", "Home", "#/", "home"], ["projects", "Projects", "#/projects", "folder"], ["workspaces", "Workspaces", "#/workspaces", "users", "Spaces"], ["connections", "Connections", "#/settings/apps", "plug", "Apps"], ["settings", "Settings", "#/settings/account", "settings"]];
@@ -2529,6 +2545,7 @@ function onbProgress(steps) {
 
 async function viewWelcome(pick) {
   var uid = S.me.id, alive = true, timer = 0, pollStop = 0;
+  var claudePopup = pick === "claude" && !!window.opener && history.length === 1;
   var msg = sectionMsg(), body = h("div", { class: "onb" });
   S.cleanups.push(function () { alive = false; clearTimeout(timer); });
   shell([{ t: "Home", href: "#/" }, { t: "Get started" }], body);
@@ -2614,6 +2631,11 @@ async function viewWelcome(pick) {
         if (!alive || !waitRow.isConnected) return;
         d = r;
         if (connected(r)) return verified();
+        if (a.key === "claude" && r.claude_connected_at) {
+          showMsg(msg, "An existing Claude connection has reached your library. No new connection detected.", true);
+          msg.append(" ", h("button", { type: "button", class: "secondary", onclick: function () { finish("#/settings/apps"); } }, "View connections"));
+          return;
+        }
         showMsg(msg, a.key === "claude" ? "No new connection from Claude yet. Finish connecting in Claude, then check again." : "No new connection yet. Finish the steps in " + a.name + ", then check again.");
       } catch (e) {
         if (waitRow.isConnected) showMsg(msg, "Couldn't check. Try again.");
@@ -2638,7 +2660,7 @@ async function viewWelcome(pick) {
       h("div", { class: "card onb-card" }, h("div", { class: "onb-card-head" }, a.generic ? null : onbAgentLogo(a), h("h2", { text: a.name })), ol, waitRow, alt),
       h("div", { class: "row onb-card-foot" }, h("button", { type: "button", class: "ghost", onclick: drawPicker }, "Choose a different agent")));
     applyRouteFocus();
-    poll(connected, verified, a.key === "claude" && pick === "claude" && !!window.opener);
+    poll(connected, verified, a.key === "claude" && claudePopup);
   }
 
   // Step 3: try it. Done when an agent saves a document (the welcome document doesn't count).
@@ -2647,7 +2669,7 @@ async function viewWelcome(pick) {
     var status = h("p", { class: "onb-wait", role: "status", "aria-live": "polite" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Waiting for the first save…");
     var claude = a.key === "claude" && !!d.claude_connected_at;
     var complete = claude && d.steps.first_save;
-    var heading = claude ? pageHead("Claude is connected", { eyebrow: stepLabel(), sub: "Claude reached your library. You can close this tab and return to Claude." })
+    var heading = claude ? pageHead("Claude is connected", { eyebrow: stepLabel(), sub: claudePopup ? "Claude reached your library. This tab will close automatically." : "Claude reached your library. You can close this tab and return to Claude." })
       : head(a.name + " is connected", "Now ask it to save something. Every save is kept as a version with the agent's name on it.");
     body.replaceChildren(heading,
       onbProgress(d.steps), msg,
@@ -2659,7 +2681,8 @@ async function viewWelcome(pick) {
         h("button", { type: "button", class: "ghost", onclick: drawAnother }, claude ? "Add another agent" : "Skip this")));
     applyRouteFocus();
     // Only dismiss a dedicated setup popup. Never close the user's regular library tab or Claude's OAuth callback.
-    if (claude && pick === "claude" && window.opener && history.length === 1) {
+    if (claude && claudePopup) {
+      window.opener.postMessage("agent-library:claude-connected", location.origin);
       var closeTimer = setTimeout(function () { if (alive && heading.isConnected) window.close(); }, 2000);
       S.cleanups.push(function () { clearTimeout(closeTimer); });
     }
@@ -2984,15 +3007,13 @@ async function ensureProjectTitle(pid) {
   try { var r = await api("GET", "/api/projects"); noteProjects(r.projects); setCrumbsTitle(pid); } catch (e) {}
 }
 function setCrumbsTitle(pid) {
-  var a = crumbsEl.querySelector("a[href='#/p/" + enc(pid) + "']");
-  if (a && projectTitles[pid]) { a.textContent = projectTitles[pid]; a.title = projectTitles[pid]; }
+  crumbsEl.querySelectorAll("a[href='#/p/" + enc(pid) + "']").forEach(function (a) {
+    if (projectTitles[pid]) { a.textContent = projectTitles[pid]; a.title = projectTitles[pid]; }
+  });
   var back = document.getElementById("project-back");
   if (back && back.getAttribute("href") === "#/p/" + enc(pid) && projectTitles[pid]) {
     back.title = "Back to " + projectTitles[pid]; back.setAttribute("aria-label", back.title);
   }
-  // Current-page crumb (project page) is text, not a link.
-  var only = crumbsEl.children.length === 1 && crumbsEl.firstChild.getAttribute("aria-current") === "page" && crumbsEl.firstChild.textContent === pid ? crumbsEl.firstChild : null;
-  if (only && projectTitles[pid]) { only.textContent = projectTitles[pid]; only.title = projectTitles[pid]; }
   app.querySelectorAll(".doc-meta [data-project-title]").forEach(function (el) { if (el.dataset.projectTitle === pid && projectTitles[pid]) el.textContent = projectTitles[pid]; });
   var h1 = app.querySelector("h1[data-project-title]");
   if (h1 && h1.dataset.projectTitle === pid && projectTitles[pid] && h1.textContent !== "Trash") h1.textContent = projectTitles[pid];
@@ -3411,7 +3432,8 @@ function connectionHelp(open) {
   // Steps exist only with an address (MCP_HOST set): each one pastes it.
   var mcp = base ? base + "/mcp" : null;
   var claude = S.directory && S.directory.claude;
-  var steps = mcp ? [["Claude", [claude ? [h("a", { href: claude, target: "_blank", rel: "noopener noreferrer" }, "Open Agent Library in Claude"), " and choose Connect. For manual setup, use "] : null,
+  var steps = mcp ? [["Claude", [claude ? [h("a", { href: claude, target: "_blank", rel: "noopener noreferrer" }, "Open Agent Library in Claude"), " and choose Connect, or ",
+    h("a", { href: "#/welcome/claude", target: "_blank", rel: "opener" }, "start guided Claude setup"), ". For manual setup, use "] : null,
     "Customize → Connectors → Add → Custom → Web. Name it Agent Library and paste the address."]],
     ["ChatGPT", "Settings → Plugins (called Apps in some versions), turn on developer mode, then Create. Paste the address and choose OAuth."],
     // Commands are <code> (it wraps anywhere, so a long address never widens the page at phone width).
@@ -3582,6 +3604,11 @@ async function viewApps() {
     }
     catch (err) { if (!alive) return; conns.removeAttribute("aria-busy"); if (err.status === 401) return; conns.replaceChildren(stateBox("error", "alert", "Connections couldn't load", (err.status === 0 ? "You appear to be offline." : err.message) + " No access was changed.", h("button", { type: "button", class: "secondary", onclick: load }, icon("refresh"), "Try again"))); }
   }
+  function onClaudeConnected(e) {
+    if (e.origin === location.origin && e.data === "agent-library:claude-connected" && !conns.querySelector("form")) load();
+  }
+  window.addEventListener("message", onClaudeConnected);
+  S.cleanups.push(function () { window.removeEventListener("message", onClaudeConnected); });
   showAll.addEventListener("change", function () { if (data) draw(); });
   shell([{ t: "Connections" }], connHead(), connectionHelp(true), settingsTabs("apps"),
     h("div", { class: "callout" }, icon("plug"), h("span", null, h("strong", { text: "Reader apps" }), " read (and, if you allowed it, edit) documents and files in the projects listed on each card. You can change the projects, rename an app, or disconnect it here at any time; project changes apply on its next request. Apps connected before files were available see documents only until you reconnect them. Disconnecting takes effect immediately and doesn't delete any documents.")),
@@ -4244,6 +4271,8 @@ async function viewArtifact(pid, aid, initialTab) {
     }
     if (name === "history" && !/[?&](v|tab)=/.test(location.hash)) history.replaceState(null, "", "#/p/" + enc(pid) + "/a/" + enc(aid) + "?tab=history");
     else if (name !== "history" && /[?&]tab=history(?:&|$)/.test(location.hash)) history.replaceState(null, "", location.hash.replace(/([?&])tab=history(&|$)/, function (m, a, b) { return b ? a : ""; }).replace(/[?&]$/, ""));
+    var current = crumbsEl.querySelector("a[aria-current=page]");
+    if (current && A.alive) current.href = currentCrumbHref();
     if (tabBtns[name].onShow) tabBtns[name].onShow();
   }
 

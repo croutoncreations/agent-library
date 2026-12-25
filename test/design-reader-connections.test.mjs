@@ -286,9 +286,10 @@ test("settings: own section; loading/error state for connections keeps nothing o
 });
 
 test("Claude setup verifies authenticated MCP use before closing a dedicated popup", { skip: !haveChrome }, async () => {
-  await page.goto(APP + "/#/");
+  await page.goto(APP + "/#/settings/apps");
+  const link = await page.waitForSelector('.connection-help a[href="#/welcome/claude"]');
   const popup = new Promise((resolve) => page.once("popup", resolve));
-  await page.evaluate(() => { window.open("/#/welcome/claude", "_blank"); });
+  await link.click();
   const setup = await popup;
   try {
     await setup.waitForSelector(".onb-steps a");

@@ -74,15 +74,14 @@ body.signed-out .side{display:none}
 .top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;min-height:var(--top-h);padding:8px 24px;padding-top:calc(8px + env(safe-area-inset-top,0px));padding-right:calc(24px + env(safe-area-inset-right,0px));background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
 .top .brand{display:none;padding:0}
 .crumbs{display:flex;align-items:center;gap:6px;flex:1;min-width:0;font-size:14px;color:var(--muted)}
-.crumbs a,.crumbs span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:22rem}
-.crumbs a{color:var(--muted)}.crumbs a:hover{color:var(--fg);text-decoration:none}
-.crumbs [aria-current=page]{color:var(--fg);font-weight:500}
+.crumbs > a,.crumbs > span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:22rem}
+.crumbs > a{color:var(--accent);text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 45%,transparent);text-underline-offset:3px;line-height:2}
+.crumbs > a[aria-current=page]{color:var(--fg);font-weight:600}
+.crumbs > a:hover,.crumbs > a:focus-visible{color:var(--accent);text-decoration-color:currentColor}
 .crumbs .sep{color:var(--faint);flex:none}
-/* A long path's middle crumbs fold into "…" on a narrow screen (web/app.js.txt: setCrumbs). */
-.crumbs .crumb-gap{display:none;flex:none}
-/* One "…" per width: .gap-wide (481-760px) hides up to the folder before the last two; .gap-narrow (<=480px) one more. */
-@media (max-width:760px){.crumbs .crumb-mid{display:none}.crumbs .sep.crumb-gap,.crumbs .crumb-gap.gap-wide{display:inline-block}}
-@media (max-width:480px){.crumbs .crumb-near,.crumbs .crumb-gap.gap-wide{display:none}.crumbs .crumb-gap.gap-narrow{display:inline-block}}
+.crumbs .crumb-more{display:none;flex:none;width:44px;height:44px;color:var(--accent);font-size:18px}
+#crumb-path{position:fixed;inset:calc(62px + env(safe-area-inset-top,0px)) auto auto max(14px,env(safe-area-inset-left,0px));margin:0;max-height:65dvh;overflow-y:auto;min-width:0;width:min(20rem,90vw)}
+#crumb-path a{min-height:44px;overflow-wrap:anywhere;color:var(--accent)}
 .who{position:relative;display:flex;gap:4px;align-items:center;flex:none}
 .acct{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:4px 10px 4px 4px;border-radius:999px;border:1px solid var(--line2);background:var(--card);color:var(--fg);font-weight:500;font-size:14px}
 .acct:hover{background:var(--hover);filter:none}
@@ -388,7 +387,7 @@ code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anyw
  /* Touch: a checkbox is hit through its label (every one has one); breadcrumb links get a 44px row; icon buttons in a
     row (the Home star) never shrink below their 44px box. */
  label:has(> input[type=checkbox]){min-height:44px;min-width:44px}
- .crumbs a{display:inline-block;min-width:44px;line-height:44px;text-align:center}
+ .crumbs > a{min-width:44px;line-height:44px;text-align:center}
  .list li .icon{flex:none}}
 .life-hint{font-size:12.5px}
 /* ---------- mobile: bottom tab bar, compact header ---------- */
@@ -409,7 +408,7 @@ code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anyw
  .top{padding:8px 14px;padding-top:calc(8px + env(safe-area-inset-top,0px));padding-left:calc(14px + env(safe-area-inset-left,0px));padding-right:calc(14px + env(safe-area-inset-right,0px));gap:10px}
  .top .brand{display:flex}
  .top .brand .name{display:none}
- .crumbs a,.crumbs span{max-width:9rem}
+ .crumbs > a,.crumbs > span{max-width:9rem}
  .acct{padding:4px}.acct .acct-name{display:none}
  main{padding:18px 14px 24px;padding-left:calc(14px + env(safe-area-inset-left,0px));padding-right:calc(14px + env(safe-area-inset-right,0px));padding-bottom:calc(var(--tab-h) + 28px + env(safe-area-inset-bottom,0px))}
  body.signed-out main{padding-bottom:calc(28px + env(safe-area-inset-bottom,0px))}
@@ -424,13 +423,17 @@ code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anyw
  .list li.link .badge{display:none}
  .list li .ficon-sm,.list li .skel-icon{width:32px;height:32px}
 }
-/* Give short project paths room for the parent and the current page on phones.
-   Longer paths already have the link that skips over hidden ancestors. */
-@media (max-width:480px){
- #project-back + .crumbs:not(:has(.crumb-gap)) > :nth-last-child(n+4){display:none}
- #project-back + .crumbs{gap:4px}
+/* Keep the last three links on tablets and the parent and current page on phones. */
+@media (max-width:760px){
+ .crumbs{gap:4px}
+ .crumbs > .crumb-more.tablet{display:inline-flex}
+ .crumbs > .fold-tablet{display:none}
 }
-@media (max-width:360px){.crumbs .sep,.crumbs a,.crumbs .crumb-gap.crumb-gap{display:none}.page-head .ph-actions > *{flex:1 1 100%}}
+@media (max-width:480px){
+ .crumbs > .crumb-more{display:inline-flex}
+ .crumbs > .fold-phone{display:none}
+}
+@media (max-width:360px){.page-head .ph-actions > *{flex:1 1 100%}}
 /* ---------- document reader / editor ---------- */
 .doc-meta{margin:6px 0 0;color:var(--muted);font-size:13.5px;overflow-wrap:anywhere}
 .titlebar + .doc-meta{margin-top:-2px}

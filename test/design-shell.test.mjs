@@ -99,11 +99,22 @@ test("installed-app icons are the Fold mark: manifest, favicon and touch icon se
   assert.equal((await fetch(ORIGIN + "/icons/nope.png")).status, 404);
 });
 
-test("breadcrumb: earlier crumbs are links, the current page is text with aria-current", { skip: !haveChrome && "Chrome not installed" }, async () => {
+test("breadcrumb: every level is a link and only the current page has aria-current", { skip: !haveChrome && "Chrome not installed" }, async () => {
   await page.goto(ORIGIN + "/#/projects"); await page.waitForFunction(() => document.body.innerText.includes("Alpha notes"));
   const crumbs = await page.$$eval("#crumbs > *:not(.sep)", (xs) => xs.map((x) => [x.tagName, x.textContent, x.getAttribute("aria-current")]));
-  assert.deepEqual(crumbs, [["A", "Home", null], ["SPAN", "Projects", "page"]]);
-  await page.goto(ORIGIN + "/#/p/alpha"); await page.waitForFunction(() => document.querySelector("#crumbs [aria-current=page]")?.textContent === "Alpha notes");
+  assert.deepEqual(crumbs, [["A", "Home", null], ["A", "Projects", "page"]]);
+  assert.equal(await page.$eval("#crumbs a[aria-current=page]", (a) => a.hash), "#/projects");
+  await page.goto(ORIGIN + "/#/p/alpha"); await page.waitForFunction(() => document.querySelector("#crumbs a[aria-current=page]")?.textContent === "Alpha notes");
+  await page.waitForSelector('main a.stretch[href^="#/p/alpha/a/"]');
+  await page.click('main a.stretch[href^="#/p/alpha/a/"]');
+  await page.waitForSelector(".preview");
+  await page.evaluate(() => [...document.querySelectorAll("main .tabs button")].find((b) => b.textContent === "Edit").click());
+  await page.waitForFunction(() => !!window.__alActiveEditor?.());
+  await page.evaluate(() => { window.__alActiveEditor().focus(); });
+  await page.keyboard.type("Draft");
+  assert.match(await page.$eval("#crumbs a[aria-current=page]", (a) => a.hash), /\/edit$/);
+  await page.click("#crumbs a[aria-current=page]");
+  assert.ok(await page.evaluate(() => window.__alActiveEditor().value.includes("Draft") && document.activeElement.id === "app"));
 });
 
 test("the Projects disclosure switches projects without leaving the current page to expand it", { skip: !haveChrome }, async () => {

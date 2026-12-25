@@ -27,7 +27,7 @@ sees a small **Finish setting up** card on Home instead until every step is done
    agents without MCP use [agent connect](agent-setup.md#agents-without-mcp). The page checks `GET /api/onboarding`
    every 3 seconds while visible or in a dedicated Claude popup (for 10 minutes). **Check connection** checks immediately. For Claude, setup
    waits for a new live connection with Claude's exact callback and authenticated MCP activity. Consent alone,
-   another app connecting or a new API key cannot confirm it. A dedicated Claude setup popup closes after success.
+   another app connecting or a new API key cannot confirm it. The guided Claude setup tab opened from Connections closes after success.
    In a regular library tab, **Done** returns to Home.
 4. **Try it.** A prompt to copy; the page moves on when the first agent save arrives and links to the document.
 5. **Add another.** The same picker, then **Finish setup** opens the welcome document.
