@@ -298,6 +298,11 @@ test("browser: account menu -> Connected apps and Agent tokens (advanced); revok
   await Promise.all([page.waitForFunction(() => location.hash === "#/settings/tokens"), page.evaluate(() => [...document.querySelectorAll(".menu a")].find((a) => a.textContent.includes("Agent tokens")).click())]);
   await page.waitForFunction(() => document.body.innerText.includes("agent-reader"));
   await page.screenshot({ path: "tmp/test-evidence/ui-tokens.png", fullPage: true });
+  // Repeated row actions need distinct accessible names (a screen-reader button list otherwise reads "Revoke, Revoke, ..."), starting with the visible text.
+  assert.equal(await page.evaluate(() => {
+    const li = [...document.querySelectorAll(".list li")].find((l) => l.innerText.includes("agent-reader"));
+    return li.querySelector("button.danger").getAttribute("aria-label");
+  }), "Revoke agent-reader");
   page.once("dialog", (d) => d.accept());
   await page.evaluate(() => {
     const li = [...document.querySelectorAll(".list li")].find((l) => l.innerText.includes("agent-reader"));
