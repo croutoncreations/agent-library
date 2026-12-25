@@ -15804,7 +15804,7 @@ async function viewList(pid, trash, fid) {
     var href = "#/p/" + enc(pid) + "/a/" + enc(a.id);
     var main = h("div", { class: "grow" }, trash ? h("span", { text: a.title }) : rowLink(href, a.title), info);
     var li = h("li", trash ? null : { class: "link" }, fileThumb(a, pid, trash), main, h("span", { class: "badge", text: a.is_template ? "Template" : kindLabel(a) }));
-    if (trash) li.append(h("button", { type: "button", class: "secondary", onclick: async function (e) {
+    if (trash) li.append(h("button", { type: "button", class: "secondary", "aria-label": "Restore " + a.title, onclick: async function (e) {
       e.target.disabled = true;
       try { await api("PATCH", "/api/projects/" + enc(pid) + "/artifacts/" + enc(a.id), { expected_meta_version: a.meta_version, trashed: false }, { key: uuid() }); li.remove(); showMsg(msg, "Restored \"" + a.title + "\".", true); }
       catch (err) { showErr(msg, err); e.target.disabled = false; if (err.status === 409) load(true); }
@@ -16078,14 +16078,14 @@ async function viewApps() {
       "Add Agent Library as a connector in ChatGPT, Claude or another app. You'll sign in, then choose exactly which projects it may read or edit."));
     cs.forEach(function (c) {
       // Actual saved access from the server; nothing here is assumed from sign-in.
-      var btn = c.status === "active" ? h("button", { type: "button", class: "danger", onclick: async function (e) {
+      var btn = c.status === "active" ? h("button", { type: "button", class: "danger", "aria-label": "Disconnect " + c.client_name, onclick: async function (e) {
         if (!confirm("Disconnect " + c.client_name + "? It loses access to " + c.projects.length + " project(s) immediately.")) return;
         e.target.disabled = true;
         try { await api("POST", "/api/connections/" + enc(c.id) + "/revoke", {}); toast("Disconnected " + c.client_name); load(); }
         catch (err) { showErr(msg, err); e.target.disabled = false; }
       } }, "Disconnect") : null;
       var host = h("div", { class: "access-host" });
-      var edit = c.status === "active" ? h("button", { type: "button", class: "secondary", onclick: function () { openEditor(); } }, "Projects") : null;
+      var edit = c.status === "active" ? h("button", { type: "button", class: "secondary", "aria-label": "Projects for " + c.client_name, onclick: function () { openEditor(); } }, "Projects") : null;
       async function openEditor(asked) {
         edit.disabled = true; var mine = gen;
         function close() { host.replaceChildren(); edit.disabled = false; edit.focus(); }
@@ -16199,7 +16199,7 @@ async function viewTokens() {
         h("div", { class: "grow" }, h("strong", { text: g.label }), h("small", { text: g.project_title + " (" + accessText(g.access) + ")" }),
           h("small", { class: "muted", text: "Created " + fmtDate(g.created_at) + (g.status === "active" ? " · expires " + fmtDate(g.expires_at) : "") })),
         statusBadge(g.status));
-      if (g.status === "active") li.append(h("button", { type: "button", class: "danger", onclick: async function (e) {
+      if (g.status === "active") li.append(h("button", { type: "button", class: "danger", "aria-label": "Revoke " + g.label, onclick: async function (e) {
         if (!confirm("Revoke \"" + g.label + "\"? Anything using it loses access immediately.")) return;
         e.target.disabled = true;
         try { await api("PATCH", "/api/projects/" + enc(g.project_id) + "/grants/" + enc(g.id), { revoke: true }); toast("Revoked " + g.label); load(); }
@@ -16325,7 +16325,7 @@ async function viewApiKeys() {
       if (k.status === "active") {
         var editHost = h("div", { class: "card", hidden: true });
         li.append(h("span", { class: "row" },
-          h("button", { type: "button", class: "secondary", onclick: async function (e) {
+          h("button", { type: "button", class: "secondary", "aria-label": "Replace " + k.label, onclick: async function (e) {
             var nl = lifeSelect(90);
             editHost.hidden = false;
             editHost.replaceChildren(h("p", { class: "small", text: "Create a replacement with the same projects and access. The current key keeps working until you revoke it, so you can update the app first." }),
@@ -16341,7 +16341,7 @@ async function viewApiKeys() {
                 } }, "Create replacement"),
                 h("button", { type: "button", class: "secondary", onclick: function () { editHost.hidden = true; } }, "Cancel")));
           } }, "Replace"),
-          h("button", { type: "button", class: "secondary", onclick: function () {
+          h("button", { type: "button", class: "secondary", "aria-label": "Projects for " + k.label, onclick: function () {
             var sp = scopePicker(projects, k.projects);
             editHost.hidden = false;
             editHost.replaceChildren(h("p", { class: "small", text: "Choose which projects this key can use. Adding projects gives the app new access immediately." }), sp.el,
@@ -16357,7 +16357,7 @@ async function viewApiKeys() {
                 } }, "Save access"),
                 h("button", { type: "button", class: "secondary", onclick: function () { editHost.hidden = true; } }, "Cancel")));
           } }, "Projects"),
-          h("button", { type: "button", class: "danger", onclick: async function (e) {
+          h("button", { type: "button", class: "danger", "aria-label": "Revoke " + k.label, onclick: async function (e) {
             if (!confirm("Revoke \"" + k.label + "\"? Anything using it loses access immediately.")) return;
             e.target.disabled = true;
             try { await api("POST", "/api/api-keys/" + enc(k.id) + "/revoke", {}); toast("Revoked " + k.label); load(); }

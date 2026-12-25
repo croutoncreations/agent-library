@@ -1,9 +1,9 @@
 {
-  "base_portability_fixes_sha256": "bfcb977f2a73947cbf70ca30938daa8675b6940f279198d545b5adfda93b60cc",
-  "integrated_sha256": "e8c05a5eaec681eabd727d7e64a99aed3aa8470b3b68bdb5fd852c9632be6b6f",
+  "base_portability_fixes_sha256": "b1771db40f8f898a7a607cf8b1602905b37e2e79c5fc4ad403de0048378205e4",
+  "integrated_sha256": "054e93d43ba05701396755b990af9018f562d86da9a96ecf56b84b46a6a3a091",
   "preserved_prefix_sha256": "19b50260e0a355db6335b5fb3358991cc0fe18baccba220c8a5635858f31a95f",
-  "preserved_suffix_before_label_sha256": "d1311f532107566fe576ff600d1c67f94a7201b1397c035638dcff14630bd326",
-  "preserved_suffix_after_label_sha256": "eeb7a194fb492fdc23c20575489240c778c282a7aff2e3cdaba5d714ae3b425c",
+  "preserved_suffix_before_label_sha256": "ff7f4b97a30ff015b8c90dd97a7582a05266ed9a3d2af88b39b1086b93d441ee",
+  "preserved_suffix_after_label_sha256": "911519b2031e4cd1c98fbc6d45f93bba36206bf7f552b4b8e84ba806684c946a",
   "ui_expiry_label_sha256": "5edfbd9261a14a03da256d0c5632db6aff04bd8f8676730b060595a37ccfde7f",
   "oauth_server_module_sha256": {
     "base": "832b0a78fab4b7f480cb5b76a5721b39a1b84157ce37a953e696ad9d131eb072",
