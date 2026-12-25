@@ -18,7 +18,9 @@ const haveChrome = existsSync(CHROME) && existsSync(PUPPETEER);
 let h, owner, browser, page, docId, APP, PUB;
 
 before(async () => {
-  h = await startAppConnectServer({ port: SERVER_PORTS["design-reader"] });
+  h = await startAppConnectServer({ port: SERVER_PORTS["design-reader"], vars: {
+    CONNECTOR_DIRECTORY_LINKS: JSON.stringify({ claude: "https://claude.example.test/directory/agent-library" })
+  } });
   APP = h.appUi;
   owner = await h.owner();
   for (const [id, title] of [["read-a", "Reading A"], ["read-b", "Reading B"], ["solo", "Solo"]]) assert.equal((await owner.req("POST", "/api/projects", { id, title })).status, 201);
@@ -132,10 +134,11 @@ test("connections: 'Connect an agent' is open on Reader apps with the MCP addres
     trouble: [...d.querySelectorAll("details")].map((t) => ({ open: t.open, summary: t.querySelector("summary").textContent })) }));
   assert.equal(help.open, true, "open by default");
   assert.equal(help.summary, "Connect an agent");
+  assert.equal(await page.$eval('.connection-help a[target="_blank"]', (a) => a.href), "https://claude.example.test/directory/agent-library");
   assert.equal(help.url, `${h.issuer}/mcp`);
   assert.equal(help.copyLabel, "Copy MCP address", "the button names what it copies");
   assert.equal(help.codeLabel, null, "the address itself is read as text, not relabelled");
-  for (const step of ["Settings → Connectors → Add custom connector", "Settings → Plugins (called Apps in some versions)", "developer mode",
+  for (const step of ["Customize → Connectors → Add → Custom → Web", "Settings → Plugins (called Apps in some versions)", "developer mode",
     `Codex: Run codex mcp add agent-library --url ${h.issuer}/mcp, then codex mcp login agent-library.`, "Cursor", "remote MCP server"]) assert.ok(help.text.includes(step), step);
   assert.deepEqual(await page.$$eval(".connection-help .connect-steps code", (c) => c.map((e) => e.textContent)),
     [`codex mcp add agent-library --url ${h.issuer}/mcp`, "codex mcp login agent-library"], "each Codex command is its own code element, punctuation outside");
@@ -280,4 +283,37 @@ test("settings: own section; loading/error state for connections keeps nothing o
   assert.match(await page.$eval(".state.error", (e) => e.innerText), /No access was changed/);
   assert.equal(await page.$("article.conn"), null, "no cards rendered from a failed load");
   page.off("request", fail); await page.setRequestInterception(false);
+});
+
+test("Claude setup verifies authenticated MCP use before closing a dedicated popup", { skip: !haveChrome }, async () => {
+  await h.connectMcpAgent({ "read-a": "read" }, { clientName: "Other reader" });
+  await page.goto(APP + "/#/settings/device");
+  await page.waitForSelector("#nav [data-nav=settings][aria-current]");
+  await page.goto(APP + "/#/settings/apps");
+  await page.waitForSelector('article.conn[aria-label="Other reader"]');
+  await page.evaluate(() => [...document.querySelectorAll('article.conn[aria-label="Other reader"] button')].find((b) => b.textContent === "Rename").click());
+  await page.keyboard.type("Work in progress");
+  const link = await page.waitForSelector('.connection-help a[href="#/welcome/claude"]');
+  const popup = new Promise((resolve) => page.once("popup", resolve));
+  await link.click();
+  const setup = await popup;
+  try {
+    await setup.waitForSelector(".onb-steps a");
+    assert.equal(await setup.$eval(".onb-steps a", (a) => a.href), "https://claude.example.test/directory/agent-library");
+    const agent = await h.connectMcpAgent({ "read-a": "read" }, { clientName: "Claude", redirect: "https://claude.ai/api/mcp/auth_callback" });
+    await setup.click(".onb-wait-row button");
+    await setup.waitForFunction(() => document.body.textContent.includes("No new connection from Claude"));
+    assert.equal((await agent.call("list_projects", {})).isError, false);
+    await setup.waitForFunction(() => document.querySelector("h1")?.textContent === "Claude is connected", { timeout: 10000 });
+    await setup.waitForFunction(() => !document.body.textContent.includes("No new connection from Claude"));
+    const closed = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), 5000);
+      setup.once("close", () => { clearTimeout(timer); resolve(true); });
+    });
+    assert.ok(closed, "the verified setup popup closed");
+    assert.equal(page.isClosed(), false);
+    assert.equal(await page.$eval(".conn-editor input", (el) => el.value), "Work in progress");
+    await page.evaluate(() => [...document.querySelectorAll(".conn-editor button")].find((b) => b.textContent === "Cancel").click());
+    await page.waitForSelector('article.conn[aria-label="Claude"]', { timeout: 5000 });
+  } finally { if (!setup.isClosed()) await setup.close(); }
 });

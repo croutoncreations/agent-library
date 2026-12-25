@@ -25,7 +25,10 @@ sees a small **Finish setting up** card on Home instead until every step is done
 3. **Connect.** Steps for that agent with this installation's URLs filled in. ChatGPT and Claude use their connector
    directory listing when `CONNECTOR_DIRECTORY_LINKS` names one, else the custom-connector steps. Instinct and other
    agents without MCP use [agent connect](agent-setup.md#agents-without-mcp). The page checks `GET /api/onboarding`
-   every 3 seconds while it's visible (for 10 minutes) and moves on when a new connection appears.
+   every 3 seconds while visible or in a dedicated Claude popup (for 10 minutes). **Check connection** checks immediately. For Claude, setup
+   waits for a new live connection with Claude's exact callback and authenticated MCP activity. Consent alone,
+   another app connecting or a new API key cannot confirm it. The guided Claude setup tab opened from Connections closes after success.
+   In a regular library tab, **Done** returns to Home.
 4. **Try it.** A prompt to copy; the page moves on when the first agent save arrives and links to the document.
 5. **Add another.** The same picker, then **Finish setup** opens the welcome document.
 
@@ -91,7 +94,7 @@ theirs and is never touched again. Trashing it is final: it is never recreated.
 
 | Request | Result |
 |---|---|
-| `GET /api/onboarding` | `steps`, `connections`, `done`, `guided`, `signup`, `last_save`, `agents`, `welcome`, `setup_done`, `dismissed`, `directory` and `catalog` (the agent list with URLs filled in). People only. |
+| `GET /api/onboarding` | `steps`, `connections`, `claude_connected_at` (creation time of the newest live Claude connection with MCP activity, or null), `done`, `guided`, `signup`, `last_save`, `agents`, `welcome`, `setup_done`, `dismissed`, `directory` and `catalog` (the agent list with URLs filled in). People only. |
 | `PATCH /api/onboarding` | `{ agents?: [key], setup_done?: true, dismissed?: true }`. Agent keys are `[a-z0-9-]{1,32}`, at most 12. |
 | `POST /api/onboarding/start` | Creates the starter project and welcome document (201), or returns the existing ones. |
 

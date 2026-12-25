@@ -445,7 +445,14 @@ test("browser: History shows who/why, groups autosave bursts, compares, restores
     await page.evaluate((n) => document.querySelector(`.vh-row[data-meta="${n}"] button`).click(), tr.body.meta_version);
     await page.waitForSelector(".inline-confirm button.confirm-go");
     const said = await page.$eval(".inline-confirm", (b) => b.textContent);
-    await page.click(".inline-confirm button.confirm-go");
+    // The reloaded long timeline can still be settling its scroll position. Use the confirmation's
+    // keyboard focus, and distinguish a rejected restore from a missing timeline update.
+    assert.ok(await page.$(".inline-confirm button.confirm-go:focus"));
+    const [restored] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === docUrl(manyDetailsDoc) + "/meta-restore"),
+      page.keyboard.press("Enter"),
+    ]);
+    assert.equal(restored.status(), 200);
     await page.waitForSelector(`.vh-row[data-meta="${tr.body.meta_version + 2}"]`);
     assert.match(said, /This also moves the document to the trash/);
     assert.equal((await owner.req("GET", docUrl(manyDetailsDoc) + "/history")).body.meta_versions[0].trashed, true);

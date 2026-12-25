@@ -1,3 +1,4 @@
+import { CLAUDE_CALLBACK } from "./callbacks.js";
 import { AuthorizationError, CimdFetchError, OAuthAuthorizationServer, OAuthError, OAuthResourceServer, authorizationErrorRedirect } from "@cloudflare/workers-oauth-provider";
 import { handleAppApi } from "../api/app.js";
 import { rateLimit } from "../auth.js";
@@ -1506,7 +1507,7 @@ cache = /* @__PURE__ */ new Map();
 HOSTED_CALLBACKS = /* @__PURE__ */ new Set([
   "https://chatgpt.com/connector_platform_oauth_redirect",
   "https://www.cursor.com/agents/mcp/oauth/callback",
-  "https://claude.ai/api/mcp/auth_callback"
+  CLAUDE_CALLBACK
 ]);
 LISTED_ONLY = /* @__PURE__ */ new Set(["cursor://anysphere.cursor-mcp/oauth/callback"]);
 isLoopbackRedirect = (u) => /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?\/[A-Za-z0-9/_.-]*$/.test(u);

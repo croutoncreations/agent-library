@@ -239,6 +239,7 @@ const paths = {
         await pickAccess(p, "write"); await sleep(600);
         await click(p, 'button[name="decision"][value="approve"].primary');
       } });
+    await tool(token, "list_projects", {}); // Claude contacts the server after consent.
     await sleep(1800);
     await tab.close();
     await rec.attach(page);
@@ -403,7 +404,7 @@ const paths = {
     await click(page, 'a.onb-agent[href="#/welcome/instinct"]');
     await page.waitForFunction(() => /Connect Instinct/.test(document.body.textContent));
     await moveTo(page, ".onb-wait-row");
-    await caption(page, "\"I've connected it\" now sits next to the waiting status", 3200);
+    await caption(page, "\"Check connection\" now sits next to the waiting status", 3200);
     const actx = await browser.createBrowserContext();
     const agent = await newPage(actx, { js: false });
     await agent.goto(`${MCP}/agent-connect`);
