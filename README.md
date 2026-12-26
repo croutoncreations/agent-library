@@ -50,14 +50,14 @@ cp scripts/self-host/example.json .self-host.json   # fill in your resource IDs 
 npm run setup:self-host -- --input .self-host.json  # offline: validates and stages dist/self-host/
 ```
 
-Then [connect your agents](docs/agent-setup.md).
+Then [connect your agents](docs/agent-setup.md) or [use the `al` CLI with an API key](docs/agent-setup.md#command-line).
 
 ## Limits
 
 Agent Library is a personal library: one owner, many agents.
 
 - There are no other human users, public links or real-time co-editing. Agents edit one revision at a time, and conflicting saves are rejected rather than merged.
-- Limits: 1 MiB per Markdown or HTML document; 5 MiB per binary file (PNG, JPEG, WebP, GIF, PDF, MP4, WebM) and 100 MiB of binaries per project (adjustable with `PROJECT_BINARY_BYTES`). A project stops accepting new documents once it holds 1,000 items, counting uploads and trashed items. `PROJECT_ARTIFACT_LIMIT` sets this cap for the whole installation (a positive whole number from 1 to 10,000; anything else is ignored with a config warning and the default applies). It stops at 10,000 because list paging, offline sync and backup are not designed beyond that. Very large projects have caveats: **Keep project offline** syncs only the first 2,000 items, and a project backup is built in memory, so it can exceed Worker limits. See [Operations](docs/operations.md).
+- Limits: 1 MiB per Markdown or HTML document; 5 MiB per binary file (PNG, JPEG, WebP, GIF, PDF, MP4, WebM) and 100 MiB of binaries per project (adjustable with `PROJECT_BINARY_BYTES`). A project stops accepting new documents once it holds 1,000 items, counting uploads and trashed items. `PROJECT_ARTIFACT_LIMIT` sets this cap for the whole installation (a positive whole number from 1 to 10,000; anything else is ignored with a config warning and the default applies). It stops at 10,000 because list paging, offline sync and backup are not designed beyond that. Very large projects have caveats: **Keep offline** syncs only the first 2,000 items, and a project backup is built in memory, so it can exceed Worker limits. See [Operations](docs/operations.md).
 - Backups are per project and exclude App Connect projects. See [Operations](docs/operations.md).
 - Cloudflare's free tiers cover a typical personal library, but usage beyond them is billed to your account.
 
@@ -69,6 +69,7 @@ Agent Library is a personal library: one owner, many agents.
 - [Architecture](docs/architecture.md): how the pieces fit, the security model and how the bundle is built.
 - [Review](docs/review-gating.md): optionally require approval before edits by apps and agents go live, or mark versions reviewed so agents can read the reviewed one.
 - [Document templates](docs/templates.md): save a Markdown structure once, then start new documents from it in the app or through MCP and the API.
+- [Diagrams](docs/diagrams.md): ```` ```mermaid ```` blocks in Markdown show as diagrams that follow light and dark mode.
 - [Changes feed](docs/project-changes.md): checkpoints, incremental polling, retention and resync.
 - [Operations](docs/operations.md): upgrades, backup and restore, rollback.
 - [Deploy pipeline](docs/deploy-pipeline.md) (optional): auto-deploy your installation from GitHub on every push to `main`.

@@ -15,6 +15,7 @@ const offset = Number(process.env.AGENT_LIBRARY_TEST_PORT_OFFSET ?? process.env.
 if (!Number.isInteger(offset) || offset < 0 || offset > 6000 || offset % 3000 !== 0) throw new Error("AGENT_LIBRARY_TEST_PORT_OFFSET must be 0, 3000 or 6000");
 const range = (ports) => Object.freeze(Object.fromEntries(Object.entries(ports).map(([name, port]) => [name, port + offset])));
 export const SERVER_PORTS = range({
+  "oauth-idem-scope": 21063,
   a2: 21010, a4: 21011, a6: 21012, a9: 21013, a11: 21014, a12: 21015, "a12-restore": 21016,
   sec: 21017, limits: 21018, hosted: 21019, acp2: 21020, acoff: 21021, apiv1: 21022, acp3: 21023,
   "design-shell": 21024, generations: 21025, "design-reader": 21026, "mobile-tables": 21027,
@@ -24,7 +25,8 @@ export const SERVER_PORTS = range({
   templates: 21043, "templates-restore": 21044, "templates-legacy-restore": 21047,
   diagnostics: 21048, "file-types": 21049, "marketing-capture": 21045, "marketing-clips": 21046,
   "review-gating": 21050, "review-gating-restore": 21051, "review-ui": 21052, "offline-shell": 21053, "offline-network": 21054,
-  "artifact-cap": 21055, "artifact-cap-guards": 21056, "ac-files": 21057, "nested-folders": 21058, "nested-folders-restore": 21059,
+  "artifact-cap": 21055, "artifact-cap-guards": 21056, "ac-files": 21057, "nested-folders": 21058, "nested-folders-restore": 21059, diagrams: 21060,
+  "connection-access": 21061, "connection-access-ui": 21062,
 });
 
 /** Plain node:http listeners that tests start next to a server. */

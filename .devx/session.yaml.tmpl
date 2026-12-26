@@ -1,4 +1,4 @@
-# DevX session template for this repo. The editor window starts Pi as the default agent harness.
+# DevX session template for this repo. The first window starts the agent chosen at session creation (Pi by default).
 # This is the only tracked .devx/ file; scripts/release/export-public.mjs allows it and still blocks the rest.
 session_name: {{.Name}}
 start_directory: {{.Path}}
@@ -7,6 +7,19 @@ options:
   base-index: 1
   automatic-rename: "off"
 windows:
+  # Agent pane: runs the agent picked at session creation (devx session create
+  # --agent / the New Session form; default_agent in config; Pi by default).
+  # Keep shell_command_before to cd + SESSION_NAME: container targets run devx pi
+  # as a host wrapper and refuse any other prelude. Port/host vars are in the
+  # session's .envrc (source it, or use direnv).
+  - window_name: {{.AgentName}}
+    layout: tiled
+    shell_command_before:
+      - cd {{.Path}}
+      - export SESSION_NAME={{.Name}}
+    panes:
+      - {{yamlQuote .AgentCommand}}
+
   - window_name: editor
     layout: tiled
     shell_command_before:
@@ -15,7 +28,7 @@ windows:
       - export {{toHostVar $service}}=http://{{$hostname}}{{end}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
-      - 'pi -c'
+      - exec bash -i
 
   - window_name: shell
     layout: tiled

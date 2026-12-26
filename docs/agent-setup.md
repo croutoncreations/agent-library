@@ -10,11 +10,15 @@ ChatGPT, Claude and Cursor work out of the box, as do local clients that use a `
 
 Tell the agent:
 
-> Use Agent Library for files I should read or edit across devices. Start by listing the projects your connection permits. Keep Markdown as Markdown. Read the current revision before editing, include the expected revision and a fresh idempotency key for each new mutation, and preserve my changes on a conflict. Return the library's human-facing file URL. Do not request broader access or change grants.
+> Use Agent Library for files I should read or edit across devices. Start by listing the projects your connection permits. Keep Markdown as Markdown. Read the current revision before editing, include the expected revision and a fresh idempotency key for each new mutation, and preserve my changes on a conflict. Return the library's human-facing file URL. If a project I mention is missing or read-only, give me the `manage_access_url` from the error or from `list_projects`, then retry when I say it's done.
 
 Templates: use `list_templates`, inspect a pinned revision with `read_artifact`, then `create_from_template` with an explicit date when required. Fill the independent copy using `save_markdown`. Template definitions are maintained by the owner. See [Document templates](templates.md).
 
-Tools: `list_projects`, `list_artifacts`, `read_artifact`, `read_file`, `create_markdown`, `save_markdown`, `upload_file`, `upload_begin`, `upload_finish`, `artifact_history`, `diff_revisions`, `restore_revision`, `restore_metadata`, `list_templates` and `create_from_template` (plus `read_records` with App Connect enabled). Read-only connections only see the read tools. Clients that can't do remote MCP with OAuth can use the HTTP API below.
+Tools: `connection_info`, `list_projects`, `list_artifacts`, `search_artifacts` ([ranked search](ranked-search.md)), `list_changes` ([project changes](project-changes.md)), `read_artifact`, `read_file`, `create_markdown`, `save_markdown`, `upload_file`, `upload_begin`, `upload_finish`, `artifact_history`, `diff_revisions`, `restore_revision`, `restore_metadata`, `list_templates`, `create_from_template`, `list_folders` and `create_folder` ([folders](folders.md)) (plus `read_records` with App Connect enabled, and the review tools described under Review below). Read-only connections only see the read tools. Clients that can't do remote MCP with OAuth can use the HTTP API below.
+
+### Adding a project later
+
+You don't need to reconnect an app to give it another project. Use **Connections → Projects** on its card, pick apps right after creating a project, or open the link the agent gives you when it's blocked. The link only opens the page; you choose the access. An app approved for reading only must be reconnected to get Edit. Details: [Project access](connection-access.md).
 
 ### Files
 
@@ -26,7 +30,20 @@ Connections see files (images, PDFs, videos and other uploads), not just documen
 - **Upload in one call** (Edit access): `upload_file` takes the bytes as `content_base64` (up to 2 MiB decoded) with the same `title` or `artifact_id` + `expected_revision`, `mime` and `change_note`. It runs the same begin/PUT/finish steps on the server, so checks, quotas, history and retries are identical. It is meant for hosted agents that can't make HTTP requests; MCP request bodies for connections with files may be up to 3 MiB for this.
 - **Rate limits:** each connection gets 20 changes and 60 reads per minute. Going over returns a tool error the agent can read: code `rate_limited`, `retry_after_seconds`, `limit_per_minute`, and a message saying to wait and retry the same call.
 
-Connections approved before files were offered (including a consent page opened before the upgrade and submitted after it) keep documents only, as their consent page said: files are absent for every tool, including history, diff and restore. Settings → Connections marks them **Documents only**. Reconnect the app to include files.
+Connections approved before files were offered (including a consent page opened before the upgrade and submitted after it) keep documents only, as their consent page said: files are absent for every tool, including history, diff and restore. Connections marks them **Documents only**. Reconnect the app to include files.
+
+## Command line
+
+The [`al` CLI](https://github.com/croutoncreations/agent-library-cli) can use an existing API key from **Connections → API keys**. On this self-hosted Worker, use `--token-stdin` and omit `--email`. Browser device sign-in requires a server with the device authorization endpoints.
+
+Replace the example host and secret-manager command with your own. The CLI stores the key in its local profile.
+
+```sh
+my-secret-manager read agent-library | al --profile self-host --host https://mcp.library.example.com auth login --token-stdin
+al --profile self-host projects
+```
+
+Only commands backed by the routes your installation serves will work.
 
 ## HTTP API
 
@@ -46,7 +63,7 @@ Routes (all under `https://YOUR_MCP_HOST`):
 | `/v1/projects/{project}/folders` | GET, POST | the folder tree (`?parent=`, `?parent_id=`); create by `path` ([folders](folders.md)) |
 | `…/files/{file}/records` | GET | data records (with App Connect enabled) |
 
-Writes need an `Idempotency-Key` header. Request and response shapes are in `src/api/v1.ts`, and `test/api-v1.test.mjs` has working examples. Don't log request headers.
+Writes need an `Idempotency-Key` header. For request and response shapes, see the shipped `/v1` router in `src/index.js`. Look for `var R2 =` after the second `// src/api/v1.ts` marker. The standalone `src/api/v1.ts` file is an older snapshot. See `test/api-v1.test.mjs` for working examples. Don't log request headers.
 
 ## Review
 
@@ -64,13 +81,12 @@ After connecting a new agent, check that it can't see other projects, that a rea
 
 ### Refresh tokens
 
-OAuth refresh tokens (MCP connections and App Connect) rotate: each renewal returns a new refresh token and the old one stops working. If an app is suspended after the server rotated its token but before the app saved the new one, it may send the previous token again.
+Save each new refresh token before continuing. Run one renewal at a time per connection, including across tabs and background jobs. A delayed duplicate can invalidate the pair that another process just saved.
 
-- **Lost response:** the previous token is accepted once if it comes from the same client within 10 minutes of the rotation and the new token was never used. The app gets a fresh pair, and the unused new token from the lost response stops working. Audit action `oauth.refresh_grace`.
-- **Replay:** if the previous token arrives after the new one was used (at any time), someone else may hold a copy. The token endpoint returns `invalid_grant` and signs the connection out. An MCP connection is disconnected as from the Connections page; reconnect it and, if it had review permission, grant **Can review** again. An App Connect publisher is not revoked: reconnect and choose to keep publishing to it, and it keeps its files. Audit action `oauth.refresh_replay_revoked`, with `successor_used` or `in_flight` in its result.
-- **Anything else** (outside the 10-minute window, or older than the previous token) gets `invalid_grant` and changes nothing.
-
-Run one copy of an app per connection. Two processes sharing one refresh token look like a replay and get signed out.
+- **MCP connections** use each refresh token once. If a successful response was lost, reconnect.
+- **App Connect publishers** can recover a lost response once. Retry with the same client and previous token between 5 and 60 seconds after rotation, provided the replacement has never been claimed. An early duplicate may return HTTP 503. Honor `Retry-After` and check whether another process already saved the result. Recovery invalidates the unused replacement refresh token and records `oauth.refresh_grace`.
+- **Replay** of a tracked token after its replacement was claimed, even if that renewal is still in progress, returns `invalid_grant` and signs the connection out. The audit action is `oauth.refresh_replay_revoked`. Reconnect MCP and grant **Can review** again if needed. For a publisher choose **Keep publishing to** the existing destination to keep its files and history.
+- **Older tokens** outside the tracked rotation history, including tokens rotated by an older Worker, are rejected without changing the connection. An expired recovery window also rejects the unused previous token without signing the client out.
 
 ## Check which connection your agent is using
 

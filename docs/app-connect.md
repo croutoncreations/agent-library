@@ -20,11 +20,11 @@ Turn it on with `APP_CONNECT_ENABLED = "1"` (the example config and the self-hos
 | Change its files' content | yes | no (protected source) | no |
 | See other apps' files | **no** | yes | per their grant |
 
-The protection exists so the app stays the source of truth for its own data. If you want to edit something, make a copy. Revoking the app (Settings → Publishing apps) stops it immediately. Its files stay in your library.
+The protection exists so the app stays the source of truth for its own data. If you want to edit something, make a copy. Revoking the app (Connections → Publishing apps) stops it immediately. Its files stay in your library.
 
 ## Flow
 
-1. **Register the app** (owner, once): Settings → Publishing apps → *Register a publishing app*. Enter a display name, 1–3 exact callback URLs and 0–3 web origins. This creates a public OAuth client (PKCE, no client secret) and shows its `client_id`. Registration alone grants nothing.
+1. **Register the app** (owner, once): Connections → Publishing apps → *Register a publishing app*. Enter a display name, 1–3 exact callback URLs and 0–3 web origins. This creates a public OAuth client (PKCE, no client secret) and shows its `client_id`. Registration alone grants nothing.
 2. **The app connects.** It sends the user to `https://MCP_HOST/authorize` with:
    - `response_type=code` and your `client_id`;
    - an exact `redirect_uri`;
@@ -33,7 +33,7 @@ The protection exists so the app stays the source of truth for its own data. If 
    - `state` and a PKCE S256 `code_challenge`.
 
    You sign in and pick the project and destination (a new folder, an existing folder or the project root). If the app connected before, you can resume its earlier publisher. The page lists who can already read that project, so you know who will see the app's files. The app can suggest a destination (see [Suggested destination](#suggested-destination)), but you can always change it.
-3. **Token exchange.** The app calls `POST https://MCP_HOST/oauth/token` with the code and `code_verifier`, and gets back an access token (15 minutes) and a refresh token. Save the new refresh token from every renewal: the previous one works again only briefly after a lost response, and reusing it after the new one was used signs the publisher out until you reconnect and keep publishing to it ([Refresh tokens](agent-setup.md#refresh-tokens)). Dynamic client registration can never obtain `agentlib:publish`. Only owner-registered apps can.
+3. **Token exchange.** The app calls `POST https://MCP_HOST/oauth/token` with the code and `code_verifier`, and gets back an access token (15 minutes) and a refresh token. Serialize renewals and save each replacement refresh token. A publisher can retry a lost response once after five seconds and within one minute. Reuse after the replacement was claimed signs the publisher out. See [Refresh tokens](agent-setup.md#refresh-tokens) for recovery and reconnect instructions. Dynamic client registration can never obtain `agentlib:publish`. Only owner-registered apps can.
 4. **The app uses `/v1/publisher/*`** with `Authorization: Bearer <access token>`.
 
 ## Suggested destination
@@ -45,7 +45,7 @@ There are two ways to give the consent page a sensible default. Neither one crea
    - `agentlib_folder`: a folder name.
 
    Each must be 1–80 characters, without `/` or control characters. Invalid values are silently ignored.
-2. **You set a default when registering the app.** Fill in *Suggested project* and *Suggested folder* in Settings → Publishing apps, or call `PUT /api/app-clients/{app_client_id}` with `suggested_project` and `suggested_folder` (an empty string clears one).
+2. **You set a default when registering the app.** Fill in *Suggested project* and *Suggested folder* in Connections → Publishing apps, or call `PUT /api/app-clients/{app_client_id}` with `suggested_project` and `suggested_folder` (an empty string clears one).
 
 The app's hint wins over the registration default. On the consent page:
 - the suggested project is pre-selected if it exists, otherwise your first project;

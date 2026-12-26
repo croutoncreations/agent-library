@@ -26,7 +26,7 @@ A `*/15` cron cleans up expired uploads and their staging objects (bounded and i
 
 - **Owner:** the one human. Only the owner manages projects, grants, API keys, connected apps and App Connect registrations.
 - **Agents**, which connect in one of three ways:
-  - **OAuth MCP connection.** For example ChatGPT, Claude or Cursor adding `https://MCP_HOST/mcp`. The owner picks projects and read/write access on the consent page. The connection lasts until it is revoked (access tokens are 15 minutes; refresh slides).
+  - **OAuth MCP connection.** For example ChatGPT, Claude or Cursor adding `https://MCP_HOST/mcp`. The owner picks projects and read/write access on the consent page, and can change them later ([connection-access.md](connection-access.md)). The connection lasts until it is revoked (access tokens are 15 minutes; refresh slides).
   - **API key** (`alk_…`). Expiring, per-project read or read/write, for scripts and REST clients.
   - **Legacy grant token.** A project-scoped bearer token for `/mcp`.
 - **Publishers (App Connect):** apps the owner registers. A publisher can create files and read or update only the files it created, inside one owner-chosen project and folder. See [app-connect.md](app-connect.md).
@@ -59,7 +59,13 @@ The deployable Worker is a committed, byte-pinned bundle. `npm run build:design`
 - `src/file-tools/*` (files for OAuth connections, `build-file-tools-fixes.mjs`);
 - `src/review/*` (optional review per document, `build-review.mjs`);
 - `src/offline/*` (installed app shell and offline launch, [offline.md](offline.md), `build-offline-shell.mjs`);
-- `src/auth.ts` (the per-project document cap, `PROJECT_ARTIFACT_LIMIT`, `build-artifact-limits.mjs`, the last step).
+- `src/auth.ts` (the per-project document cap, `PROJECT_ARTIFACT_LIMIT`, `build-artifact-limits.mjs`);
+- `src/diagrams/*` plus the pinned Mermaid bundle from `node_modules/mermaid` (diagrams in Markdown, [diagrams.md](diagrams.md), `build-diagrams.mjs`);
+- the rendered HTML page wrapper (`build-html-page-fixes.mjs`);
+- `src/connection-access/*` (changing a connected app's projects, [connection-access.md](connection-access.md), `build-connection-access.mjs`).
+- `build-oauth-idem-scope.mjs` isolates OAuth retry keys per connection in the final step. An identical request matching an owner record without a confirmed browser revision gets `idempotency_scope_changed` (409). Verify the outcome before using a new key. Browser digests are unchanged. After a rollback an older Worker cannot see the new per-connection OAuth keys, so confirm the original outcome before retrying.
+
+Diagrams are drawn in the reader's browser, never on the server: a same-origin Web Worker runs Mermaid and returns SVG text, which the app shows as an `<img>` from a `blob:` URL. Nothing in a diagram can run script, and the app CSP is unchanged.
 
 Each step must leave every other byte unchanged and records hashes in a `*-preservation.json` manifest. CI's `npm run check:bundle` rebuilds in a temporary copy and fails on any difference. Because of this, every change to what ships is a reviewable source diff, and the shipped bytes are reproducible.
 
@@ -78,7 +84,7 @@ Rate limits and upload TTLs have defaults and optional vars. `PROJECT_ARTIFACT_L
 
 ## Ranked search
 
-[Ranked search](ranked-search.md) adds a D1 FTS5 index over current published heads, live permission filtering, opaque query-bound pagination, a Home search view, `/api/search`, `/v1/search` and the `search_artifacts` MCP tool. Maintained sources in `src/search/` are integrated by the preservation-checked final `build-search.mjs` step. Rollout requires migration 0014 and a bounded existing-data backfill; see the guide for export/rollback considerations.
+[Ranked search](ranked-search.md) adds a D1 FTS5 index over current published heads, live permission filtering, opaque query-bound pagination, a Home search view, `/api/search`, `/v1/search` and the `search_artifacts` MCP tool. Maintained sources in `src/search/` are integrated by the preservation-checked `build-search.mjs` step. Rollout requires migration 0014 and a bounded existing-data backfill; see the guide for export/rollback considerations.
 
 ## Templates
 
@@ -86,8 +92,8 @@ Project-scoped Markdown templates reuse artifact revisions and metadata history;
 
 ## File types
 
-File types in the browser UI (`src/file-types/`, integrated by the final `build-file-types.mjs` step): lists label files by their stored MIME type ("PNG image", "MP4 video", "PDF"), Home can filter and sort by type, and list rows show small thumbnails for images and videos. Thumbnails are drawn in the browser from the revision-pinned `/content` URL, lazily and within a per-minute budget, kept as 96px object URLs for the session and dropped on sign-out. The owner list route adds `mime` only with `?include=mime`, and owner search adds it for human sessions only, so MCP, `/v1` and default `/api` shapes are unchanged. No migration.
+File types in the browser UI (`src/file-types/`, integrated by `build-file-types.mjs`): lists label files by their stored MIME type ("PNG image", "MP4 video", "PDF"), Home can filter and sort by type, and list rows show small thumbnails for images and videos. Thumbnails are drawn in the browser from the revision-pinned `/content` URL, lazily and within a per-minute budget, kept as 96px object URLs for the session and dropped on sign-out. The owner list route adds `mime` only with `?include=mime`, and owner search adds it for human sessions only, so MCP, `/v1` and default `/api` shapes are unchanged. No migration.
 
 ## Review
 
-Optional review per document (`off`, `advisory`, `required`; `src/review/*`, integrated by the final `build-review.mjs` step, migration `0017`). In required mode, edits by OAuth apps, API keys and agent tokens become **proposals** in their own table: `head_rev` always means the latest approved version, and approving appends an ordinary revision (or details version) carrying `proposal_id` plus a `reviews` row, in one D1 batch that re-checks the reviewer's permission live. Database triggers refuse agent revisions on required documents unless an approval is in progress, so an older Worker on the new schema fails closed. Owner browser edits and App Connect publishers are never gated. Review permission is a separate per-project grant (`review_grants`) set by the owner on the Connections pages. See [Review](review-gating.md).
+Optional review per document (`off`, `advisory`, `required`; `src/review/*`, integrated by `build-review.mjs` before the offline and artifact-limit stages, migration `0017`). In required mode, edits by OAuth apps, API keys and agent tokens become **proposals** in their own table: `head_rev` always means the latest approved version, and approving appends an ordinary revision (or details version) carrying `proposal_id` plus a `reviews` row, in one D1 batch that re-checks the reviewer's permission live. Database triggers refuse agent revisions on required documents unless an approval is in progress, so an older Worker on the new schema fails closed. Owner browser edits and App Connect publishers are never gated. Review permission is a separate per-project grant (`review_grants`) set by the owner on the Connections pages. See [Review](review-gating.md).

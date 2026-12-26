@@ -26,7 +26,7 @@ function d1(sqlite,hook){
   async run(){return exec(q,p,'run');},async all(){return exec(q,p,'all');}});
  return {prepare:q=>stmt(q),async batch(list){sqlite.exec('BEGIN');try{const out=list.map(s=>exec(s.q,s.p,'run'));sqlite.exec('COMMIT');return out;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
 }
-async function fixture({publisher=false}={}){
+async function fixture({publisher=false,auth='none'}={}){
  const origin='https://library-'+crypto.randomUUID()+'.example.test',resource=origin+'/mcp',redirect='http://127.0.0.1/callback';
  const sqlite=new DatabaseSync(':memory:');
  for(const f of readdirSync(new URL('../migrations/',import.meta.url)).sort())sqlite.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
@@ -47,7 +47,7 @@ async function fixture({publisher=false}={}){
  const row=q=>sqlite.prepare(q).get();
  const DB=d1(sqlite,hook);
  const env={DB,OAUTH_KV:new KV(),APP_CONNECT_ENABLED:publisher?'1':undefined},as=servers(origin,publisher).as,api=as.getOAuthApi(env);
- const client=await api.createClient({clientName:'Synthetic client',redirectUris:[redirect],tokenEndpointAuthMethod:'none'});
+ const client=await api.createClient({clientName:'Synthetic client',redirectUris:[redirect],tokenEndpointAuthMethod:auth});
  sqlite.prepare("UPDATE app_clients SET client_id = ?").run(client.clientId);
  const verifier='v'.repeat(64),challenge=createHash('sha256').update(verifier).digest('base64url');
  const authorize=async epoch=>{
@@ -56,13 +56,26 @@ async function fixture({publisher=false}={}){
   const r=await send({grant_type:'authorization_code',code:new URL(complete.redirectTo).searchParams.get('code'),code_verifier:verifier,redirect_uri:redirect},res);
   assert.equal(r.status,200,JSON.stringify(r.body));return r;
  };
- const send=async(fields,res=publisher?origin+'/v1':resource)=>{const response=await handleOAuthHost(new Request(origin+'/oauth/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:client.clientId,resource:res,...fields})}),env,{},new URL(origin).host);return {status:response.status,body:await response.json(),retryAfter:response.headers.get('retry-after')};};
+ const send=async(fields,res=publisher?origin+'/v1':resource,credentials=client,duplicate=false)=>{
+  const headers={'content-type':'application/x-www-form-urlencoded'};
+  const body=new URLSearchParams({resource:res,...fields});
+  if(auth==='client_secret_basic' && credentials.clientSecret){
+   headers.authorization='Basic '+Buffer.from(credentials.clientId+':'+credentials.clientSecret).toString('base64');
+  } else {
+   body.set('client_id',credentials.clientId);
+   if(credentials.clientSecret)body.set('client_secret',credentials.clientSecret);
+  }
+  if(duplicate)body.append('grant_type',fields.grant_type);
+  const response=await handleOAuthHost(new Request(origin+'/oauth/token',{method:'POST',headers,body}),env,{},new URL(origin).host);
+  return {status:response.status,body:await response.json(),retryAfter:response.headers.get('retry-after')};
+ };
  const issued=await authorize(1);
  const connection={get revoked_at(){return row("SELECT revoked_at FROM oauth_connections").revoked_at;},set revoked_at(v){sqlite.prepare("UPDATE oauth_connections SET revoked_at = ?").run(v);sqlite.prepare("UPDATE publishers SET revoked_at = ?").run(v);},
   get expires_at(){return row("SELECT expires_at FROM oauth_connections").expires_at;},set expires_at(v){sqlite.prepare("UPDATE oauth_connections SET expires_at = ?").run(v);}};
  const audits=action=>sqlite.prepare("SELECT * FROM audits WHERE action = ? ORDER BY seq").all(action);
  const grants=()=>[...env.OAUTH_KV.rows.keys()].filter(k=>k.startsWith('grant:'));
  return {env,sqlite,connection,issued,as,client,send,audits,grants,authorize,row,
+  envClient:()=>api.createClient({clientName:'Other test client',redirectUris:[redirect],tokenEndpointAuthMethod:auth}),
   publisherRow:()=>row("SELECT token_epoch, revoked_at FROM publishers"),
   expireClaims:()=>sqlite.exec("UPDATE oauth_code_redemptions SET redeemed_at = redeemed_at - 300001"),
   clearClaims:()=>sqlite.exec("DELETE FROM oauth_code_redemptions"),
@@ -113,15 +126,26 @@ test('confirmed revocation takes priority over a pending refresh claim',async()=
  const revoked=await f.refresh();assert.equal(revoked.status,400);assert.equal(revoked.body.error,'invalid_grant');
 });
 
-// Refresh grace (docs/agent-setup.md#refresh-tokens): the previous refresh token is accepted once, within 10 minutes of
+// App Connect recovery (docs/agent-setup.md#refresh-tokens) accepts the previous token once within a minute of
 // its rotation, while its successor is unused (a lost response). After the successor was used it is a replay: revoke.
 const KINDS=[['connection',{}],['publisher',{publisher:true}]];
 const tokenFree=(f,tokens)=>{const all=JSON.stringify(f.sqlite.prepare("SELECT * FROM audits").all())+JSON.stringify(f.sqlite.prepare("SELECT * FROM oauth_refresh_rotations").all());for(const t of tokens)assert.ok(!all.includes(t)&&!all.includes(t.split(':')[2]),'no token values stored in D1');};
 const objectId=publisher=>publisher?'pub_synthetic12345':'oac_synthetic12345';
 for(const [kind,opts] of KINDS){
- test(kind+': lost response - the previous token is accepted within the window, its successor is burned, the new pair works',async()=>{
+ test(kind+': only publishers recover a lost response after backoff',async()=>{
   const f=await fixture(opts),P=f.issued.body.refresh_token;
   const lost=await f.refresh(P);assert.equal(lost.status,200);const N=lost.body.refresh_token;
+  if(!opts.publisher){
+   f.ageRotation(6000);
+   assert.equal((await f.refresh(P)).status,400);
+   assert.equal((await f.refresh(N)).status,200);
+   assert.equal(f.audits('oauth.refresh_grace').length,0);
+   return;
+  }
+  const duplicate=await f.refresh(P);
+  assert.equal(duplicate.status,503);
+  assert.equal(duplicate.retryAfter,'5');
+  f.ageRotation(6000);
   const grace=await f.refresh(P);assert.equal(grace.status,200,JSON.stringify(grace.body));const G=grace.body.refresh_token;
   assert.notEqual(G,N);assert.notEqual(grace.body.access_token,lost.body.access_token);
   const successor=await f.refresh(N);assert.equal(successor.status,400);assert.equal(successor.body.error,'invalid_grant');
@@ -152,18 +176,24 @@ for(const [kind,opts] of KINDS){
   const replay=await f.refresh(P);assert.equal(replay.status,400);assert.equal(replay.body.error,'invalid_grant');
   assert.match(f.audits('oauth.refresh_replay_revoked')[0]?.result??'',/^in_flight client=/);assert.deepEqual(f.grants(),[]);
  });
- test(kind+': outside the 10-minute window - refused without revocation',async()=>{
+ test(kind+': outside the one-minute window - refused without revocation',async()=>{
   const f=await fixture(opts),P=f.issued.body.refresh_token;
-  const r1=await f.refresh(P);f.ageRotation(600001);
+  const r1=await f.refresh(P);f.ageRotation(60001);
   const late=await f.refresh(P);assert.equal(late.status,400);assert.equal(late.body.error,'invalid_grant');
   assert.equal(f.audits('oauth.refresh_replay_revoked').length,0);assert.equal(f.audits('oauth.refresh_grace').length,0);
   assert.equal(f.connection.revoked_at,null);if(opts.publisher)assert.equal(f.publisherRow().token_epoch,1);
   assert.equal((await f.refresh(r1.body.refresh_token)).status,200,'the successor still renews');
  });
- test(kind+': two concurrent replays of the previous token - exactly one winner',async()=>{
+ test(kind+': concurrent requests for the previous token cannot mint multiple replacements',async()=>{
   const f=await fixture(opts),P=f.issued.body.refresh_token;
   const r1=await f.refresh(P);
+  f.ageRotation(6000);
   const rs=await Promise.all(Array.from({length:4},()=>f.refresh(P)));
+  if(!opts.publisher){
+   assert.ok(rs.every(r=>r.body.error==='invalid_grant'));
+   assert.equal((await f.refresh(r1.body.refresh_token)).status,200);
+   return;
+  }
   assert.equal(rs.filter(r=>r.status===200).length,1,rs.map(r=>r.status).join(','));
   assert.ok(rs.filter(r=>r.status!==200).every(r=>r.body.error==='invalid_grant'));
   assert.equal(f.audits('oauth.refresh_grace').length,1);assert.equal(f.audits('oauth.refresh_replay_revoked').length,0);
@@ -179,21 +209,95 @@ for(const [kind,opts] of KINDS){
  });
 }
 test('a grace renewal the provider refuses releases the claim; the successor is not burned',async()=>{
- const f=await fixture(),P=f.issued.body.refresh_token;
- const r1=await f.refresh(P);f.setFailure('read');
+ const f=await fixture({publisher:true}),P=f.issued.body.refresh_token;
+ const r1=await f.refresh(P);f.ageRotation(6000);f.setFailure('read');
  assert.equal((await f.refresh(P)).status,503);f.setFailure(undefined);
  assert.equal(f.row("SELECT grace_claimed_at FROM oauth_refresh_rotations").grace_claimed_at,null);
  assert.equal((await f.refresh(r1.body.refresh_token)).status,200,'the successor still renews');
  assert.equal(f.audits('oauth.refresh_grace').length,0);
 });
 test('replay after a grace renewal was used revokes the grant',async()=>{
- const f=await fixture(),P=f.issued.body.refresh_token;
- await f.refresh(P);const g=await f.refresh(P);assert.equal(g.status,200);
+ const f=await fixture({publisher:true}),P=f.issued.body.refresh_token;
+ await f.refresh(P);f.ageRotation(6000);const g=await f.refresh(P);assert.equal(g.status,200);
  assert.equal((await f.refresh(g.body.refresh_token)).status,200);
- const replay=await f.refresh(P);assert.equal(replay.body.error,'invalid_grant');assert.ok(f.connection.revoked_at>0);
+ const replay=await f.refresh(P);assert.equal(replay.body.error,'invalid_grant');assert.equal(f.publisherRow().token_epoch,2);
  assert.match(f.audits('oauth.refresh_replay_revoked')[0].result,/^successor_used/);
 });
 test('authorization codes are still single use',async()=>{
  const f=await fixture();assert.equal(f.audits('oauth.refresh_grace').length,0);
  assert.equal(f.row("SELECT COUNT(*) AS n FROM oauth_refresh_rotations").n,0,'code exchange records no rotation');
+});
+
+// Use the real provider's authentication for both public clients and the two secret methods.
+// Failures must not claim a current token, consume recovery or trigger replay handling.
+for (const [kind, opts] of KINDS) for (const auth of ['none', 'client_secret_basic', 'client_secret_post']) {
+ test(kind + ': authenticate and bind ' + auth + ' before touching refresh state', async () => {
+  const f = await fixture({...opts, auth});
+  const other = await f.envClient();
+  async function rejectUnbound(token) {
+   const snapshot = () => JSON.stringify([
+    ...['oauth_code_redemptions','oauth_refresh_rotations','oauth_connections','review_grants','publishers','audits'].map(t => f.sqlite.prepare('SELECT * FROM ' + t).all()),
+    [...f.env.OAUTH_KV.rows].filter(([key]) => /^(grant|token):/.test(key))
+   ]);
+   const before = snapshot();
+   const attempt = (credentials, duplicate=false) => f.send({grant_type:'refresh_token',refresh_token:token}, undefined, credentials, duplicate);
+   assert.equal((await attempt(other)).body.error, 'invalid_grant', 'different registered client');
+   assert.equal((await attempt({clientId:'unregistered'})).body.error, 'invalid_client');
+   if(auth!=='none'){
+    assert.equal((await attempt({clientId:f.client.clientId})).body.error, 'invalid_client');
+    assert.equal((await attempt({...f.client,clientSecret:'synthetic-mismatch'})).body.error, 'invalid_client');
+   }
+   assert.equal((await attempt(f.client,true)).body.error, 'invalid_request');
+   assert.ok(snapshot() === before, 'rejected requests left all claims, grants, permissions and audits unchanged');
+  }
+  const original = f.issued.body.refresh_token;
+  await rejectUnbound(original);
+  const first = await f.refresh(original);
+  assert.equal(first.status, 200);
+  f.ageRotation(6000);
+  await rejectUnbound(original);
+  const second = await f.refresh(first.body.refresh_token);
+  assert.equal(second.status, 200);
+  await rejectUnbound(original);
+  assert.equal((await f.refresh(second.body.refresh_token)).status, 200, 'valid grant still works');
+ });
+}
+
+for (const [kind, opts] of KINDS) {
+ test(kind + ': a rotation from a previous Worker is never eligible for recovery', async () => {
+  const f=await fixture(opts);
+  const first=await f.refresh();
+  assert.equal(first.status,200);
+  f.sqlite.exec('DELETE FROM oauth_refresh_rotations');
+  assert.equal((await f.refresh()).body.error,'invalid_grant');
+  assert.equal((await f.refresh(first.body.refresh_token)).status,200);
+  assert.equal(f.audits('oauth.refresh_replay_revoked').length,0);
+ });
+ test(kind + ': missing rotation storage is retryable without consuming the token', async () => {
+  const f=await fixture(opts);
+  f.sqlite.exec('ALTER TABLE oauth_refresh_rotations RENAME TO unavailable');
+  assert.equal((await f.refresh()).status,503);
+  f.sqlite.exec('ALTER TABLE unavailable RENAME TO oauth_refresh_rotations');
+  assert.equal((await f.refresh()).status,200);
+ });
+ test(kind + ': a different authenticated client cannot revoke an in-flight renewal', async () => {
+  const f=await fixture(opts);
+  const first=await f.refresh();
+  f.setFailure('read');
+  assert.equal((await f.refresh(first.body.refresh_token)).status,503);
+  f.setFailure(undefined);
+  const denied=await f.send({grant_type:'refresh_token',refresh_token:f.issued.body.refresh_token},undefined,await f.envClient());
+  assert.equal(denied.body.error,'invalid_grant');
+  assert.equal(f.audits('oauth.refresh_replay_revoked').length,0);
+  f.expireClaims();
+  assert.equal((await f.refresh(first.body.refresh_token)).status,200);
+ });
+}
+test('publisher: parallel first requests yield one valid pair before recovery opens', async () => {
+ const f=await fixture({publisher:true});
+ const results=await Promise.all(Array.from({length:4},()=>f.refresh()));
+ const winners=results.filter(r=>r.status===200);
+ assert.equal(winners.length,1);
+ assert.equal(f.audits('oauth.refresh_grace').length,0);
+ assert.equal((await f.refresh(winners[0].body.refresh_token)).status,200);
 });

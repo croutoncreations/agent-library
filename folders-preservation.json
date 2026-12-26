@@ -1,7 +1,7 @@
 {
-  "base_artifact_limits_sha256": "6d5e1a73f8954a894aeed5f9ab281e35678068c5bb5fa14ace8a30e0424e4c75",
-  "integrated_sha256": "87b5dfa49cd5ebb4c408035b1cc45138689f8442cb2b23c08e0dc42a9ef31f61",
-  "preserved_outside_patches_sha256": "74c4b07ce7b807b5847bc90c1cda74e8e4b32a5951293b91f83a5803224b7e7d",
+  "base_artifact_limits_sha256": "66b37eabe5692530cf281e5115944c19ecf461423c52bc5e2901b867ff577a78",
+  "integrated_sha256": "dea13b0f05632f72f8f2888f2ea515348bfe1a6c6d0918192f834c7f752e007e",
+  "preserved_outside_patches_sha256": "6c86f60dfff22dffaf532afd71e178ae9af6d64246d32bd553aae1ead0f200d4",
   "sources_sha256": {
     "src/folders/service.js": "da936075faac613b008c78f2486fb0a94e4ac6b8107b75f24691ee6b82d1af30",
     "src/folders/browser.js": "a51fcda3fed67c9cc81bf79cd865032539554d489fdf007a641d7e2b9bd93ea8",
@@ -357,6 +357,11 @@
       "name": "v1: one folder route",
       "find_sha256": "8cc37bd99f8d6900bcca9b4c0bd3444819a856af8bd8d2cda0dde5d511bbbdb8",
       "replace_sha256": "ef69da2775e19aa7a0bec54c709e3ba6d43d9138516e82d04198e741d3f4bdf7"
+    },
+    {
+      "name": "v1: the flag-off file view keeps folder_id, as docs/folders.md promises (additive; omitted at the project root)",
+      "find_sha256": "a7f86770dcd35cef634fba878f354fb6954bccefcbdce4e7a0996146977df9bd",
+      "replace_sha256": "2ead5c20ad7bd41fe66cbb10e5f11f8cd3e6636f680896437ada036d470d3b26"
     },
     {
       "name": "v1: folder routes for every installation",

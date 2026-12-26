@@ -1,6 +1,7 @@
 // Deploy pipeline guards: pure logic only, no network, no Cloudflare, no production data.
 // Runs against the committed examples with synthetic IDs filled in; if an installation's own
 // wrangler.toml and deploy/production.json exist (gitignored), it also checks that they match.
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -203,6 +204,7 @@ test('only additive SQL may be auto-applied; comment/quote/identifier tricks are
     "INSERT OR IGNORE INTO t (id) VALUES ('a; DROP TABLE x; --');",
     '-- DROP TABLE x;\nCREATE TABLE y (id TEXT);',
     'CREATE TRIGGER IF NOT EXISTS tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES (1); END;',
+    "INSERT INTO t (id) VALUES ('a') ON CONFLICT(id) DO NOTHING;",
   ];
   for (const sql of additive) assert.deepEqual(nonAdditiveStatements(sql), [], sql);
   const destructive = [
@@ -212,8 +214,55 @@ test('only additive SQL may be auto-applied; comment/quote/identifier tricks are
     '/* -- */ DROP TABLE x;', "INSERT INTO t VALUES('--'); DROP TABLE x;",
     'PRAGMA writable_schema=1;', 'INSERT OR REPLACE INTO t VALUES (1);', 'REPLACE INTO t VALUES (1);',
     'CREATE TABLE t2 (id TEXT); DROP TABLE t;',
+    // An upsert overwrites existing rows: not additive. (DO NOTHING is, below.)
+    "INSERT INTO t (id, v) VALUES ('a', 1) ON CONFLICT(id) DO UPDATE SET v = excluded.v;",
+    'INSERT INTO t (id, v) SELECT id, 1 FROM u WHERE true ON CONFLICT (id) DO\n UPDATE SET v = 1;',
   ];
   for (const sql of destructive) assert.notDeepEqual(nonAdditiveStatements(sql), [], sql);
+});
+
+test('only executable conflict updates require manual handling', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('CREATE TABLE t(id INTEGER PRIMARY KEY, body TEXT UNIQUE);');
+    for (const sql of [
+      "INSERT OR IGNORE INTO t VALUES(1, 'it''s ON CONFLICT(id) DO UPDATE SET body=1;');",
+      'INSERT INTO t SELECT 2, "body" AS "ON CONFLICT DO UPDATE" FROM t WHERE true ON CONFLICT DO NOTHING;',
+      'INSERT INTO t SELECT 3, [body] AS [ON CONFLICT DO UPDATE] FROM t WHERE true ON CONFLICT DO NOTHING;',
+      'INSERT INTO t VALUES(4, NULL) /* ON CONFLICT DO UPDATE */ ON CONFLICT DO NOTHING;',
+    ]) {
+      db.exec(sql);
+      assert.deepEqual(nonAdditiveStatements(sql), [], sql);
+    }
+    for (const sql of [
+      "INSERT INTO t VALUES(1,'b')ON/**/CONFLICT(id)DO/**/UPDATE SET body=excluded.body;",
+      "INSERT OR IGNORE INTO t VALUES(1,'c') ON CONFLICT(body) DO NOTHING ON CONFLICT DO UPDATE SET body='z';",
+    ]) {
+      db.exec(sql);
+      assert.equal(nonAdditiveStatements(sql).length, 1, sql);
+    }
+  } finally { db.close(); }
+});
+
+test('only standalone END closes a trigger, including after nested CASE or dollar identifiers', () => {
+  const trigger = `CREATE TRIGGER IF NOT EXISTS tr AFTER INSERT ON t BEGIN
+    UPDATE b SET case$value = CASE WHEN NEW.y = 1 THEN CASE WHEN 1 THEN 1 ELSE 2 END ELSE 0 END;
+    INSERT INTO log VALUES ('END');
+    SELECT 'quoted''; END;'; -- END;
+    /* comment */ END`;
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('CREATE TABLE t(y); CREATE TABLE b(case$value); CREATE TABLE log(v);');
+    db.exec(trigger + '; INSERT INTO t VALUES(1);');
+    assert.equal(db.prepare('SELECT v FROM log').get().v, 'END');
+  } finally { db.close(); }
+  assert.deepEqual(nonAdditiveStatements(trigger), []);
+  assert.deepEqual(nonAdditiveStatements(trigger + '; DROP TABLE t;'), ['DROP TABLE t']);
+  const start = 'CREATE TRIGGER tr AFTER INSERT ON t BEGIN ';
+  assert.deepEqual(nonAdditiveStatements(start + 'SELECT CASE; END; DROP TABLE t;'), ['DROP TABLE t']);
+  for (const tail of ['SELECT 1; DROP TABLE t;', "SELECT 'END;", 'SELECT 1; /* END;']) {
+    assert.equal(nonAdditiveStatements(start + tail).length, 1, tail);
+  }
 });
 
 test('FTS5 virtual indexes are additive only with IF NOT EXISTS; other virtual modules stay gated', async () => {

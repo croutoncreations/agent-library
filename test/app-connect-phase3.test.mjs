@@ -386,6 +386,8 @@ test("race (deterministic): two concurrent commits -> exactly one lands; loser w
 test("refresh: rotation, single use, resource pinned; resume is owner-approved, keeps identity, invalidates old tokens", async () => {
   const lost = await h.token({ grant_type: "refresh_token", refresh_token: P.refresh_token, client_id: app.client_id });
   assert.equal(lost.status, 200, JSON.stringify(lost.body)); assert.notEqual(lost.body.refresh_token, P.refresh_token);
+  // Simulate the end of the duplicate-request backoff on local D1.
+  await sql("UPDATE oauth_refresh_rotations SET rotated_at = rotated_at - 6000");
   // Refresh grace: the previous token is accepted once while its successor is unused (a lost response), and the
   // unused successor stops working. After that the previous token is single use again.
   const t1 = await h.token({ grant_type: "refresh_token", refresh_token: P.refresh_token, client_id: app.client_id });

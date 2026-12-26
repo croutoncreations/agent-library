@@ -14,11 +14,11 @@ import { sha256 } from './lib.mjs';
 const root = resolve('.');
 const esbuild = createRequire(join(root, 'package.json')).resolve('esbuild');
 const dir = mkdtempSync(join(tmpdir(), 'al-bundle-'));
-const outputs = ['src/index.js', 'bundle-preservation.json', 'design-bundle-preservation.json', 'service-fixes-preservation.json', 'ui-fixes-preservation.json', 'icon-fixes-preservation.json', 'history-fixes-preservation.json', 'consent-fixes-preservation.json', 'session-fixes-preservation.json', 'upload-fixes-preservation.json', 'portability-fixes-preservation.json', 'auth-fixes-preservation.json', 'app-connect-fixes-preservation.json', 'read-fixes-preservation.json', 'file-tools-fixes-preservation.json', 'search-preservation.json', 'changes-preservation.json', 'template-fixes-preservation.json', 'diagnostics-preservation.json', 'file-types-preservation.json', 'review-preservation.json', 'offline-shell-preservation.json', 'artifact-limits-preservation.json', 'folders-preservation.json', 'app-connect-files-preservation.json', 'html-page-fixes-preservation.json'];
+const outputs = ['src/index.js', 'bundle-preservation.json', 'design-bundle-preservation.json', 'service-fixes-preservation.json', 'ui-fixes-preservation.json', 'icon-fixes-preservation.json', 'history-fixes-preservation.json', 'consent-fixes-preservation.json', 'session-fixes-preservation.json', 'upload-fixes-preservation.json', 'portability-fixes-preservation.json', 'auth-fixes-preservation.json', 'app-connect-fixes-preservation.json', 'read-fixes-preservation.json', 'file-tools-fixes-preservation.json', 'search-preservation.json', 'changes-preservation.json', 'template-fixes-preservation.json', 'diagnostics-preservation.json', 'file-types-preservation.json', 'review-preservation.json', 'offline-shell-preservation.json', 'artifact-limits-preservation.json', 'folders-preservation.json', 'app-connect-files-preservation.json', 'diagrams-preservation.json', 'html-page-fixes-preservation.json', 'connection-access-preservation.json', 'oauth-idem-scope-preservation.json'];
 let bad = [];
 try {
   cpSync(root, dir, { recursive: true, filter: (s) => !/\/(node_modules|\.git|\.wrangler|tmp|\.artifacts)(\/|$)/.test(s.slice(root.length)) });
-  const env = { ...process.env, HB_ESBUILD_MODULE: esbuild };
+  const env = { ...process.env, HB_ESBUILD_MODULE: esbuild, HB_MERMAID_DIR: join(root, 'node_modules', 'mermaid') };
   execFileSync('node', ['build-current-bundle.mjs'], { cwd: dir, env, stdio: 'inherit' });
   execFileSync('node', ['build-design-bundle.mjs', '--consent-style'], { cwd: dir, env, stdio: 'inherit' });
   execFileSync('node', ['build-service-fixes.mjs'], { cwd: dir, env, stdio: 'inherit' });
@@ -43,7 +43,10 @@ try {
   execFileSync('node', ['build-artifact-limits.mjs'], { cwd: dir, env, stdio: 'inherit' });
   execFileSync('node', ['build-folders.mjs'], { cwd: dir, env, stdio: 'inherit' });
   execFileSync('node', ['build-app-connect-files.mjs'], { cwd: dir, env, stdio: 'inherit' });
+  execFileSync('node', ['build-diagrams.mjs'], { cwd: dir, env, stdio: 'inherit' });
   execFileSync('node', ['build-html-page-fixes.mjs'], { cwd: dir, env, stdio: 'inherit' });
+  execFileSync('node', ['build-connection-access.mjs'], { cwd: dir, env, stdio: 'inherit' });
+  execFileSync('node', ['build-oauth-idem-scope.mjs'], { cwd: dir, env, stdio: 'inherit' });
   for (const f of outputs) {
     const a = sha256(readFileSync(join(root, f))), b = sha256(readFileSync(join(dir, f)));
     console.log(`${a === b ? 'same' : 'DIFF'} ${f} ${b}`);

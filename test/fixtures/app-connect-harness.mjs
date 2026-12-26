@@ -97,6 +97,7 @@ export async function startAppConnectServer({ port, oidcPort = port + OIDC_OFFSE
     issuer, api: `${issuer}/v1`, appUi, resource: `${issuer}/v1`, dir: s.dir,
     /** Owner session on the owner UI host (local dev login, per-run random passphrase). */
     async owner() { return (ownerSession ??= await s.loginAt(appUi)); },
+    passphrase: () => s.passphrase(), // for real-browser login forms in tests only
     /** Register a publisher app (owner action). */
     async registerApp(body) {
       const o = await h.owner();

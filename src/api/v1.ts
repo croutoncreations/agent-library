@@ -69,7 +69,7 @@ const writeAllowed = (k: ApiKeyCtx, pid: string) => {
 };
 
 // Phase 1 (flag off) keeps the exact Phase 1 shapes; Phase 2 fields appear only with App Connect enabled.
-const P1_FIELDS = ["id", "project_id", "kind", "title", "folder", "tags", "revision", "meta_version", "trashed", "updated_at"];
+const P1_FIELDS = ["id", "project_id", "kind", "title", "folder", "folder_id", "tags", "revision", "meta_version", "trashed", "updated_at"];
 function fileView(origin: string | null, a: any, env?: Env) {
   const base = svc.appConnectEnabled(env) ? a : Object.fromEntries(P1_FIELDS.map((k) => [k, a[k]]));
   const linkable = svc.appConnectEnabled(env) ? ["markdown", "json", "csv"].includes(a.kind) : a.kind === "markdown";
@@ -128,7 +128,7 @@ async function route(req: Request, env: Env, url: URL, requestId: string): Promi
       const b = await readJson(req);
       if (!svc.appConnectEnabled(env)) {
         if (b.kind !== undefined && b.kind !== "markdown") throw new HttpError(422, "unsupported_kind", "Only kind \"markdown\" is supported in this version");
-        const r = await svc.createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body ?? "", folder: b.folder }, key);
+        const r = await svc.createMarkdown(projectCtx(env, k, requestId, pid), pid, { title: b.title, body: b.body ?? "", folder: b.folder, folder_id: b.folder_id }, key);
         return json(withLinks(origin, pid, r).body, r.status);
       }
       const r = await svc.createFile(projectCtx(env, k, requestId, pid), pid,

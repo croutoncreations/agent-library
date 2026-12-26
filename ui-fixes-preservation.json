@@ -1,11 +1,11 @@
 {
-  "base_service_sha256": "ad110fcf22e2f19c00881477067aee178c255d522f4d53d05aa15324e09220e9",
-  "integrated_sha256": "79e0b907f80c2cb9b9ec252840bf965816e072b84fc063ace7bbb804c93d5de0",
-  "preserved_prefix_sha256": "a0f73f1246010d190e932ddc1a01b5110652d89513b8a09fe07457c99b4a2245",
+  "base_service_sha256": "f4ee576aa61a88f76fd42491ea5d909535b4aaafde07bec62b28530c52e5697f",
+  "integrated_sha256": "654c86e1a2a1845b3526ea46535a4573e32c5ff2df3ccc0319e815ccdb2ee7fb",
+  "preserved_prefix_sha256": "85898b6dae7315b0e88b6a9b106796dfa68b289b32f86b29f3baf93e24a38327",
   "preserved_suffix_sha256": "d7e86424de51ba101723f8630c97ea24a2fa8feddd0d759c877eed5930b9c800",
   "home_ui_modules_sha256": {
-    "service": "d9ae8b2a8c5e7deea03d83a2fa73789f50e601ac1099c45b43330a0402848897",
-    "candidate": "a30c73456d24fe34546218247186ec2a122a8511068a9f07e7ffdf4ced6e87f5"
+    "service": "69c39966117c1aa3d74fa804665405d2ee92fa214439ae9dae6fc9cbdb794aa6",
+    "candidate": "2c296eaa0ee8228b6e0cda732ac670828862405cd638a44d497448288e26af70"
   },
   "patched_modules": [
     "src/home.ts",

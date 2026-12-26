@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_rotations (
   grant_key TEXT PRIMARY KEY,          -- the provider's KV key, "grant:<userId>:<grantId>"
   previous_hash TEXT NOT NULL,         -- the token the latest rotation replaced
   successor_hash TEXT NOT NULL,        -- the token the latest rotation issued
-  rotated_at INTEGER NOT NULL,         -- ms; the previous token is accepted only within 10 minutes of this
+  rotated_at INTEGER NOT NULL,         -- ms; the previous token is accepted only for publishers 5–60 seconds after this
   earlier_previous_hash TEXT,          -- the token before previous_hash, whose successor has now been used
   grace_claimed_at INTEGER,            -- ms; set once when the previous token was accepted instead of its successor
   grace_request_id TEXT,               -- the winning grace claim (pairs it with its audit row)
