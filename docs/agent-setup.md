@@ -79,6 +79,15 @@ After connecting a new agent, check that it can't see other projects, that a rea
 - **Conflicts:** a save based on an old revision gets `409 revision_conflict`. Keep the unsaved text, re-read the current revision and merge.
 - **Retries:** retrying a write with the same `Idempotency-Key` returns the original result instead of applying it twice. Use a new key for each new change.
 
+### Refresh tokens
+
+Save each new refresh token before continuing. Run one renewal at a time per connection, including across tabs and background jobs. A delayed duplicate can invalidate the pair that another process just saved.
+
+- **MCP connections** use each refresh token once. If a successful response was lost, reconnect.
+- **App Connect publishers** can recover a lost response once. Retry with the same client and previous token between 5 and 60 seconds after rotation, provided the replacement has never been claimed. An early duplicate may return HTTP 503. Honor `Retry-After` and check whether another process already saved the result. Recovery invalidates the unused replacement refresh token and records `oauth.refresh_grace`.
+- **Replay** of a tracked token after its replacement was claimed, even if that renewal is still in progress, returns `invalid_grant` and signs the connection out. The audit action is `oauth.refresh_replay_revoked`. Reconnect MCP and grant **Can review** again if needed. For a publisher choose **Keep publishing to** the existing destination to keep its files and history.
+- **Older tokens** outside the tracked rotation history, including tokens rotated by an older Worker, are rejected without changing the connection. An expired recovery window also rejects the unused previous token without signing the client out.
+
 ## Check which connection your agent is using
 
 Ask the intended agent to call **`connection_info` with no arguments**. It is

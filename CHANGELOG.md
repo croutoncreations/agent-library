@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- App Connect publishers can recover a lost refresh response once between 5 and 60 seconds after rotation. MCP refresh tokens remain single use. Reusing a tracked token after its replacement was claimed signs the connection out. [Refresh and reconnect instructions](docs/agent-setup.md#refresh-tokens).
+
 - Each OAuth connection now has its own idempotency keys. A retry matching a shared record without confirmed browser provenance returns `idempotency_scope_changed` without repeating the write or returning someone else’s response. Check whether the write succeeded before using a new key. After rollback to an older Worker, verify writes before retrying. An older Worker cannot see the new per-connection keys and can repeat an OAuth write.
 
 - With App Connect off, creating a document through `/v1` now respects `folder_id`. File lists and individual file responses include the ID for documents in folders.
