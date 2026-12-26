@@ -1137,7 +1137,7 @@ async function viewTokens() {
   var canWrite = h("input", { type: "checkbox" });
   var ttl = h("input", { type: "number", min: 1, max: 720, value: 24, "aria-label": "Expires after (hours)" });
   ttl.size = 4;
-  var tokenBox = h("div", { class: "card", hidden: true });
+  var tokenBox = h("div", { class: "card", hidden: true }), createSummary = h("summary", { text: "Create a token" });
   function draw() {
     list.replaceChildren();
     var gs = data.grants.filter(function (g) { return showAll.checked || g.status === "active"; });
@@ -1174,8 +1174,8 @@ async function viewTokens() {
       var tok = h("input", { class: "token", type: "text", readOnly: true, value: r.token, "aria-label": "Token" });
       tokenBox.replaceChildren(h("p", null, h("strong", { text: "Token for " + r.label }), h("br"), h("span", { class: "muted small", text: "Copy it now; it won't be shown again. Send it as Authorization: Bearer … to " + location.origin + "/mcp or the API." })), tok,
         h("div", { class: "row" }, h("button", { type: "button", onclick: function () { tok.select(); if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(tok.value).then(function () { toast("Token copied"); }, function () { toast("Copy failed; select and copy manually"); }); else toast("Select the token and copy it manually"); } }, icon("copy"), "Copy token"),
-          h("button", { type: "button", class: "secondary", onclick: function () { tokenBox.replaceChildren(); tokenBox.hidden = true; } }, "Done")));
-      tokenBox.hidden = false;
+          h("button", { type: "button", class: "secondary", onclick: function () { tokenBox.replaceChildren(); tokenBox.hidden = true; createSummary.focus(); } }, "Done")));
+      revealSecret(tokenBox);
       load();
     } catch (err) { showErr(msg, err); }
   } },
@@ -1200,7 +1200,7 @@ async function viewTokens() {
   shell([{ t: "Connections" }], connHead(), connectionHelp(), settingsTabs("tokens"),
     h("div", { class: "callout" }, icon("key"), h("span", null, h("strong", { text: "Agent tokens (advanced)" }), " are for your own scripts or local agents that can't sign in. Each token covers one project, expires, and can be revoked immediately. Most apps should connect as a reader app instead.")),
     msg, list, h("p", null, h("label", { class: "muted small" }, showAll, "Show revoked and expired")),
-    h("details", null, h("summary", { text: "Create a token" }), h("div", { class: "card" }, form)), tokenBox,
+    h("details", null, createSummary, h("div", { class: "card" }, form)), tokenBox,
     h("details", null, h("summary", { text: "Backup" }), h("div", { class: "card" }, h("p", { class: "muted small", text: "Download a JSON backup of a project's documents and history." }), h("div", { class: "row" }, bproj, backupBtn), bmsg)));
   load().then(function () { projects.forEach(function (p) { bproj.append(h("option", { value: p.id, text: p.title })); }); });
 }
@@ -1208,12 +1208,20 @@ async function viewTokens() {
 // ---------- settings: API keys (alk_ credentials for REST clients such as Muse) ----------
 var API_BASE_HINT = "See your installation configuration";
 function daysLeft(iso) { return Math.ceil((Date.parse(iso) - Date.now()) / 86400000); }
-function secretBox(box, title, secret, note) {
+// A new key or token is shown once. Its panel appears away from the button that made it (API keys: above the form),
+// so take focus there: that announces the title and the copy-now warning, and Tab continues to the secret.
+function revealSecret(box) {
+  var title = box.querySelector("strong"), note = box.querySelector(".muted");
+  title.id = "secret-title-" + (++tabSeq); note.id = "secret-note-" + tabSeq;
+  box.setAttribute("role", "group"); box.setAttribute("aria-labelledby", title.id); box.setAttribute("aria-describedby", note.id);
+  box.tabIndex = -1; box.hidden = false; box.focus();
+}
+function secretBox(box, title, secret, note, back) {
   var tok = h("input", { class: "token", type: "text", readOnly: true, value: secret, "aria-label": "API key" });
   box.replaceChildren(h("p", null, h("strong", { text: title }), h("br"), h("span", { class: "muted small", text: note })), tok,
     h("div", { class: "row" }, h("button", { type: "button", onclick: function () { tok.select(); if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(tok.value).then(function () { toast("Key copied"); }, function () { toast("Copy failed; select and copy manually"); }); else toast("Select the key and copy it manually"); } }, icon("copy"), "Copy key"),
-      h("button", { type: "button", class: "secondary", onclick: function () { box.replaceChildren(); box.hidden = true; } }, "Done")));
-  box.hidden = false;
+      h("button", { type: "button", class: "secondary", onclick: function () { box.replaceChildren(); box.hidden = true; back.focus(); } }, "Done")));
+  revealSecret(box);
 }
 // Per-project access picker: one row per owner project, "No access" / "Read" / "Read & edit".
 // opts.readOnly: don't offer editing. opts.asked: project ID to point out.
@@ -1247,7 +1255,7 @@ async function viewApiKeys() {
   var msg = h("p", { class: "msg", role: "status" });
   var list = h("ul", { class: "list" });
   var showAll = h("input", { type: "checkbox" });
-  var box = h("div", { class: "card", hidden: true });
+  var box = h("div", { class: "card", hidden: true }), createSummary = h("summary", { text: "Create an API key" });
   var data = null, projects = [];
   var label = h("input", { type: "text", placeholder: "Label, e.g. Muse", required: true, maxLength: 80, "aria-label": "Key label" });
   function lifeSelect(dflt) {
@@ -1281,7 +1289,7 @@ async function viewApiKeys() {
                   try {
                     var r = await api("POST", "/api/api-keys/" + enc(k.id) + "/replace", { lifetime_days: Number(nl.value) });
                     editHost.hidden = true;
-                    secretBox(box, "Replacement key for " + r.label, r.secret, "Copy it now; it won't be shown again. Put it in the app, check it works, then revoke the old key (listed below).");
+                    secretBox(box, "Replacement key for " + r.label, r.secret, "Copy it now; it won't be shown again. Put it in the app, check it works, then revoke the old key (listed below).", createSummary);
                     load();
                   } catch (err) { showErr(msg, err); ev.target.disabled = false; }
                 } }, "Create replacement"),
@@ -1331,7 +1339,7 @@ async function viewApiKeys() {
     try {
       var r = await api("POST", "/api/api-keys", { label: label.value.trim(), lifetime_days: Number(life.value), projects: scope });
       label.value = "";
-      secretBox(box, "API key for " + r.label, r.secret, "Copy it now; it won't be shown again. Base URL: " + API_BASE_HINT + " · expires " + fmtDate(r.expires_at) + ".");
+      secretBox(box, "API key for " + r.label, r.secret, "Copy it now; it won't be shown again. Base URL: " + API_BASE_HINT + " · expires " + fmtDate(r.expires_at) + ".", createSummary);
       load();
     } catch (err) { showErr(msg, err); }
   } },
@@ -1341,7 +1349,7 @@ async function viewApiKeys() {
   shell([{ t: "Connections" }], connHead(), connectionHelp(), settingsTabs("api-keys"),
     h("div", { class: "callout" }, icon("key"), h("span", null, h("strong", { text: "API keys" }), " are for apps that use the REST API (for example Muse). Each key covers only the projects you pick, expires (90 days at most) and can be replaced or revoked at any time. The key itself is shown once.")),
     msg, box, list, h("p", null, h("label", { class: "muted small" }, showAll, "Show revoked and expired")),
-    h("details", null, h("summary", { text: "Create an API key" }), h("div", { class: "card" }, form)));
+    h("details", null, createSummary, h("div", { class: "card" }, form)));
   load();
 }
 

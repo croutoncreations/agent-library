@@ -423,3 +423,53 @@ test("browser: sign-in passphrase and comment fields have accessible names beyon
   const name = await page.evaluate(() => document.querySelector("textarea[placeholder='Comment on the current revision']")?.getAttribute("aria-label") ?? null);
   assert.equal(name, "Comment on the current revision");
 });
+
+// A new key or token is shown once. Creating it from the keyboard must take focus to the panel holding it
+// (named and described), otherwise nothing is announced and the API key panel sits above the form, behind Tab.
+test("one-time API key and agent token panels take focus, are named, and Done returns focus", { skip: !haveChrome }, async () => {
+  const focused = () => page.evaluate(() => {
+    const a = document.activeElement, text = (attr) => document.getElementById(a.getAttribute(attr))?.textContent ?? null;
+    return { tag: a.tagName, role: a.getAttribute("role"), name: text("aria-labelledby"), description: text("aria-describedby"), label: a.getAttribute("aria-label"), text: a.textContent };
+  });
+  const pressButton = async (text) => {
+    await page.waitForFunction((t) => [...document.querySelectorAll("#app button")].some((b) => b.textContent === t && !b.disabled && b.offsetParent), {}, text);
+    await page.evaluate((t) => [...document.querySelectorAll("#app button")].find((b) => b.textContent === t && b.offsetParent).focus(), text);
+    await page.keyboard.press("Enter");
+  };
+  const expectPanel = async (title, field) => {
+    await page.waitForSelector(`input[aria-label="${field}"]`);
+    const f = await focused();
+    assert.equal(f.role, "group", `focus moved to the panel, not <${f.tag}> ${f.text}`);
+    assert.equal(f.name, title);
+    assert.match(f.description, /Copy it now; it won't be shown again/);
+    await page.keyboard.press("Tab");
+    assert.equal((await focused()).label, field, "Tab goes on to the secret field");
+  };
+  const done = async (summary) => {
+    await pressButton("Done");
+    const f = await focused();
+    assert.deepEqual([f.tag, f.text], ["SUMMARY", summary]);
+  };
+
+  await page.goto(ORIGIN + "/#/settings/api-keys");
+  await page.waitForSelector(".scope select");
+  await page.click("#app details:not(.connection-help) > summary");
+  await page.type('input[aria-label="Key label"]', "focus key");
+  await page.select(`.scope select[data-pid="${PID}"]`, "read");
+  await pressButton("Create key");
+  await expectPanel("API key for focus key", "API key");
+  await done("Create an API key");
+
+  await pressButton("Replace");
+  await pressButton("Create replacement");
+  await expectPanel("Replacement key for focus key", "API key");
+  await done("Create an API key");
+
+  await page.goto(ORIGIN + "/#/settings/tokens");
+  await page.waitForSelector('select[aria-label="Project"] option');
+  await page.evaluate(() => [...document.querySelectorAll("#app summary")].find((s) => s.textContent === "Create a token").click());
+  await page.type('input[aria-label="Token label"]', "focus token");
+  await pressButton("Create token");
+  await expectPanel("Token for focus token", "Token");
+  await done("Create a token");
+});
