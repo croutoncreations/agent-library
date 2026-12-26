@@ -1,9 +1,9 @@
 {
   "base_artifact_limits_sha256": "e0de1e4f20833f8124d16190f6bddd3e00b9b0bd2eee4d6bb33257e802127d97",
-  "integrated_sha256": "442e5b5c2896308bcb79cbc9b97a84f575d58b4a6aaa0f781c45721c1663eaed",
-  "preserved_outside_patches_sha256": "f4a876bc6292bdc2738d88741daca125d8537c63efd7fffdd55dbf0585a0d1fe",
+  "integrated_sha256": "57c31e6d419598c823ac1a3f86d0f8902cc08253ffabf11f143952a7372c9322",
+  "preserved_outside_patches_sha256": "a4ca5701c5e0fe0df4469d71c44aaccd7c48ef8d3b5be114d5d36e58f80dd867",
   "sources_sha256": {
-    "src/folders/service.js": "da936075faac613b008c78f2486fb0a94e4ac6b8107b75f24691ee6b82d1af30",
+    "src/folders/service.js": "dba8df2599cec11e5d68e7d02695307c3d917417d31144021dd10d0a413403b9",
     "src/folders/browser.js": "a51fcda3fed67c9cc81bf79cd865032539554d489fdf007a641d7e2b9bd93ea8",
     "src/folders/browser.css": "e8def429d5e10fc4e87b379a94900fd187e10399fd6c776f0e971465c5cf33d7"
   },
@@ -56,7 +56,7 @@
     {
       "name": "folder service and tools",
       "find_sha256": "990995796303ae28bc68934e504c2b6e7f0f96c0f983ddbb77909c58bbaead9f",
-      "replace_sha256": "8c6569a57114f1745cabb44cdb975a3d9e16d2bc86faadd446ed05f564780a2d"
+      "replace_sha256": "f4f985716c6905f1dd8628c461ec5f50b7b4ceb86b2a61198d2c1b37fd5018a5"
     },
     {
       "name": "list: folder path / folder_id filter, recursive",
@@ -146,17 +146,22 @@
     {
       "name": "oauth mcp: create_markdown takes a folder path",
       "find_sha256": "b6e101f881dd8cf0f8d2ca9765819cad3d78c91d124b24ab4388d96fb305f4e0",
-      "replace_sha256": "df959549754508474191a09be0f4a1e74e497fd693633ef5856c73b751f54412"
+      "replace_sha256": "1d9ec91aed5d99cabd845b8c311b8f72258aadd87c1d94c79591ea14db3c3d5e"
     },
     {
       "name": "oauth mcp: create_markdown passes the folder",
       "find_sha256": "386ad3c36dd26b03d1f601beb295540b65ce0e03e3e7fdead61f7518a5f19e56",
-      "replace_sha256": "854c2a808a622f5b1352037ee5f98684a1cc97e4e4c6c95a56f5d97ffda53b62"
+      "replace_sha256": "eea8d6d74318961d0afe2383e8c98fab250545cba62e56a4c9e04a414aafbdb2"
     },
     {
       "name": "oauth mcp: App Connect list props are the folder props",
       "find_sha256": "582901026c8af80fe5fcf0e66d83c94b566407a84c084812ce6f7f5df63037de",
       "replace_sha256": "026edb0087ae35269624032be35e2da4e391579b1ceb16249cd6091292c30523"
+    },
+    {
+      "name": "oauth mcp: uploads pass the folder id",
+      "find_sha256": "a523ebd2db9dddb891814e359810cdd0b0aa217cca1995d97fa3b6474982883c",
+      "replace_sha256": "bf3f2309fd9b12baa22e9e89a3c861fd252222b2d9c824e4d8d10cfb00b49b29"
     },
     {
       "name": "oauth mcp: file listing filters by folder",
@@ -166,12 +171,12 @@
     {
       "name": "oauth mcp: upload_begin and upload_file take folder paths",
       "find_sha256": "6642136fe990a5884acb73a2fbc52e7ee41c62f2b975a70c6a5e1b5e7d23b6d1",
-      "replace_sha256": "cf793a88d01b00e0e31512e8fe85c806234dd7e8d042b8bd7b23864afaa8ae64"
+      "replace_sha256": "358ca74331e38526507fbea81cd1e72935aeb51de27eed5dc6a16febdce1403b"
     },
     {
       "name": "oauth mcp: upload_begin and upload_file take folder paths",
       "find_sha256": "6642136fe990a5884acb73a2fbc52e7ee41c62f2b975a70c6a5e1b5e7d23b6d1",
-      "replace_sha256": "cf793a88d01b00e0e31512e8fe85c806234dd7e8d042b8bd7b23864afaa8ae64"
+      "replace_sha256": "358ca74331e38526507fbea81cd1e72935aeb51de27eed5dc6a16febdce1403b"
     },
     {
       "name": "oauth mcp: file listing folder props",
@@ -247,6 +252,16 @@
       "name": "legacy mcp: list_artifacts filters by folder",
       "find_sha256": "f2ea1cc4dba8e7ad58d62cb081b771cd15f297ddbe982d624fb70534c374aefa",
       "replace_sha256": "dcbec2eecbba8875bb1f311f78c3821e5942b974806c8473180c81a5c0a7d926"
+    },
+    {
+      "name": "legacy mcp: create_markdown takes a folder id",
+      "find_sha256": "82c8668d292a2fe1d858b4dfc272b8b0e0c8e0f40435fee439f53bc11abc0f7d",
+      "replace_sha256": "58794a1a1b20474f87016e6d5dd3b28d62f79bfa97be24a8a14bdc50f1a749d8"
+    },
+    {
+      "name": "legacy mcp: upload_begin takes a folder path or id",
+      "find_sha256": "1356472be1756ce3982505fcef0d5a2f3b207396eac040ce34b16cc32ad6f36e",
+      "replace_sha256": "e21413cc5bb8f7828af3e52ef276b0f2634f7e0521ef548ef60138a068a11062"
     },
     {
       "name": "ui: styles",

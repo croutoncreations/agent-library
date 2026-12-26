@@ -349,6 +349,7 @@ async function fdListFilter(ctx, projectId, q) {
 __name(fdListFilter, "fdListFilter");
 // ---------- agent tools (both MCP endpoints) ----------
 var FD_FOLDER_PROP = { type: "string", maxLength: 200, description: 'Folder path, e.g. "Reports/2026/Q1" ("/" separates nested folders; missing folders are created). Empty or omitted = project root.' };
+var FD_FOLDER_ID_PROP = { type: "string", maxLength: 64, description: 'Instead of folder: the id of an existing folder (fld_\u2026, from list_folders), or "root"' };
 var FD_LIST_PROPS = {
   folder: { type: "string", maxLength: 200, description: 'Only items in this folder path, e.g. "Reports/2026" ("" = project root)' },
   folder_id: { type: "string", maxLength: 64, description: 'Only items in this folder (fld_\u2026), or "root"' },

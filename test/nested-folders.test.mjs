@@ -210,6 +210,51 @@ test("agents: create folders and file documents by path; rename/move/delete are 
   assert.equal(await asAgent("DELETE", `${base}/folders/${q4.id}`), 403);
 });
 
+test("agents: MCP write tools take folder_id wherever they take a folder path (docs/folders.md)", async () => {
+  assert.equal((await owner.req("POST", base + "/folders", { path: "By id/target" })).status, 201);
+  const target = await byPath("By id/target");
+  const png = makePng(5, 5);
+  const file = { mime: "image/png", size: png.length, sha256: sha(png) };
+  // OAuth MCP
+  const oauthTools = Object.fromEntries((await agent.list()).map((t) => [t.name, t.inputSchema.properties]));
+  for (const n of ["create_markdown", "upload_begin", "upload_file"]) assert.ok(oauthTools[n].folder && oauthTools[n].folder_id, "oauth " + n);
+  const md = await agent.call("create_markdown", { project_id: P, title: "oauth by id", body: "# x", folder_id: target.id, idempotency_key: key("fi") });
+  assert.equal(md.isError, false, JSON.stringify(md.data));
+  const one = await agent.call("upload_file", { project_id: P, title: "oauth inline.png", folder_id: target.id, mime: "image/png", content_base64: png.toString("base64"), change_note: "test", idempotency_key: key("fi") });
+  assert.equal(one.isError, false, JSON.stringify(one.data));
+  const begun = await agent.call("upload_begin", { project_id: P, title: "oauth begun.png", folder_id: target.id, ...file, change_note: "test", idempotency_key: key("fi") });
+  assert.equal(begun.isError, false, JSON.stringify(begun.data));
+  assert.equal((await fetch(begun.data.put_url, { method: "PUT", body: png })).status, 200);
+  assert.equal((await agent.call("upload_finish", { project_id: P, upload_id: begun.data.upload_id, idempotency_key: key("fi") })).isError, false);
+  // legacy MCP (grant token)
+  const token = (await owner.req("POST", `${base}/grants`, { label: "folder id bot", can_write: true })).body.token;
+  const rpc = (method, params) => fetch(h.appUi + "/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }).then((r) => r.json());
+  const legacyTools = Object.fromEntries((await rpc("tools/list")).result.tools.map((t) => [t.name, t.inputSchema.properties]));
+  for (const n of ["create_markdown", "upload_begin"]) assert.ok(legacyTools[n].folder && legacyTools[n].folder_id, "legacy " + n);
+  const call = async (name, args) => (await rpc("tools/call", { name, arguments: { project_id: P, ...args } }));
+  const lmd = await call("create_markdown", { title: "legacy by id", body: "# x", folder_id: target.id, idempotency_key: key("fi") });
+  assert.equal(lmd.result?.isError, false, JSON.stringify(lmd));
+  for (const [title, dest] of [["legacy by id.png", { folder_id: target.id }], ["legacy by path.png", { folder: "By id/target" }]]) {
+    const b = await call("upload_begin", { title, ...dest, ...file, idempotency_key: key("fi") });
+    assert.equal(b.result?.isError, false, JSON.stringify(b));
+    const up = b.result.structuredContent;
+    assert.equal((await fetch(new URL(up.put_url, h.appUi), { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: png })).status, 200);
+    const f = await call("upload_finish", { upload_id: up.upload_id, idempotency_key: key("fi") });
+    assert.equal(f.result?.isError, false, JSON.stringify(f));
+  }
+  const listed = (await owner.req("GET", `${base}/artifacts?folder_id=${target.id}`)).body.artifacts;
+  assert.deepEqual(listed.map((a) => a.title).sort(), ["legacy by id", "legacy by id.png", "legacy by path.png", "oauth begun.png", "oauth by id", "oauth inline.png"]);
+  // The id is scoped to the project: another project's folder is not found, and nothing is created.
+  assert.equal((await owner.req("POST", "/api/projects", { id: "tree-other", title: "Other" })).status, 201);
+  const foreign = (await owner.req("POST", "/api/projects/tree-other/folders", { path: "Private" })).body.id;
+  const x = await agent.call("create_markdown", { project_id: P, title: "foreign", body: "# x", folder_id: foreign, idempotency_key: key("fi") });
+  assert.equal(x.isError, true); assert.equal(x.data.error.code, "not_found", JSON.stringify(x.data));
+  const y = await call("upload_begin", { title: "foreign.png", folder_id: foreign, ...file, idempotency_key: key("fi") });
+  assert.equal(y.result.structuredContent.error.code, "not_found", JSON.stringify(y));
+  assert.ok(!(await owner.req("GET", base + "/artifacts")).body.artifacts.some((a) => a.title.startsWith("foreign")));
+});
+
 test("legacy free-text folders are adopted into the tree", async () => {
   // A pre-tree document: free-text folder label, no folder_id (as older Workers wrote it).
   const id = (await owner.req("POST", base + "/artifacts", { title: "Old", body: "# old" })).body.artifact_id;
