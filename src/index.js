@@ -7241,6 +7241,7 @@ async function fdListFilter(ctx, projectId, q) {
 __name(fdListFilter, "fdListFilter");
 // ---------- agent tools (both MCP endpoints) ----------
 var FD_FOLDER_PROP = { type: "string", maxLength: 200, description: 'Folder path, e.g. "Reports/2026/Q1" ("/" separates nested folders; missing folders are created). Empty or omitted = project root.' };
+var FD_FOLDER_ID_PROP = { type: "string", maxLength: 64, description: 'Instead of folder: the id of an existing folder (fld_\u2026, from list_folders), or "root"' };
 var FD_LIST_PROPS = {
   folder: { type: "string", maxLength: 200, description: 'Only items in this folder path, e.g. "Reports/2026" ("" = project root)' },
   folder_id: { type: "string", maxLength: 64, description: 'Only items in this folder (fld_\u2026), or "root"' },
@@ -9210,10 +9211,10 @@ var init_mcp = __esm({
         name: "create_markdown",
         title: "Create document",
         description: 'Create a new document in a connected Agent Library project that allows editing. Markdown by default; set format "html" for an HTML page (static HTML/CSS: scripts and external resources are removed when shown; embed same-project images/videos with src="art_\u2026").',
-        inputSchema: S({ project_id: P, title: { type: "string", minLength: 1, maxLength: 200 }, body: { type: "string" }, format: { type: "string", enum: ["markdown", "html"], description: "Document format (default markdown)" }, folder: FD_FOLDER_PROP, change_note: NOTE, idempotency_key: K }, ["title", "idempotency_key"]),
+        inputSchema: S({ project_id: P, title: { type: "string", minLength: 1, maxLength: 200 }, body: { type: "string" }, format: { type: "string", enum: ["markdown", "html"], description: "Document format (default markdown)" }, folder: FD_FOLDER_PROP, folder_id: FD_FOLDER_ID_PROP, change_note: NOTE, idempotency_key: K }, ["title", "idempotency_key"]),
         annotations: RW,
         write: true,
-        run: /* @__PURE__ */ __name(async (c, p, a) => unwrap(await createMarkdown(c, p, { title: a.title, body: a.body ?? "", folder: a.folder, change_note: a.change_note }, idemKey(a.idempotency_key), a.format === "html" ? "html" : "markdown")), "run")
+        run: /* @__PURE__ */ __name(async (c, p, a) => unwrap(await createMarkdown(c, p, { title: a.title, body: a.body ?? "", folder: a.folder, folder_id: a.folder_id, change_note: a.change_note }, idemKey(a.idempotency_key), a.format === "html" ? "html" : "markdown")), "run")
       },
       {
         name: "save_markdown",
@@ -9404,7 +9405,7 @@ async function ftUploadBegin(c, p, a, opts = {}) {
     const retry = await db(c).prepare("SELECT 1 AS x FROM idempotency WHERE principal_id = ? AND project_id = ? AND op = 'upload.begin' AND key = ?").bind(uc.principal.id, p, key).first("x");
     if (!retry && cur.head_rev !== a.expected_revision) throw new HttpError(409, "revision_conflict", "Expected revision is stale", { current_revision: cur.head_rev, expected_revision: a.expected_revision });
   }
-  const r = unwrap(await uploadBegin(uc, p, { title: a.title, folder: a.folder, artifact_id: a.artifact_id, expected_revision: a.expected_revision, mime: a.mime, size: a.size, sha256: a.sha256 }, key));
+  const r = unwrap(await uploadBegin(uc, p, { title: a.title, folder: a.folder, folder_id: a.folder_id, artifact_id: a.artifact_id, expected_revision: a.expected_revision, mime: a.mime, size: a.size, sha256: a.sha256 }, key));
   const u = await db(c).prepare("SELECT state, expires_at FROM uploads WHERE id = ? AND principal_id = ?").bind(r.upload_id, uc.principal.id).first();
   if (!u) throw new HttpError(404, "not_found", "Upload not found");
   const open = u.state === "pending" && u.expires_at > nowMs();
@@ -9516,6 +9517,7 @@ function ftToolsFor(env, conn) {
         project_id: P,
         title: { type: "string", minLength: 1, maxLength: 200, description: "Title of a new file" },
         folder: FD_FOLDER_PROP,
+        folder_id: FD_FOLDER_ID_PROP,
         artifact_id: { ...A, description: "File to add a new version to" },
         expected_revision: { type: "integer", minimum: 0, description: "Current revision of artifact_id (0 for your own new file while it waits for review)" },
         mime: { type: "string", enum: Object.keys(BINARY_TYPES) },
@@ -9536,6 +9538,7 @@ function ftToolsFor(env, conn) {
         project_id: P,
         title: { type: "string", minLength: 1, maxLength: 200, description: "Title of a new file" },
         folder: FD_FOLDER_PROP,
+        folder_id: FD_FOLDER_ID_PROP,
         artifact_id: { ...A, description: "File to add a new version to" },
         expected_revision: { type: "integer", minimum: 0, description: "Current revision of artifact_id (0 for your own new file while it waits for review)" },
         mime: { type: "string", enum: Object.keys(BINARY_TYPES) },
@@ -12736,7 +12739,7 @@ var TOOLS2 = [
   {
     name: "create_markdown",
     description: 'Create an Agent Library document: Markdown by default, or format "html" for a static HTML page (scripts/external resources removed when shown; embed same-project media with src="art_\u2026").',
-    inputSchema: S2({ project_id: P2, title: { type: "string" }, body: { type: "string" }, folder: { type: "string" }, format: { type: "string", enum: ["markdown", "html"] }, change_note: CHANGE_NOTE_SCHEMA, idempotency_key: K2 }, ["project_id", "title", "idempotency_key"]),
+    inputSchema: S2({ project_id: P2, title: { type: "string" }, body: { type: "string" }, folder: { type: "string" }, folder_id: FD_FOLDER_ID_PROP, format: { type: "string", enum: ["markdown", "html"] }, change_note: CHANGE_NOTE_SCHEMA, idempotency_key: K2 }, ["project_id", "title", "idempotency_key"]),
     run: /* @__PURE__ */ __name(async (c, a) => unwrap2(await createMarkdown(c, a.project_id, a, idemKey(a.idempotency_key), a.format === "html" ? "html" : "markdown")), "run")
   },
   {
@@ -12761,7 +12764,7 @@ var TOOLS2 = [
     name: "upload_begin",
     description: "Begin a binary upload (PNG/PDF/MP4/other, <=5 MiB). The server cannot read your local files: you must then HTTP PUT the raw bytes to put_url with your bearer token, then call upload_finish.",
     inputSchema: S2(
-      { project_id: P2, title: { type: "string" }, artifact_id: A2, expected_revision: { type: "integer" }, mime: { type: "string" }, size: { type: "integer" }, sha256: { type: "string" }, idempotency_key: K2 },
+      { project_id: P2, title: { type: "string" }, folder: FD_FOLDER_PROP, folder_id: FD_FOLDER_ID_PROP, artifact_id: A2, expected_revision: { type: "integer" }, mime: { type: "string" }, size: { type: "integer" }, sha256: { type: "string" }, idempotency_key: K2 },
       ["project_id", "mime", "size", "sha256", "idempotency_key"]
     ),
     run: /* @__PURE__ */ __name(async (c, a) => unwrap2(await uploadBegin(c, a.project_id, a, idemKey(a.idempotency_key))), "run")

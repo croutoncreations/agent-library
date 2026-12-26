@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- MCP `create_markdown`, `upload_begin` and `upload_file` now accept `folder_id`, as [docs/folders.md](docs/folders.md) describes, instead of refusing it as an unknown argument. On the legacy MCP endpoint `upload_begin` also accepts a `folder` path. Refresh tool discovery in your client to see the new arguments.
+
 - Each OAuth connection now has its own idempotency keys. A retry matching a shared record without confirmed browser provenance returns `idempotency_scope_changed` without repeating the write or returning someone else’s response. Check whether the write succeeded before using a new key. After rollback to an older Worker, verify writes before retrying. An older Worker cannot see the new per-connection keys and can repeat an OAuth write.
 
 - With App Connect off, creating a document through `/v1` now respects `folder_id`. File lists and individual file responses include the ID for documents in folders.

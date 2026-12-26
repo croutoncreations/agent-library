@@ -24,7 +24,7 @@ Each project can hold a tree of folders, like a file system: `Reports/2026/Q1/su
 | `PATCH folders/{id}` `{ "name"?, "parent_id"? ("root"), "expected_path"? }` | Rename or move (owner only, `/api` only). The paths of all subfolders and documents follow |
 | `DELETE folders/{id}` | Delete an empty folder (owner only, `/api` only) |
 
-**Agents (MCP).** `list_folders` and `create_folder` exist on both MCP endpoints. `create_markdown`, `create_from_template`, `upload_begin` and `upload_file` take a `folder` path.
+**Agents (MCP).** `list_folders` and `create_folder` exist on both MCP endpoints. `create_markdown`, `create_from_template`, `upload_begin` and `upload_file` (OAuth only) take a `folder` path or a `folder_id`.
 
 ## Rules
 

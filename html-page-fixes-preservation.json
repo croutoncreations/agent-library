@@ -1,7 +1,7 @@
 {
-  "base_diagrams_sha256": "366a8fff495e812080e493ab1b42e011c67d8944fcdce6aae60ba2a75f364420",
-  "integrated_sha256": "660d6730b7825c0fb0377e560f65f05f950fabeed6a2f0cdffc15ab8226f6cdb",
-  "preserved_outside_patches_sha256": "5013e8aa27ee85c746a3a4c14ed0cf83ed692964a30581c53383481f5d66fc02",
+  "base_diagrams_sha256": "47e25086170f3db6459e276098b74d06de876ebfa0c994ed8b35b7eca87b7ea3",
+  "integrated_sha256": "4b2f35c067cee76175ff11223a7e1b6d280ad6e6a1da659f04ecff9f09cb7adb",
+  "preserved_outside_patches_sha256": "2b2ff767043a5708a588fee6f964192dd778c8895ec6fefb985ff7449678d76a",
   "patches": [
     {
       "name": "html: the page wrapper declares the light scheme of its white canvas",
