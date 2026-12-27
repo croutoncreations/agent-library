@@ -7,7 +7,7 @@ export const UPDATE_METADATA_DESCRIPTION = 'Rename a document, move it to a fold
 export const UPDATE_METADATA_FIELDS = {
   expected_meta_version: { type: "integer", minimum: 1 },
   title: { type: "string", minLength: 1, maxLength: 200 },
-  folder: { type: "string", maxLength: 200, description: 'Project-relative path, e.g. "Work/Plans". Missing folders are created. Use "" for the project root.' },
+  folder: { type: "string", maxLength: 200, description: 'Project-relative path, e.g. "Work/Plans". Missing folders are created. Files owned by connected apps have fixed paths. Use "" for the project root.' },
   tags: { type: "array", maxItems: 20, items: { type: "string", minLength: 1, maxLength: 50 }, description: "Full replacement list. Use [] to clear tags." },
   change_note: CHANGE_NOTE_SCHEMA
 };

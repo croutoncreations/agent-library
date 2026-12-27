@@ -357,6 +357,14 @@ test("shared editing: chosen at consent, agents and the owner edit the app's fil
   const meta = await agent.call("read_artifact", { project_id: "files-own", artifact_id: doc.file_id });
   assert.equal(meta.data.artifact.publisher.protected, false, "agents see the file is editable");
 
+  // App paths are reserved even with shared editing. Never report a successful move or partially rename.
+  const details = { project_id: "files-own", artifact_id: doc.file_id, expected_meta_version: meta.data.artifact.meta_version };
+  const moved = await agent.call("update_metadata", { ...details, folder: "Elsewhere", title: "Not applied", idempotency_key: uniq("move") });
+  assert.equal(moved.data.error?.code, "invalid_input");
+  const tagged = await agent.call("update_metadata", { ...details, tags: ["plan"], idempotency_key: uniq("tag") });
+  assert.equal(tagged.data.title, meta.data.artifact.title);
+  assert.deepEqual(tagged.data.tags, ["plan"]);
+
   // An MCP agent with write access edits the app's Markdown; the owner edits its JSON in the app.
   const save = await agent.call("save_markdown", { project_id: "files-own", artifact_id: doc.file_id, expected_revision: 1, body: "# plan\n\nagent line\n", idempotency_key: uniq("shared-save") });
   assert.equal(save.isError, false, JSON.stringify(save.data)); assert.equal(save.data.revision, 2);

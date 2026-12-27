@@ -565,6 +565,8 @@ async function updateMetadata(ctx, projectId, artifactId, input, key, internal) 
   // Partial edits take omitted fields from this snapshot. Check it as well as the final SQL guard.
   if (internal?.detailsOnly && a.meta_version !== expected) throw new HttpError(409, "metadata_conflict", "Expected metadata version is stale", { current_meta_version: a.meta_version });
   const title = input.title !== void 0 ? str(input.title, "title", 200, { min: 1 }) : a.title;
+  if (internal?.detailsOnly && a.publisher_id && input.folder !== undefined)
+    throw new HttpError(400, "invalid_input", "The connected app controls this file's path. Omit folder to edit its title or tags.");
   // Moving a document is a details change: folder (a path, created on save) or folder_id. An app's file stays where
   // the app put it (its folder is part of its path): a folder sent with its details is ignored.
   const fdMove = a.publisher_id ? void 0 : await fdResolve(ctx, projectId, input, { defer: true });

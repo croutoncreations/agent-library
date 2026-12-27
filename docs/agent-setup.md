@@ -21,7 +21,7 @@ Tools: `list_projects`, `list_artifacts`, `read_artifact`, `read_file`, `create_
 With edit access, call `read_artifact` and use `artifact.meta_version` as `expected_meta_version` in `update_metadata`. Include the same `artifact_id`, the project ID when required, a fresh `idempotency_key` and a one-line `change_note`. Supply at least one field.
 
 - `title` sets the library title. The body and its revision stay unchanged.
-- `folder` takes a project-relative path such as `Work/Plans`. Missing folders are created. Use `""` to move to the project root.
+- `folder` takes a project-relative path such as `Work/Plans`. Missing folders are created. Use `""` to move to the project root. For files owned by connected apps, omit `folder` because the app controls the path.
 - `tags` replaces the full list. Use `[]` to clear it.
 
 Omitted fields keep their current values. Retry the same request with the same key after a network failure. On `metadata_conflict`, read again and reconcile before submitting a new edit. On an existing document requiring [review](review-gating.md), this replaces your previous pending proposal, including a pending body edit. Wait for that review first if you want both changes.
