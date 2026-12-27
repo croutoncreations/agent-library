@@ -16,3 +16,11 @@
     inputSchema: S2({ project_id: P2, artifact_id: A2, expected_meta_version: { type: "integer" }, from_version: { type: "integer" }, change_note: CHANGE_NOTE_SCHEMA, idempotency_key: K2 }, ["project_id", "artifact_id", "expected_meta_version", "from_version", "idempotency_key"]),
     run: /* @__PURE__ */ __name(async (c, a) => unwrap2(await restoreMetadata(c, a.project_id, a.artifact_id, { expected_meta_version: a.expected_meta_version, from_version: a.from_version, change_note: a.change_note }, idemKey(a.idempotency_key))), "run")
   },
+  {
+    name: "update_metadata",
+    description: UPDATE_METADATA_DESCRIPTION,
+    inputSchema: S2({ project_id: P2, artifact_id: A2, ...UPDATE_METADATA_FIELDS, idempotency_key: K2 }, ["project_id", "artifact_id", "expected_meta_version", "idempotency_key"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    write: true,
+    run: (c, a) => updateMetadataTool(c, a.project_id, a).then(unwrap2)
+  },

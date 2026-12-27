@@ -48,7 +48,7 @@ const PATCHES = [
   ['data-file save: the proposer can revise a pending new document', SERVICE,
     'const a = await loadArtifact(ctx, projectId, artifactId);\n  assertWritable(ctx, a, "content");\n  if (a.kind === "markdown"', 'const a = await loadArtifact(ctx, projectId, artifactId, { pendingOk: rvGatedActor(ctx) });\n  assertWritable(ctx, a, "content");\n  if (a.kind === "markdown"'],
   ['details: the proposer can revise a pending new document', SERVICE,
-    'const a = await loadArtifact(ctx, projectId, artifactId, { allowTrashed: true });\n  // Agents', 'const a = await loadArtifact(ctx, projectId, artifactId, { allowTrashed: true, pendingOk: rvGatedActor(ctx) });\n  // Agents'],
+    'const a = await loadArtifact(ctx, projectId, artifactId, { allowTrashed: !internal?.detailsOnly });\n  // Agents', 'const a = await loadArtifact(ctx, projectId, artifactId, { allowTrashed: !internal?.detailsOnly, pendingOk: rvGatedActor(ctx) });\n  // Agents'],
   ['details: gate (trash refused)', SERVICE, '  if (input.trashed === false) trashed = null;\n',
     '  if (input.trashed === false) trashed = null;\n  {\n    const g = await rvGateMeta(ctx, projectId, a, i, expected, input, { title, folder, tags }, restoredFrom);\n    if (g) return g;\n  }\n'],
   ['a trigger refusal is a conflict, not a crash', SERVICE,

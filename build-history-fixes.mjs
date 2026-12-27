@@ -103,11 +103,13 @@ add('service','updateMetadata: change notes are not part of the request digest',
   const i = { op: restoredFrom ? "artifact.meta_restore:" + artifactId : "artifact.meta:" + artifactId, key, projectId, digest: await sha256Hex(JSON.stringify(restoredFrom ? [expected, restoredFrom] : digestInput)) };
   const prior = await idemLookup(ctx, i);
   if (prior) return prior;
-  const a = await loadArtifact(ctx, projectId, artifactId, { allowTrashed: true });
+  const a = await loadArtifact(ctx, projectId, artifactId, { allowTrashed: !internal?.detailsOnly });
   // Agents can't restore a trashed document's details (the trash takes it away from them). Checked after the
   // idempotency lookup, so a same-key retry of a restore that already succeeded still replays.
   if (restoredFrom && ctx.principal.kind !== "human" && a.trashed_at) throw new HttpError(404, "not_found", "Artifact not found");
-  assertWritable(ctx, a, "meta");`);
+  assertWritable(ctx, a, "meta");
+  // Partial edits take omitted fields from this snapshot. Check it as well as the final SQL guard.
+  if (internal?.detailsOnly && a.meta_version !== expected) throw new HttpError(409, "metadata_conflict", "Details changed since you loaded them", { current_meta_version: a.meta_version });`);
 add('service','updateMetadata: record the baseline (once) and the new metadata version in the same gated batch',
  `    idemInsert(ctx, i, 200, body2, gate, gp),
     audit(
@@ -228,9 +230,9 @@ add('auth','grant auth: context carries the clientInfo hint',
       grant: { id: row.id, project_id: row.project_id, can_write: row.can_write },
       grantClientInfo: row.client_info ?? null
     };`);
-add('mcp','legacy MCP: restore tools rate-limited as mutations',
+add('mcp','legacy MCP: details and restore tools rate-limited as mutations',
  `const MUTATING = /* @__PURE__ */ new Set(["create_markdown", "save_markdown", "add_comment", "upload_begin", "upload_finish", "trash_artifact"]);`,
- `const MUTATING = /* @__PURE__ */ new Set(["create_markdown", "save_markdown", "add_comment", "upload_begin", "upload_finish", "trash_artifact", "restore_revision", "restore_metadata"]);`);
+ `const MUTATING = /* @__PURE__ */ new Set(["create_markdown", "save_markdown", "add_comment", "upload_begin", "upload_finish", "trash_artifact", "update_metadata", "restore_revision", "restore_metadata"]);`);
 
 // ---------------------------------------------------------------- links: tool outputs carry browser links
 add('links','web links for restore results and per-version links',
@@ -238,6 +240,7 @@ add('links','web links for restore results and per-version links',
     case "save_markdown": {`,
  `    case "restore_revision":
     case "restore_metadata":
+    case "update_metadata":
     case "create_markdown":
     case "save_markdown": {`);
 add('links','artifact_history: per-version browser link',

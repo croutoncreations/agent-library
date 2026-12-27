@@ -25,3 +25,12 @@
         write: true,
         run: /* @__PURE__ */ __name(async (c, p, a) => unwrap(await restoreMetadata(c, p, a.artifact_id, { expected_meta_version: a.expected_meta_version, from_version: a.from_version, change_note: a.change_note }, idemKey(a.idempotency_key))), "run")
       },
+      {
+        name: "update_metadata",
+        title: "Edit title, folder and tags",
+        description: UPDATE_METADATA_DESCRIPTION,
+        inputSchema: S({ project_id: P, artifact_id: A, ...UPDATE_METADATA_FIELDS, idempotency_key: K }, ["artifact_id", "expected_meta_version", "idempotency_key"]),
+        annotations: RW,
+        write: true,
+        run: (c, p, a) => updateMetadataTool(c, p, a).then(unwrap)
+      },

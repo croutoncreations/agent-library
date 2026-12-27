@@ -1,14 +1,14 @@
 {
   "base_icon_fixes_sha256": "d27f39e0f95708b14eb38dfa727a7fb467e22f5ecbeec02b76d4fa0c0ffafec0",
-  "integrated_sha256": "a4c22164f199654e6b07129d4f491591813e18269c08a39735306ce88eabb2b0",
+  "integrated_sha256": "811b5de34adfc7c9a31fddf4b68f370ef8bfa8dee7b13e8a781191c18be7c7b6",
   "sources_sha256": {
     "service.js": "8b1c74c4d7a99af0b5aaad18fb02584d28249e743ebd28b5d5e961734892c49f",
-    "oauth-tools.js": "abc5f4eb6d87826363a6c865388eeee5073435d65f531db0f0e429b594daf473",
-    "legacy-tools.js": "39719d06ba296048881fef5bb03fa3120839a7100949fbacc5fc405be3433e9a",
+    "oauth-tools.js": "e5c2741013df047f3d6bbd1e0e0be409f6286567536c042137187265723d6be8",
+    "legacy-tools.js": "9ddf4cc2f57e4fa94b0f0408d617fa4d67f5d98ed933ab879fa756642a2f8ef8",
     "v1-routes.js": "e0bc3cb3ffd3f6854a1ce757e8513f0b5988472331832d1d6b8d30a3ce820052",
     "ui-history.js": "626607cd3919e0cd7278fb868a3c8603fbc76ad9448b6f9dabc5059d9ee7b77b",
     "ui-history.css": "b5f25a7e90dfedb1e63114a983f0312a7b452a247267211bb148c357151a3299",
-    "util.js": "1a28d48083a48a167ae0322ef7d0c8ed3bb268b0d4bd486904036b5722cae7b7"
+    "util.js": "5a1e024d61c691497c9a8925e0834548176f6df20b158cefc897a80a02bdb768"
   },
   "migration": "0010_version_history.sql",
   "patches": [
@@ -164,7 +164,7 @@
     },
     {
       "module": "mcp",
-      "name": "legacy MCP: restore tools rate-limited as mutations",
+      "name": "legacy MCP: details and restore tools rate-limited as mutations",
       "find_sha256": "cd134443e03192ab9a81b3090aab3c43bfc8000eaef6fda5212a324feaee4640"
     },
     {

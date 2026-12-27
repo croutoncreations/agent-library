@@ -148,6 +148,9 @@ test("agents restore content over MCP: new version, restored_from, default note;
   const roClient = await mcpClient(APP, ro.token, "reader");
   const denied = await roClient.call("restore_revision", { project_id: P, artifact_id: doc, expected_revision: 5, from_revision: 2, idempotency_key: key("r") });
   assert.equal(denied.isError, true); assert.equal(denied.data.error.status, 403);
+  assert.ok(!(await roClient.client.listTools()).tools.some(t => t.name === "update_metadata"));
+  const rename = await roClient.call("update_metadata", { project_id: P, artifact_id: doc, expected_meta_version: 1, title: "Denied", idempotency_key: key("m") });
+  assert.equal(rename.data.error.status, 403);
   await roClient.close();
 });
 
@@ -176,6 +179,36 @@ test("history pages past 50 versions with a cursor and never repeats or skips a 
   } while (cursor);
   assert.equal(pages, 3);
   assert.deepEqual(seen, Array.from({ length: 121 }, (_, i) => 121 - i));
+});
+
+test("update_metadata edits only supplied details, guards retries and records history", async () => {
+  const made = await owner.req("POST", `/api/projects/${P}/artifacts`, { title: "Draft", body: "unchanged" });
+  const id = made.body.artifact_id;
+  const base = { project_id: P, artifact_id: id, expected_meta_version: 1 };
+  const edit = (fields) => agent.call("update_metadata", { ...base, idempotency_key: key("m"), ...fields });
+  for (const fields of [{}, { title: " " }, { folder: null }, { tags: [""] }, { tags: Array(21).fill("x") }])
+    assert.equal((await edit(fields)).data.error.code, "invalid_input");
+  assert.equal((await edit({ artifact_id: {}, title: "Bad ID" })).data.error.code, "invalid_input");
+  assert.equal((await edit({ expected_meta_version: 2, title: "Future" })).data.error.current_meta_version, 1);
+  assert.equal((await edit({ folder: "Rejected", change_note: 7 })).data.error.code, "invalid_input");
+  assert.ok(!(await agent.call("list_folders", { project_id: P })).data.folders.some(f => f.name === "Rejected"));
+  await assert.rejects(edit({ title: "No", trashed: true }), /Unknown argument/);
+  const args = { title: "Plan", folder: "Work/Plans", tags: ["one", "two"], change_note: "Organize plans", idempotency_key: key("m") };
+  const r = (await edit(args)).data;
+  assert.deepEqual([r.meta_version, r.title, r.folder, r.tags], [2, "Plan", "Work/Plans", args.tags]);
+  assert.ok(r.web_url);
+  assert.equal((await edit(args)).data.idempotent_replay, true);
+  assert.equal((await edit({ ...args, title: "Other" })).data.error.code, "idempotency_key_reused");
+  assert.equal((await edit({ title: "stale" })).data.error.current_meta_version, 2);
+  const partial = (await edit({ expected_meta_version: 2, title: "Final" })).data;
+  assert.deepEqual([partial.title, partial.folder, partial.tags], ["Final", "Work/Plans", args.tags]);
+  const clear = (await edit({ expected_meta_version: 3, folder: "", tags: [] })).data;
+  assert.deepEqual([clear.title, clear.folder, clear.tags], ["Final", "", []]);
+  const cur = (await owner.req("GET", docUrl(id))).body;
+  assert.equal(cur.body, "unchanged");
+  const versions = (await owner.req("GET", docUrl(id) + "/meta-history")).body.meta_versions;
+  assert.equal(versions.length, 4);
+  assert.deepEqual([versions[2].who, versions[2].change_note], ["Research agent", args.change_note]);
 });
 
 test("title, folder and tags are versioned: baseline once, then each change; restore as a new version; stale 409", async () => {
@@ -246,6 +279,8 @@ test("the trash takes a document away from agents: diff, details history and det
   assert.equal(before.isError, false, JSON.stringify(before.data));
   const t = await owner.req("PATCH", docUrl(id), { expected_meta_version: before.data.meta_version, trashed: true });
   assert.equal(t.status, 200);
+  const hidden = await agent.call("update_metadata", { project_id: P, artifact_id: id, expected_meta_version: t.body.meta_version, title: "Hidden", idempotency_key: key("m") });
+  assert.equal(hidden.data.error.code, "not_found");
   const replay = await agent.call("restore_metadata", { project_id: P, artifact_id: id, expected_meta_version: m1.body.meta_version, from_version: 1, idempotency_key: rk });
   assert.deepEqual([replay.isError, replay.data.meta_version, replay.data.idempotent_replay], [false, before.data.meta_version, true], JSON.stringify(replay.data));
   // Legacy MCP grant, and /v1 API key.
@@ -296,15 +331,15 @@ test("details history pages with a cursor", async () => {
 test("tools/list: restore and diff tools exist; write tools document change_note", async () => {
   const tools = (await agent.client.listTools()).tools;
   const names = tools.map((t) => t.name);
-  for (const n of ["diff_revisions", "restore_revision", "restore_metadata"]) assert.ok(names.includes(n), n);
-  for (const n of ["save_markdown", "create_markdown", "restore_revision", "restore_metadata"]) {
+  for (const n of ["diff_revisions", "restore_revision", "restore_metadata", "update_metadata"]) assert.ok(names.includes(n), n);
+  for (const n of ["save_markdown", "create_markdown", "restore_revision", "restore_metadata", "update_metadata"]) {
     const note = tools.find((t) => t.name === n).inputSchema.properties.change_note;
     assert.equal(note?.maxLength, 280, n);
     // Agents are asked to always say why: the field, the tool and the server instructions all say so.
     assert.match(note.description, /^Always include: why you made this change/, n);
   }
   assert.match(tools.find((t) => t.name === "save_markdown").description, /Always set change_note/);
-  for (const n of ["restore_revision", "restore_metadata"]) assert.match(tools.find((t) => t.name === n).description, /Set change_note to why/, n);
+  for (const n of ["restore_revision", "restore_metadata", "update_metadata"]) assert.match(tools.find((t) => t.name === n).description, /Set change_note to why/, n);
   assert.match(agent.client.getInstructions() ?? "", /tools with a change_note field\), always set change_note/);
   // Only tools that accept change_note are asked for it (others would reject the argument).
   for (const t of tools) if (/Always set change_note|Set change_note to why/.test(t.description)) assert.ok(t.inputSchema.properties.change_note, t.name);

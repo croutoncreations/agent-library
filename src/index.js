@@ -73,6 +73,28 @@ async function rememberClientInfo(env, table, id, params) {
   if (!s || !id || (table !== "oauth_connections" && table !== "grants")) return;
   await env.DB.prepare(`UPDATE ${table} SET client_info = ? WHERE id = ? AND (client_info IS NULL OR client_info <> ?)`).bind(s, id, s).run().catch(() => {});
 }
+
+// Shared by OAuth and legacy MCP. The metadata service also accepts owner-only fields,
+// so forward only the three details advertised to agents.
+var UPDATE_METADATA_DESCRIPTION = 'Rename a document, move it to a folder or replace its tags without changing the content. Supply at least one of title, folder or tags. Omitted fields stay unchanged. Use artifact.meta_version from read_artifact as expected_meta_version. On metadata_conflict re-read before retrying. On an existing document requiring review this replaces your pending proposal and returns pending_review. Set change_note to why.';
+var UPDATE_METADATA_FIELDS = {
+  expected_meta_version: { type: "integer", minimum: 1 },
+  title: { type: "string", minLength: 1, maxLength: 200 },
+  folder: { type: "string", maxLength: 200, description: 'Project-relative path, e.g. "Work/Plans". Missing folders are created. Use "" for the project root.' },
+  tags: { type: "array", maxItems: 20, items: { type: "string", minLength: 1, maxLength: 40 }, description: "Full replacement list. Use [] to clear tags." },
+  change_note: CHANGE_NOTE_SCHEMA
+};
+function updateMetadataTool(ctx, projectId, args) {
+  const { artifact_id, expected_meta_version, title, folder, tags, change_note, idempotency_key } = args;
+  str(artifact_id, "artifact_id", 64, { min: 1 });
+  if (change_note !== undefined) str(change_note, "change_note", CHANGE_NOTE_MAX);
+  if (title === undefined && folder === undefined && tags === undefined)
+    throw new HttpError(400, "invalid_input", "Supply at least one of title, folder or tags");
+  if (title !== undefined && !str(title, "title", 200).trim())
+    throw new HttpError(400, "invalid_input", "title cannot be blank");
+  if (folder !== undefined) str(folder, "folder", 200);
+  return updateMetadata(ctx, projectId, artifact_id, { expected_meta_version, title, folder, tags, change_note }, idemKey(idempotency_key), { detailsOnly: true });
+}
 function idemKey(v) {
   if (typeof v !== "string" || !/^[A-Za-z0-9._:-]{8,128}$/.test(v))
     throw new HttpError(400, "idempotency_key_required", "Idempotency key (8-128 chars [A-Za-z0-9._:-]) is required");
@@ -8351,11 +8373,13 @@ async function updateMetadata(ctx, projectId, artifactId, input, key, internal) 
   const i = { op: restoredFrom ? "artifact.meta_restore:" + artifactId : "artifact.meta:" + artifactId, key, projectId, digest: await sha256Hex(JSON.stringify(restoredFrom ? [expected, restoredFrom] : digestInput)) };
   const prior = await idemLookup(ctx, i);
   if (prior) return prior;
-  const a = await loadArtifact(ctx, projectId, artifactId, { allowTrashed: true, pendingOk: rvGatedActor(ctx) });
+  const a = await loadArtifact(ctx, projectId, artifactId, { allowTrashed: !internal?.detailsOnly, pendingOk: rvGatedActor(ctx) });
   // Agents can't restore a trashed document's details (the trash takes it away from them). Checked after the
   // idempotency lookup, so a same-key retry of a restore that already succeeded still replays.
   if (restoredFrom && ctx.principal.kind !== "human" && a.trashed_at) throw new HttpError(404, "not_found", "Artifact not found");
   assertWritable(ctx, a, "meta");
+  // Partial edits take omitted fields from this snapshot. Check it as well as the final SQL guard.
+  if (internal?.detailsOnly && a.meta_version !== expected) throw new HttpError(409, "metadata_conflict", "Details changed since you loaded them", { current_meta_version: a.meta_version });
   const title = input.title !== void 0 ? str(input.title, "title", 200, { min: 1 }) : a.title;
   const fdMove = a.publisher_id ? void 0 : await fdResolve(ctx, projectId, input, { defer: true });
   const folder = fdMove ? fdMove.path : a.publisher_id ? a.folder : input.folder !== void 0 ? str(input.folder, "folder", 200) : a.folder;
@@ -8894,6 +8918,7 @@ function withWebUrls(tool, args, projectId, result, origin) {
       return { ...result, revisions: (result.revisions ?? []).map((v) => ({ ...v, version_url: `${artifactWebUrl(origin, pid, args.artifact_id)}?v=${v.rev}` })), web_url: artifactWebUrl(origin, pid, args.artifact_id), web_url_opens: "current_document" };
     case "restore_revision":
     case "restore_metadata":
+    case "update_metadata":
     case "create_markdown":
     case "save_markdown": {
       const aid = result.artifact_id ?? args?.artifact_id;
@@ -9204,6 +9229,15 @@ var init_mcp = __esm({
         annotations: RW,
         write: true,
         run: /* @__PURE__ */ __name(async (c, p, a) => unwrap(await restoreMetadata(c, p, a.artifact_id, { expected_meta_version: a.expected_meta_version, from_version: a.from_version, change_note: a.change_note }, idemKey(a.idempotency_key))), "run")
+      },
+      {
+        name: "update_metadata",
+        title: "Edit title, folder and tags",
+        description: UPDATE_METADATA_DESCRIPTION,
+        inputSchema: S({ project_id: P, artifact_id: A, ...UPDATE_METADATA_FIELDS, idempotency_key: K }, ["artifact_id", "expected_meta_version", "idempotency_key"]),
+        annotations: RW,
+        write: true,
+        run: (c, p, a) => updateMetadataTool(c, p, a).then(unwrap)
       },
 
       {
@@ -12732,6 +12766,14 @@ var TOOLS2 = [
     inputSchema: S2({ project_id: P2, artifact_id: A2, expected_meta_version: { type: "integer" }, from_version: { type: "integer" }, change_note: CHANGE_NOTE_SCHEMA, idempotency_key: K2 }, ["project_id", "artifact_id", "expected_meta_version", "from_version", "idempotency_key"]),
     run: /* @__PURE__ */ __name(async (c, a) => unwrap2(await restoreMetadata(c, a.project_id, a.artifact_id, { expected_meta_version: a.expected_meta_version, from_version: a.from_version, change_note: a.change_note }, idemKey(a.idempotency_key))), "run")
   },
+  {
+    name: "update_metadata",
+    description: UPDATE_METADATA_DESCRIPTION,
+    inputSchema: S2({ project_id: P2, artifact_id: A2, ...UPDATE_METADATA_FIELDS, idempotency_key: K2 }, ["project_id", "artifact_id", "expected_meta_version", "idempotency_key"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    write: true,
+    run: (c, a) => updateMetadataTool(c, a.project_id, a).then(unwrap2)
+  },
 
   {
     name: "create_markdown",
@@ -12818,7 +12860,7 @@ async function handleMcp(req, env, requestId, origin) {
   if (msg.id === void 0) return new Response(null, { status: 202 });
   const rtLim = rtChunkLimit(msg);
   if (rtLim?.idTooLong) return new Response(JSON.stringify(RT_ID_TOO_LONG), { status: 400, headers: hdr });
-  const MUTATING = /* @__PURE__ */ new Set(["create_markdown", "save_markdown", "add_comment", "upload_begin", "upload_finish", "trash_artifact", "restore_revision", "restore_metadata", "create_from_template", "withdraw_proposal", "review_proposal", "review_revision"]);
+  const MUTATING = /* @__PURE__ */ new Set(["create_markdown", "save_markdown", "add_comment", "upload_begin", "upload_finish", "trash_artifact", "update_metadata", "restore_revision", "restore_metadata", "create_from_template", "withdraw_proposal", "review_proposal", "review_revision"]);
   try {
     await enforceRate(ctx, msg.method === "tools/call" && MUTATING.has(msg.params?.name));
   } catch (e) {

@@ -43,7 +43,7 @@ For agents (OAuth connections, API keys, legacy agent tokens). Owner and publish
 | `save_markdown`, `/v1` save, data-file save | proposal (content) |
 | `restore_revision` | proposal (content, `restored_from`) |
 | `upload_begin` + `upload_finish` (new version of a file) | proposal (content; the verified bytes become the proposal's file) |
-| details update, `restore_metadata` | proposal (title, folder, tags) |
+| details update (`update_metadata`), `restore_metadata` | proposal (title, folder, tags) |
 | `create_markdown`, `/v1` create, `create_from_template`, new file upload, in a project whose default makes the new document `required` | hidden document + proposal (content and details) |
 | `trash_artifact`, trash via details | refused, `review_required` |
 | comments | unchanged |

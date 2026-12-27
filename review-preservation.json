@@ -1,7 +1,7 @@
 {
-  "base_file_types_sha256": "589263cf840b1b3d251ef4ddb936447fd08a534bd6d04db939b93d703a874c6a",
-  "integrated_sha256": "787628904d77038c6aa65bdee68da729a662f6497f4a450a93ea6789a7053691",
-  "preserved_outside_patches_sha256": "67c2094f215979616907e09ce9876c892728bd2d00b0a837066a2733a8bc9e39",
+  "base_file_types_sha256": "47b3556671df665983af2ef4f8c47cf5da838a2d46660c5b121fbbcff3d27320",
+  "integrated_sha256": "2954de970a375519507b12d4ec69a4e56278e1277b3e497f81ad3487b4b1cdcd",
+  "preserved_outside_patches_sha256": "305c5c2e7569b3fd6bb0cc13cfaa8ee348a88052cb077e7d0549ca17fac484af",
   "sources_sha256": {
     "src/review/service.js": "6a58e947fdcb81056ce9b15f3dfb2a9093e7f0a7c352a09ae44a340478e2d58c",
     "src/review/tools.js": "192903fbdd905f4b632a23a22263874502c8691d02a394ddb1596aa8b43d2991",
@@ -118,8 +118,8 @@
       "name": "details: the proposer can revise a pending new document",
       "module": "// src/service.ts",
       "count": 1,
-      "find_sha256": "92ab0e6d5c6df11a1478e19405f4940cd034cef5110009b8de356f0be96c60d2",
-      "replace_sha256": "431bd9bc8f9bc9111e10dd438c5805323ee934cde257dcf7caee6e89c4395af6"
+      "find_sha256": "152566114515833fbe037030f1edbd4e3fcb35d1543f19b746ff10dd1b156e47",
+      "replace_sha256": "a26b6861b727a0520e8e61e9b2566c772b04e7e459196fff51f73f5f8f2b5bf4"
     },
     {
       "name": "details: gate (trash refused)",
