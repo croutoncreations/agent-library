@@ -1,3 +1,4 @@
+import { UPDATE_METADATA_DESCRIPTION, UPDATE_METADATA_FIELDS, updateMetadataTool } from "./metadata-tool.js";
 import { authenticate, authorizeProject, enforceRate } from "./auth.js";
 import { WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE, appOrigin, withWebUrls } from "./links.js";
 import { addressLinks, resolveProjectRef } from "./paths.js";
@@ -52,6 +53,14 @@ var TOOLS2 = [
     description: "Restore an earlier version's content as a new version (nothing is deleted). expected_revision must be the current revision. Set change_note to why.",
     inputSchema: S2({ project_id: P2, artifact_id: A2, expected_revision: { type: "integer" }, from_revision: { type: "integer" }, change_note: CHANGE_NOTE_SCHEMA, idempotency_key: K2 }, ["project_id", "artifact_id", "expected_revision", "from_revision", "idempotency_key"]),
     run: async (c, a) => unwrap2(await restoreRevision(c, a.project_id, a.artifact_id, { expected_revision: a.expected_revision, from_revision: a.from_revision, change_note: a.change_note }, idemKey(a.idempotency_key)))
+  },
+  {
+    name: "update_metadata",
+    description: UPDATE_METADATA_DESCRIPTION + " Set change_note to why.",
+    inputSchema: S2({ project_id: P2, artifact_id: A2, ...UPDATE_METADATA_FIELDS, idempotency_key: K2 }, ["project_id", "artifact_id", "expected_meta_version", "idempotency_key"]),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    write: true,
+    run: (c, a) => updateMetadataTool(c, a.project_id, a).then(unwrap2)
   },
   {
     name: "restore_metadata",
@@ -170,7 +179,7 @@ async function handleMcp(req, env, requestId, origin) {
   if (msg.id === void 0) return new Response(null, { status: 202 });
   const rtLim = rtChunkLimit(msg);
   if (rtLim?.idTooLong) return new Response(JSON.stringify(RT_ID_TOO_LONG), { status: 400, headers: hdr });
-  const MUTATING = /* @__PURE__ */ new Set(["create_markdown", "save_markdown", "add_comment", "upload_begin", "upload_finish", "trash_artifact", "restore_revision", "restore_metadata", "create_from_template", "withdraw_proposal", "review_proposal", "review_revision"]);
+  const MUTATING = /* @__PURE__ */ new Set(["create_markdown", "save_markdown", "add_comment", "upload_begin", "upload_finish", "trash_artifact", "update_metadata", "restore_revision", "restore_metadata", "create_from_template", "withdraw_proposal", "review_proposal", "review_revision"]);
   try {
     await enforceRate(ctx, msg.method === "tools/call" && MUTATING.has(msg.params?.name));
   } catch (e) {

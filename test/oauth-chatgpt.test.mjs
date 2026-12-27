@@ -293,7 +293,7 @@ test("read+write connection: real MCP SDK client initializes, lists tools, creat
   const c = new Client({ name: "chatgpt-sim", version: "1" });
   await c.connect(new StreamableHTTPClientTransport(new URL(RESOURCE), { requestInit: { headers: { authorization: `Bearer ${rwToken}` } } }));
   const tools = (await c.listTools()).tools;
-  assert.deepEqual(tools.map((x) => x.name).sort(), ["artifact_history", "connection_info", "create_folder", "create_from_template", "create_markdown", "diff_revisions", "list_artifacts", "list_changes", "list_folders", "list_projects", "list_proposals", "list_templates", "read_artifact", "read_file", "read_proposal", "restore_metadata", "restore_revision", "save_markdown", "search_artifacts", "upload_begin", "upload_file", "upload_finish", "withdraw_proposal"]);
+  assert.deepEqual(tools.map((x) => x.name).sort(), ["artifact_history", "connection_info", "create_folder", "create_from_template", "create_markdown", "diff_revisions", "list_artifacts", "list_changes", "list_folders", "list_projects", "list_proposals", "list_templates", "read_artifact", "read_file", "read_proposal", "restore_metadata", "restore_revision", "save_markdown", "search_artifacts", "update_metadata", "upload_begin", "upload_file", "upload_finish", "withdraw_proposal"]);
   assert.equal(tools.find((x) => x.name === "connection_info").annotations.readOnlyHint, true);
   assert.equal(tools.find((x) => x.name === "restore_revision").annotations.readOnlyHint, false);
   assert.equal(tools.find((x) => x.name === "diff_revisions").annotations.readOnlyHint, true);
@@ -312,13 +312,13 @@ test("read+write connection: real MCP SDK client initializes, lists tools, creat
     if (t.annotations.readOnlyHint) assert.equal(t.annotations.destructiveHint, false, t.name);
   }
   const destructive = tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort();
-  assert.deepEqual(destructive, ["restore_metadata", "restore_revision", "save_markdown", "upload_begin", "upload_file", "upload_finish", "withdraw_proposal"]);
+  assert.deepEqual(destructive, ["restore_metadata", "restore_revision", "save_markdown", "update_metadata", "upload_begin", "upload_file", "upload_finish", "withdraw_proposal"]);
   for (const n of ["create_markdown", "create_folder", "create_from_template"]) assert.equal(tools.find((x) => x.name === n).annotations.destructiveHint, false, n);
   // Descriptions say what change_note is for (shown to the owner in History) without directing the model.
   for (const t of tools) assert.doesNotMatch(t.description, /\bAlways set\b|\bSet change_note to why\b|do not give it to people|safe ID|Publishers excluded/, t.name);
   assert.match(c.getInstructions() ?? "", /change_note field holds one line on why/);
   assert.match(tools.find((x) => x.name === "save_markdown").description, /change_note is one line on why/);
-  for (const n of ["create_markdown", "save_markdown", "restore_revision", "restore_metadata"])
+  for (const n of ["create_markdown", "save_markdown", "restore_revision", "restore_metadata", "update_metadata"])
     assert.match(tools.find((x) => x.name === n).inputSchema.properties.change_note.description, /^Why this change was made/, n);
   const proj = await c.callTool({ name: "list_projects", arguments: {} });
   assert.deepEqual(proj.structuredContent.projects.map((p) => p.id), [PA]);
@@ -327,6 +327,10 @@ test("read+write connection: real MCP SDK client initializes, lists tools, creat
   const id = made.structuredContent.artifact_id;
   const rd = await c.callTool({ name: "read_artifact", arguments: { artifact_id: id } });
   assert.equal(rd.structuredContent.body, "# hello\nv1");
+  assert.equal(tools.find(t => t.name === "update_metadata").annotations.readOnlyHint, false);
+  const meta = await c.callTool({ name: "update_metadata", arguments: { artifact_id: id, expected_meta_version: rd.structuredContent.artifact.meta_version,
+    title: "Renamed", folder: "Reports/Weekly", tags: ["weekly"], idempotency_key: key("m") } });
+  assert.deepEqual([meta.structuredContent.title, meta.structuredContent.folder, meta.structuredContent.tags], ["Renamed", "Reports/Weekly", ["weekly"]]);
   const ed = await c.callTool({ name: "save_markdown", arguments: { artifact_id: id, expected_revision: 1, body: "# hello\nv2", idempotency_key: key("s") } });
   assert.equal(ed.structuredContent.revision, 2);
   const stale = await c.callTool({ name: "save_markdown", arguments: { artifact_id: id, expected_revision: 1, body: "stale", idempotency_key: key("s") } });
@@ -357,6 +361,10 @@ test("read-only connection cannot write; Project A connection cannot reach Proje
   assert.ok(!list.body.result.structuredContent.artifacts.some((x) => x.title === "Secret B"));
   const bDocs = await owner.req("GET", `/api/projects/${PB}/artifacts`);
   const bId = bDocs.body.artifacts[0].id;
+  const rename = { artifact_id: bId, expected_meta_version: 1, title: "Denied", idempotency_key: key("m") };
+  assert.ok(!tl.body.result.tools.some(t => t.name === "update_metadata"));
+  assert.equal((await call(roToken, "update_metadata", rename)).body.result.structuredContent.error.code, "forbidden");
+  assert.equal((await call(rwToken, "update_metadata", rename)).body.result.structuredContent.error.status, 404);
   const cross = await call(rwToken, "read_artifact", { artifact_id: bId });
   assert.equal(cross.body.result.isError, true);
   assert.equal(cross.body.result.structuredContent.error.status, 404);
@@ -509,6 +517,8 @@ test("multi-project consent: per-project permissions (A read, B write); project_
   assert.ok(wB.body.result.structuredContent.web_url.includes(`/${pbPath}/a/`), wB.body.result.structuredContent.web_url);
   const wA = await call(at, "create_markdown", { project_id: PA, title: "Should not exist", body: "x", idempotency_key: key("ma") });
   assert.equal(wA.body.result.structuredContent.error.code, "forbidden");
+  const renameA = await call(at, "update_metadata", { project_id: PA, artifact_id: aDoc, expected_meta_version: 1, title: "Denied", idempotency_key: key("m") });
+  assert.equal(renameA.body.result.structuredContent.error.code, "forbidden");
   const eA = await call(at, "save_markdown", { project_id: PA, artifact_id: aDoc, expected_revision: 1, body: "hijack", idempotency_key: key("sa") });
   assert.equal(eA.body.result.structuredContent.error.code, "forbidden");
   assert.equal((await owner.req("GET", `/api/projects/${PA}/artifacts/${aDoc}`)).body.body, "a body");

@@ -36,7 +36,7 @@ This fixes the gap where OAuth writes were indistinguishable from the owner's: `
 - Older clients send `clientInfo` once in `initialize`; the server remembers it on the OAuth connection / grant (`client_info` column) and uses it when a request carries none.
 - An MCP gateway shows as its OAuth client; if it forwards the downstream agent's `_meta` clientInfo (standard pass-through), that name is recorded. No gateway-specific code.
 
-**Why:** `change_note` (≤ 280 chars; optional so older clients keep working, but the field, the write tools and the MCP server instructions all ask agents to always set it) on `create_markdown`, `save_markdown`, `restore_revision`, `restore_metadata` (both MCP endpoints) and on `/v1` create/save/restore bodies. Restores default to "Restored version N".
+**Why:** `change_note` (≤ 280 chars; optional so older clients keep working, but the field, the write tools and the MCP server instructions all ask agents to always set it) on `create_markdown`, `save_markdown`, `restore_revision`, `update_metadata`, `restore_metadata` (both MCP endpoints) and on `/v1` create/save/restore bodies. Restores default to "Restored version N".
 
 ## Data model (`0010_version_history.sql`, additive only)
 
@@ -53,6 +53,7 @@ This fixes the gap where OAuth writes were indistinguishable from the owner's: `
 | Details versions | in `history` first page, `GET …/meta-history` | in `artifact_history.meta_versions` | `GET …/meta-versions` |
 | Diff (line hunks; binary: sizes/hashes only) | `GET …/diff?from=&to=` | `diff_revisions` | `GET …/diff?from=&to=` |
 | Restore content | `POST …/restore` | `restore_revision` | `POST …/revisions/:n/restore` |
+| Edit title, folder or tags | `PATCH …` | [`update_metadata`](agent-setup.md#rename-move-or-tag-a-document) | — |
 | Restore details | `POST …/meta-restore` | `restore_metadata` | `POST …/meta-versions/:n/restore` |
 
 All restores need the current `expected_revision` / `expected_meta_version` and an idempotency key; stale → 409 with the current value; same-key retry → replay. Protected publisher sources and trashed documents keep their existing refusals.

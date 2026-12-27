@@ -562,6 +562,8 @@ async function updateMetadata(ctx, projectId, artifactId, input, key, internal) 
   // idempotency lookup, so a same-key retry of a restore that already succeeded still replays.
   if (ctx.principal.kind !== "human" && a.trashed_at) throw new HttpError(404, "not_found", "Artifact not found");
   assertWritable(ctx, a, "meta");
+  // Partial edits take omitted fields from this snapshot. Check it as well as the final SQL guard.
+  if (internal?.detailsOnly && a.meta_version !== expected) throw new HttpError(409, "metadata_conflict", "Expected metadata version is stale", { current_meta_version: a.meta_version });
   const title = input.title !== void 0 ? str(input.title, "title", 200, { min: 1 }) : a.title;
   // Moving a document is a details change: folder (a path, created on save) or folder_id. An app's file stays where
   // the app put it (its folder is part of its path): a folder sent with its details is ignored.

@@ -187,6 +187,8 @@ test("edit: create a PNG with a change note, then a new version; History shows t
   // The owner can still upload while an agent upload is open (separate identities).
   const open = await rw.call("upload_begin", { project_id: P, title: "pending", mime: "image/png", size: 10, sha256: "a".repeat(64), change_note: "x", idempotency_key: key("ub") });
   assert.equal(open.isError, false);
+  const hidden = await rw.call("update_metadata", { project_id: P, artifact_id: open.data.artifact_id, expected_meta_version: 1, title: "Hidden", idempotency_key: key("m") });
+  assert.equal(hidden.data.error.code, "not_found");
   ids.openUpload = open.data.upload_id;
   ids.ownerWhileOpen = await ownerUpload(P, "Owner while agent uploads.png", "image/png", makePng(5, 5));
 });
@@ -421,6 +423,7 @@ test("existing connections (approved before files) keep documents only until rec
   const head = (await owner.req("GET", `/api/projects/${P}/artifacts/${ids.png}`)).body.artifact;
   for (const [name, args] of [["artifact_history", {}], ["diff_revisions", { from: 1, to: 2 }],
     ["restore_revision", { expected_revision: head.revision, from_revision: 1, change_note: "x", idempotency_key: key("r") }],
+    ["update_metadata", { expected_meta_version: head.meta_version, title: "Hidden", idempotency_key: key("m") }],
     ["restore_metadata", { expected_meta_version: head.meta_version, from_version: 1, change_note: "x", idempotency_key: key("m") }]]) {
     const r = await legacy.call(name, { project_id: P, artifact_id: ids.png, ...args });
     assert.equal(r.data.error.code, "not_found", name);

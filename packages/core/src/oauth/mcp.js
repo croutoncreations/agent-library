@@ -1,3 +1,4 @@
+import { UPDATE_METADATA_DESCRIPTION, UPDATE_METADATA_FIELDS, updateMetadataTool } from "../metadata-tool.js";
 import { MODERN, HANDSHAKE, VERSIONS, protocolError, diagnostic } from "./protocol.js";
 import { readBlobBytes } from "../content-store.js";
 import { mcpIcons } from "../pwa.js";
@@ -328,6 +329,15 @@ TOOLS = [
     annotations: RWD,
     write: true,
     run: async (c, p, a) => unwrap(await restoreRevision(c, p, a.artifact_id, { expected_revision: a.expected_revision, from_revision: a.from_revision, change_note: a.change_note }, idemKey(a.idempotency_key)))
+  },
+  {
+    name: "update_metadata",
+    title: "Edit title, folder and tags",
+    description: UPDATE_METADATA_DESCRIPTION,
+    inputSchema: S({ project_id: P, artifact_id: A, ...UPDATE_METADATA_FIELDS, idempotency_key: K }, ["artifact_id", "expected_meta_version", "idempotency_key"]),
+    annotations: RWD,
+    write: true,
+    run: (c, p, a) => updateMetadataTool(c, p, a).then(unwrap)
   },
   {
     name: "restore_metadata",
