@@ -46,6 +46,7 @@ function withWebUrls(tool, args, projectId, result, origin) {
       if (!pid || !args?.artifact_id) return result;
       return { ...result, revisions: (result.revisions ?? []).map((v) => ({ ...v, version_url: `${artifactWebUrl(origin, pid, args.artifact_id)}?v=${v.rev}` })), web_url: artifactWebUrl(origin, pid, args.artifact_id), web_url_opens: "current_document" };
     case "restore_revision":
+    case "update_metadata":
     case "restore_metadata":
     case "create_markdown":
     case "save_markdown": {

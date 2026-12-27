@@ -207,6 +207,9 @@ test("details and trash: title/folder/tag changes are proposals; agent trash is 
   ok(await reviewer.call("review_proposal", { project_id: P, proposal_id: patch.body.proposal_id, decision: "approve", title: "Renamed by reviewer", expected_meta_version: mv, idempotency_key: key() }));
   const after2 = ok(await reader.call("read_artifact", { project_id: P, artifact_id: id }));
   assert.equal(after2.artifact.title, "Renamed by reviewer"); assert.equal(after2.artifact.meta_version, mv + 1);
+  const proposed = ok(await legacy.call("update_metadata", { project_id: P, artifact_id: id, expected_meta_version: mv + 1, title: "Proposed", tags: ["draft"], idempotency_key: key() }));
+  assert.equal(proposed.status, "pending_review");
+  assert.equal(ok(await reader.call("read_artifact", { project_id: P, artifact_id: id })).artifact.title, "Renamed by reviewer");
   const restore = ok(await legacy.call("restore_metadata", { project_id: P, artifact_id: id, expected_meta_version: mv + 1, from_version: mv, idempotency_key: key() }));
   assert.equal(restore.status, "pending_review", "details restores are proposals too");
   const rr = ok(await legacy.call("restore_revision", { project_id: P, artifact_id: id, expected_revision: 1, from_revision: 1, idempotency_key: key() }));
