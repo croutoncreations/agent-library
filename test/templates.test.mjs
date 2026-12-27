@@ -122,6 +122,7 @@ test('all generic definition mutations denied for OAuth, legacy grants and API; 
     for (const [tool, args] of [
       ['save_markdown', { expected_revision: 2, body: 'attack' }],
       ['restore_revision', { expected_revision: 2, from_revision: 1 }],
+      ['update_metadata', { expected_meta_version: 1, title: 'Denied' }],
       ['restore_metadata', { expected_meta_version: 1, from_version: 1 }]
     ]) {
       const r = await client.call(tool, { project_id: P, artifact_id: template, ...args, idempotency_key: key() });
