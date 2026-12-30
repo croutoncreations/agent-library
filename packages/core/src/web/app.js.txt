@@ -3439,7 +3439,7 @@ function uploadForm(pid, target, onDone, accept, folderId) {
         title.disabled = running;
         title.placeholder = "Title (defaults to " + staged[0].name + ")";
         pendNote.hidden = true;
-        btn.textContent = "Upload 1 file";
+        btn.textContent = "Upload";
       } else {
         pendHead.hidden = true;
         title.hidden = true;
