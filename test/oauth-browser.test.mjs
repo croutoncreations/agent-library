@@ -198,3 +198,75 @@ test("Chrome: Allow completes when the client's callback redirects through other
     await page.close();
   } finally { hop.close(); }
 });
+test("Chrome: embedded request opens isolated sign-in, grants read access and calls MCP", { skip: !available && "Chrome/puppeteer not installed" }, async () => {
+  received = null;
+  const reg = await (await fetch(`${MCP}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "Panel client", redirect_uris: [CB], token_endpoint_auth_method: "none" }) })).json();
+  const verifier = b64u(randomBytes(48));
+  const state = "panel&+<state>";
+  const q = new URLSearchParams({ response_type: "code", client_id: reg.client_id, redirect_uri: CB, scope: "agentlib:read",
+    state, resource: RESOURCE, code_challenge: s256(verifier), code_challenge_method: "S256" });
+  const url = `${MCP}/authorize?${q}`;
+  const panel = await browser.newPage();
+  // Serve the synthetic parent offline and proxy its iframe through Node to
+  // avoid Chrome's public-to-loopback network prompt. Keep Worker headers intact.
+  const parent = "https://claude.ai/panel-fixture";
+  await panel.setRequestInterception(true);
+  panel.on("request", async r => {
+    if (r.url() === parent) return r.respond({ contentType: "text/html", body: "<body></body>" });
+    if (r.url() === url) {
+      const res = await fetch(url, { headers: { "sec-fetch-dest": "iframe" } });
+      return r.respond({ status: res.status, headers: Object.fromEntries(res.headers), body: await res.text() });
+    }
+    return r.abort();
+  });
+  await panel.goto(parent);
+  const response = panel.waitForResponse(r => r.url() === url, { timeout: 5000 });
+  await panel.evaluate(src => {
+    const frame = document.createElement("iframe");
+    frame.width = "400"; frame.height = "400"; frame.src = src;
+    document.body.append(frame);
+  }, url);
+  const headers = (await response).headers();
+  assert.equal(headers["content-security-policy"].split("frame-ancestors ")[1],
+    "https://claude.ai chrome-extension://fcoeoabgfenejglbffodgkkbkcdhcgfn");
+  assert.equal(headers["x-frame-options"], "DENY");
+  assert.equal(headers["set-cookie"], undefined);
+  assert.equal(headers["cache-control"], "no-store");
+  const frame = await panel.waitForFrame(f => f.url() === url, { timeout: 5000 });
+  await frame.waitForSelector("a", { timeout: 5000 });
+  assert.equal(await frame.$("form,script,input"), null);
+  assert.ok(!(await frame.content()).includes(reg.client_id));
+  assert.ok(await frame.$eval("a", (a, expected) => a.href === expected, url));
+  await panel.bringToFront();
+  const target = browser.waitForTarget(t => t.type() === "page" && t.url() === url, { timeout: 10000 });
+  await frame.focus("a");
+  await panel.keyboard.press("Enter");
+  const page = await (await target).page();
+  await page.waitForSelector("button.primary");
+  assert.ok(await page.evaluate(() => window.opener === null && window.top === window && !document.referrer));
+  const protectedPage = r => {
+    assert.equal(r.headers()["x-frame-options"], "DENY");
+    assert.match(r.headers()["content-security-policy"], /frame-ancestors 'none'/);
+  };
+  protectedPage(await page.reload());
+  const [consent] = await Promise.all([page.waitForNavigation(), page.click("button.primary")]);
+  protectedPage(consent);
+  await page.click('input[name="access:proj-browser"][value="read"]');
+  await Promise.all([page.waitForResponse(r => r.url().startsWith(CB + "?"), { timeout: 10000 }), page.click("button.primary")]);
+  assert.equal(received?.searchParams.get("state"), state);
+  const token = await fetch(`${MCP}/oauth/token`, { method: "POST", body: new URLSearchParams({
+    grant_type: "authorization_code", code: received.searchParams.get("code"), redirect_uri: CB,
+    client_id: reg.client_id, code_verifier: verifier, resource: RESOURCE
+  }) });
+  assert.equal(token.status, 200);
+  const { access_token } = await token.json();
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+  const client = new Client({ name: "panel-test", version: "1" });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(RESOURCE), { requestInit: { headers: { authorization: `Bearer ${access_token}` } } }));
+    const result = await client.callTool({ name: "list_projects", arguments: {} });
+    assert.deepEqual(result.structuredContent.projects.map(p => p.id), ["proj-browser"]);
+  } finally { await client.close(); await page.close(); await panel.close(); }
+});
