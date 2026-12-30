@@ -331,6 +331,12 @@ test("browser UI: Move/Copy box defaults to latest-only with Advanced collapsed,
     assert.equal(advState.includeHistory, false, "latest-only is default");
     assert.ok(advState.workspaces.includes("Shared Team"), "destination projects grouped by workspace in tree");
 
+    // Pressing Enter inside the tree filter input never accidentally submits the Move form.
+    await page.type('.xfer-search input[type=search]', "Imported");
+    await page.keyboard.press("Enter");
+    assert.equal(await page.evaluate(() => location.hash), `#/p/${pPersonal}/a/${doc}`, "Enter in tree search does not submit move");
+    await page.evaluate(() => { const i = document.querySelector('.xfer-search input[type=search]'); i.value = ""; i.dispatchEvent(new Event("input", { bubbles: true })); });
+
     // Copy latest version into Shared Team -> Team Docs -> Imported folder via the tree picker.
     await page.evaluate(() => [...document.querySelectorAll(".xfer-mode button")].find((b) => b.textContent.trim() === "Copy").click());
     await page.click(`.xfer-tree button[data-expand-project="${pShared}"]`);

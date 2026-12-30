@@ -4887,8 +4887,10 @@ async function viewArtifact(pid, aid, initialTab) {
         if (!A.alive) return;
         foldersCache[dpid] = { status: "error", roots: [], byId: {} };
       }
-      renderTree();
-      renderSummary();
+      if (openedProj[dpid] || (searchIn.value || "").trim() || (selected && selected.pid === dpid)) {
+        renderTree();
+        renderSummary();
+      }
     }
     function writableProjects() { return projects.filter(function (p) { return p.can_write; }); }
     function groupedWorkspaces() {
@@ -5010,8 +5012,12 @@ async function viewArtifact(pid, aid, initialTab) {
             pRow.append(h("span", { class: "xfer-indent" }));
           } else {
             var pFlip = function () {
-              if (q) { if (pOpen) foldedInSearch["p:" + p.id] = true; else delete foldedInSearch["p:" + p.id]; renderTree(); }
-              else {
+              if (q) {
+                if (pOpen) foldedInSearch["p:" + p.id] = true;
+                else delete foldedInSearch["p:" + p.id];
+                renderTree();
+                if (!pOpen) ensureFolders(p.id);
+              } else {
                 openedProj[p.id] = !pOpen;
                 renderTree();
                 if (openedProj[p.id]) ensureFolders(p.id);
@@ -5121,6 +5127,13 @@ async function viewArtifact(pid, aid, initialTab) {
     copyBtn.addEventListener("click", function () { setCopyMode(true); });
     incHist.addEventListener("change", renderSummary);
     titleIn.addEventListener("input", renderSummary);
+    searchIn.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        var first = treeEl.querySelector(".xfer-pick[data-project-id]:not(:disabled)");
+        if (first) first.focus();
+      }
+    });
     searchIn.addEventListener("input", function () {
       foldedInSearch = {};
       var q = (searchIn.value || "").trim();
