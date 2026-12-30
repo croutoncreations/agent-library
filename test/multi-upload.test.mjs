@@ -109,14 +109,16 @@ test("multi-file picker uploads sequentially with per-file results and preserves
 
     const rows = await page.$$eval(".upload-queue .uq-item", (els) => els.map((li) => ({
       cls: li.className,
-      badge: li.querySelector(".badge")?.textContent,
+      status: li.querySelector(".uq-status")?.textContent?.trim(),
+      kind: li.querySelector(".uq-kind")?.textContent?.trim(),
       link: li.querySelector("a")?.getAttribute("href") || null,
       text: li.textContent,
     })));
     assert.equal(rows.length, 5);
-    assert.equal(rows.filter((r) => r.badge === "Uploaded").length, 3);
-    assert.equal(rows.filter((r) => r.badge === "Failed").length, 2);
-    assert.ok(rows.filter((r) => r.badge === "Uploaded").every((r) => r.link && r.link.startsWith("#/p/upproj/a/")), "succeeded items link to their new artifacts");
+    assert.equal(rows.filter((r) => r.status === "Uploaded").length, 3);
+    assert.equal(rows.filter((r) => r.status === "Failed").length, 2);
+    assert.ok(rows.every((r) => !/\bnull\b/.test(r.text)), "no stringified null text in upload queue rows");
+    assert.ok(rows.filter((r) => r.status === "Uploaded").every((r) => r.link && r.link.startsWith("#/p/upproj/a/")), "succeeded items link to their new artifacts");
     assert.match(rows[1].text, /Invalid CSV/);
     assert.match(rows[2].text, /UTF-8/);
 

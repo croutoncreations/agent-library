@@ -163,6 +163,10 @@ var ICONS = {
   table: ["M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M3 9h18", "M3 15h18", "M9 9v12"],
   video: ["M3 6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M17 10l4-2.5v9L17 14"],
   braces: ["M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1", "M16 21h1a2 2 0 0 0 2-2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"],
+  info: ["M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0", "M12 11v5", "M12 8h.01"],
+  checkCircle: ["M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0", "M9 12l2 2 4-4"],
+  grid: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M3 14h7v7H3z", "M14 14h7v7h-7z"],
+  page: ["M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z", "M2 9h20"]
 };
 function icon(name) {
   var NS = "http://www.w3.org/2000/svg";
@@ -3226,29 +3230,36 @@ function extractDropped(dt) {
 function uploadForm(pid, target, onDone, accept, folderId) {
   accept = accept || "binary";
   var multi = !target && accept === "all";
-  var msg = h("p", { class: "msg", role: "status" });
-  var file = h("input", { type: "file", multiple: multi ? true : null, "aria-label": "File to upload", accept: accept === "all" ? null : accept === "binary" ? BINARY_ACCEPT : DATA_ACCEPT[accept] });
+  var msg = h("p", { class: "msg" + (multi ? " up-sr-msg" : ""), role: "status" });
+  var file = h("input", { type: "file", multiple: multi ? true : null, class: multi ? "up-file-in" : null, "aria-label": "File to upload", accept: accept === "all" ? null : accept === "binary" ? BINARY_ACCEPT : DATA_ACCEPT[accept] });
   var title = target ? null : h("input", { type: "text", placeholder: "Title (defaults to file name)", "aria-label": "Title", maxLength: 200 });
   var btn = h("button", { type: "submit" }, target ? "Upload new version" : "Upload");
   var dataEnabledP = accept === "all" ? dataFilesEnabled(pid) : Promise.resolve(true);
-  var singleKeys = {}, failedKeys = {}, queue = [], running = false, destroyed = false, showQueue = false;
+  var singleKeys = {}, failedKeys = {}, queue = [], staged = [], running = false, destroyed = false;
+  var fileMaxBytes = null, dataOn = true;
   function fileSig(f) { return [f.name, f.size, f.lastModified].join("|"); }
   S.cleanups.push(function () { destroyed = true; });
-  function syncTitleField() {
-    if (!title) return;
-    var many = file.files && file.files.length > 1;
-    title.disabled = running || !!many;
-    title.placeholder = many ? "Multiple files keep their file names" : "Title (defaults to file name)";
-  }
-  if (title) file.addEventListener("change", syncTitleField);
-
-  var queueBar = h("div", { class: "upload-queue-bar row", hidden: true });
-  var queueList = h("ul", { class: "upload-queue", hidden: true, "aria-label": "Upload progress" });
 
   function itemKindLabel(item) {
     if (item.result && item.result.kind) return kindLabel({ kind: item.result.kind });
-    var mime = guessMime(item.file);
+    var dk = item.file ? dataKindOf(item.file) : null;
+    if (dk) return dk === "csv" ? "CSV" : "JSON";
+    var docK = item.file ? docKindOf(item.file) : null;
+    if (docK) return docK === "html" ? "Page" : "Doc";
+    var mime = item.file ? guessMime(item.file) : "application/octet-stream";
     return kindLabel({ kind: "binary", mime: mime });
+  }
+  function itemGlyph(item) {
+    var k = item.result && item.result.kind;
+    if (!k && item.file) k = docKindOf(item.file) || dataKindOf(item.file) || "binary";
+    if (k === "markdown") return "doc";
+    if (k === "html") return "page";
+    if (k === "csv") return "table";
+    if (k === "json") return "braces";
+    var mime = item.file ? guessMime(item.file) : "";
+    if (mime.indexOf("image/") === 0) return "image";
+    if (mime.indexOf("video/") === 0) return "video";
+    return "file";
   }
   function isRetryable(err) {
     if (!err || err.local) return false;
@@ -3260,47 +3271,6 @@ function uploadForm(pid, target, onDone, accept, folderId) {
     if (!err) return "Upload failed.";
     if (err.local) return err.message + ".";
     return (err.message || "Upload failed") + (err.status ? " (" + err.status + ")" : "");
-  }
-  function renderRow(item) {
-    if (!item.row) return;
-    var nameNode = item.state === "done" && item.result && item.result.artifact_id && !target
-      ? h("a", { href: "#/p/" + enc(pid) + "/a/" + enc(item.result.artifact_id), text: item.title || item.name })
-      : h("span", { class: "uq-name", text: item.title || item.name });
-    var subText = item.state === "uploading" ? item.stepText
-      : item.state === "done" ? itemKindLabel(item) + " · " + fmtBytes(item.result && item.result.size != null ? item.result.size : item.size)
-      : item.state === "failed" ? item.errorText
-      : fmtBytes(item.size);
-    var badgeClass = item.state === "done" ? "badge active"
-      : item.state === "failed" ? "badge badb"
-      : item.state === "uploading" ? "badge accent"
-      : "badge";
-    var badgeText = item.state === "done" ? "Uploaded"
-      : item.state === "failed" ? "Failed"
-      : item.state === "uploading" ? "Uploading"
-      : "Queued";
-    var retryBtn = item.state === "failed" && item.retryable && !running
-      ? h("button", { type: "button", class: "secondary uq-retry", onclick: function () { item.state = "queued"; item.error = null; item.errorText = ""; item.stepText = "Queued"; renderRow(item); drainQueue(); } }, "Retry")
-      : null;
-    item.row.className = "uq-item uq-" + item.state;
-    item.row.replaceChildren(
-      h("div", { class: "grow" }, nameNode, h("span", { class: "meta" + (item.state === "failed" ? " uq-err" : ""), text: subText })),
-      retryBtn,
-      h("span", { class: badgeClass, text: badgeText })
-    );
-  }
-  function renderQueueChrome() {
-    queueList.hidden = !showQueue || !queue.length;
-    if (!showQueue || !queue.length || running) { queueBar.hidden = true; return; }
-    var retryable = queue.filter(function (it) { return it.state === "failed" && it.retryable; }).length;
-    queueBar.replaceChildren();
-    if (retryable > 0) queueBar.append(h("button", { type: "button", class: "secondary", onclick: function () {
-      queue.forEach(function (it) { if (it.state === "failed" && it.retryable) { it.state = "queued"; it.error = null; it.errorText = ""; it.stepText = "Queued"; renderRow(it); } });
-      drainQueue();
-    } }, icon("refresh"), "Retry failed (" + retryable + ")"));
-    queueBar.append(h("button", { type: "button", class: "ghost", onclick: function () {
-      queue = []; showQueue = false; queueList.replaceChildren(); queueList.hidden = true; queueBar.hidden = true; showMsg(msg, "");
-    } }, "Clear"));
-    queueBar.hidden = false;
   }
   async function uploadOne(item, statusFn) {
     var f = item.file;
@@ -3315,30 +3285,206 @@ function uploadForm(pid, target, onDone, accept, folderId) {
     var r = await uploadFile(pid, f, t, item.keys, statusFn);
     return Object.assign({ kind: "binary" }, r);
   }
+
+  // Single-file replacement form (used inside "Replace with a new version" on existing binary/data items).
+  if (!multi) {
+    var singleForm = h("form", { class: "row", onsubmit: async function (e) {
+      e.preventDefault();
+      var fs = file.files;
+      if (!fs || !fs.length) { showMsg(msg, "Choose a file first."); return; }
+      if (running) return;
+      running = true; btn.disabled = true; file.disabled = true;
+      var f = fs[0];
+      var item = { name: f.name, title: f.name, size: f.size || 0, file: f, keys: singleKeys };
+      try {
+        var r = await uploadOne(item, function (s) { if (!destroyed) showMsg(msg, s, true); });
+        if (destroyed) return;
+        showMsg(msg, "Uploaded revision " + r.revision + " (" + fmtBytes(r.size) + ").", true);
+        file.value = "";
+        if (onDone) onDone(r);
+      } catch (err) {
+        if (destroyed) return;
+        if (err && (err.code === "idempotency_key_reused" || err.code === "integrity_mismatch")) singleKeys.fp = null;
+        if (err.code === "revision_conflict") {
+          showMsg(msg, "This file changed since you opened it (now at rev " + (((err.data || {}).error || {}).current_revision || "?") + "). ", false, true);
+          if (onDone) msg.append(h("button", { type: "button", class: "secondary", onclick: function () { showMsg(msg, ""); onDone(null); } }, "Reload"));
+        } else if (err.local) showMsg(msg, err.message + ".", false, true);
+        else if (err.status === 413 || err.status === 422) showErr(msg, err);
+        else { showErr(msg, err); msg.append(h("span", { text: " - press Upload again to retry." })); }
+      } finally {
+        if (!destroyed) { running = false; btn.disabled = false; file.disabled = false; }
+      }
+    } }, file, btn);
+    var singleWrap = h("div", { class: "upload-wrap" }, singleForm, msg);
+    singleWrap.isBusy = function () { return running; };
+    return singleWrap;
+  }
+
+  // Multi-file project upload panel (Astra 6.3 redesign).
+  var statsEl = h("div", { class: "up-stats", hidden: true });
+  var rulesEl = h("p", { class: "up-rules", hidden: true });
+  var helpBtn = h("button", { type: "button", class: "ghost compact up-help", "aria-expanded": "false", onclick: function () {
+    rulesEl.hidden = !rulesEl.hidden;
+    helpBtn.setAttribute("aria-expanded", String(!rulesEl.hidden));
+  } }, icon("info"), "File types & limits", icon("chevron"));
+  var clearBtn = h("button", { type: "button", class: "ghost compact", hidden: true, onclick: function () {
+    var hasFailed = queue.some(function (it) { return it.state === "failed"; });
+    var hasDone = queue.some(function (it) { return it.state === "done"; });
+    if (hasDone && hasFailed) queue = queue.filter(function (it) { return it.state !== "done"; });
+    else queue = [];
+    renderAll();
+    if (!queue.length) showMsg(msg, "");
+  } }, "Clear completed");
+  var addBtn = h("button", { type: "button", class: "secondary compact", hidden: true, onclick: function () {
+    if (!running && !staged.length) file.click();
+  } }, icon("plus"), "Add files");
+  var bar = h("div", { class: "up-bar" }, h("h3", { text: "Upload files" }), statsEl, h("div", { class: "spacer" }), helpBtn, clearBtn, addBtn);
+
+  var dropSub = h("span", { text: "One or more files, up to 25 MB each" });
+  var browseLbl = h("label", { class: "btn up-browse" }, file, "Browse files");
+  var dropZone = h("div", { class: "up-drop" },
+    h("div", { class: "up-tile" }, icon("upload")),
+    h("div", { class: "up-drop-copy" }, h("strong", { text: "Drop files here" }), dropSub),
+    browseLbl);
+
+  var pendHead = h("div", { class: "up-pend-head" });
+  var pendNote = h("div", { class: "up-pend-note", hidden: true });
+  var cancelStageBtn = h("button", { type: "button", class: "ghost", onclick: function () {
+    staged = []; file.value = ""; title.value = ""; renderAll();
+  } }, "Cancel");
+  var pendingBox = h("div", { class: "up-pending", hidden: true },
+    pendHead, title, pendNote, h("div", { class: "row up-pend-acts" }, cancelStageBtn, btn));
+
+  var queueList = h("ul", { class: "upload-queue", hidden: true, "aria-label": "Upload progress" });
+
+  function drawHelpText() {
+    var cap = fileMaxBytes ? fmtBytes(fileMaxBytes).replace(".0 ", " ") : "25 MB";
+    dropSub.textContent = "One or more files, up to " + cap + " each";
+    rulesEl.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM), PDF or other files" + (fileMaxBytes ? ", up to " + cap : "") + ". Markdown (.md) and HTML (.html) files (UTF-8, up to 10 MB) open as documents. Other file types are kept as downloads (not previewed)" + (dataOn ? ". CSV or JSON data files (UTF-8), up to 10 MB." : ", except CSV and JSON files, which aren't enabled on this installation.");
+  }
+  drawHelpText();
+
+  function renderRow(item) {
+    if (!item.row) return;
+    var nameNode = item.state === "done" && item.result && item.result.artifact_id
+      ? h("a", { href: "#/p/" + enc(pid) + "/a/" + enc(item.result.artifact_id), text: item.title || item.name })
+      : h("span", { class: "uq-name", text: item.title || item.name });
+    var nameWrap = h("div", { class: "uq-name-wrap" }, nameNode);
+    if (item.state === "failed" && item.errorText) nameWrap.append(h("span", { class: "uq-err", text: item.errorText }));
+    var nameCol = h("div", { class: "uq-name-col" }, icon(itemGlyph(item)), nameWrap);
+    var kindBadge = h("span", { class: "badge uq-kind", text: itemKindLabel(item) });
+    var sizeEl = h("span", { class: "uq-size", text: fmtBytes(item.result && item.result.size != null ? item.result.size : item.size) });
+    var stCls = "uq-status" + (item.state === "done" ? " ok" : item.state === "failed" ? " bad" : "");
+    var stParts = [];
+    if (item.state === "done") stParts.push(icon("check"), "Uploaded");
+    else if (item.state === "failed") stParts.push(icon("info"), "Failed");
+    else if (item.state === "uploading") stParts.push(item.stepText || "Uploading…");
+    else stParts.push("Queued");
+    var statusEl = h("div", { class: stCls }, stParts);
+    var actCell = h("div", { class: "uq-act" });
+    if (item.state === "failed" && !running) {
+      if (item.retryable) {
+        actCell.append(h("button", { type: "button", class: "secondary uq-retry", "aria-label": "Retry " + item.name, onclick: function () {
+          item.state = "queued"; item.error = null; item.errorText = ""; item.stepText = "Queued";
+          renderRow(item); drainQueue();
+        } }, icon("refresh"), "Retry"));
+      } else {
+        actCell.append(h("button", { type: "button", class: "ghost uq-retry", "aria-label": "Remove " + item.name, onclick: function () {
+          queue = queue.filter(function (x) { return x !== item; });
+          renderAll();
+        } }, "Remove"));
+      }
+    }
+    item.row.className = "uq-item uq-" + item.state;
+    item.row.replaceChildren(nameCol, kindBadge, sizeEl, statusEl, actCell);
+  }
+
+  function renderAll() {
+    var hasQ = queue.length > 0;
+    var okCount = 0, failCount = 0, activeCount = 0;
+    queue.forEach(function (it) {
+      if (it.state === "done") okCount++;
+      else if (it.state === "failed") failCount++;
+      else activeCount++;
+    });
+
+    // Header bar chrome
+    statsEl.hidden = !hasQ;
+    if (hasQ) {
+      statsEl.replaceChildren();
+      if (running || activeCount > 0) {
+        statsEl.append(h("span", { text: "Uploading " + Math.min(okCount + failCount + 1, queue.length) + " of " + queue.length + "…" }));
+      } else {
+        statsEl.append(h("span", { class: "up-stat-ok" }, icon("checkCircle"), okCount + " uploaded"));
+        if (failCount > 0) statsEl.append(h("span", { class: "up-stat-bad" }, icon("info"), failCount + " failed"));
+      }
+    }
+    helpBtn.hidden = hasQ;
+    if (hasQ) { rulesEl.hidden = true; helpBtn.setAttribute("aria-expanded", "false"); }
+    clearBtn.hidden = !hasQ || running;
+    clearBtn.textContent = okCount > 0 && failCount > 0 ? "Clear completed" : "Clear";
+    clearBtn.disabled = running || staged.length > 0;
+    addBtn.hidden = !hasQ;
+    addBtn.disabled = running || staged.length > 0;
+
+    // Staging panel vs Dropzone
+    var hasStaged = staged.length > 0;
+    pendingBox.hidden = !hasStaged;
+    dropZone.hidden = hasStaged || hasQ;
+    if (hasStaged) {
+      if (staged.length === 1) {
+        pendHead.replaceChildren("Title ", h("span", { class: "note", text: "Optional" }));
+        pendHead.hidden = false;
+        title.hidden = false;
+        title.disabled = running;
+        title.placeholder = "Title (defaults to " + staged[0].name + ")";
+        pendNote.hidden = true;
+        btn.textContent = "Upload 1 file";
+      } else {
+        pendHead.hidden = true;
+        title.hidden = true;
+        title.disabled = true;
+        title.value = "";
+        pendNote.textContent = staged.length + " files · Original file names will be used";
+        pendNote.hidden = false;
+        btn.textContent = "Upload " + staged.length + " files";
+      }
+      btn.disabled = running;
+      cancelStageBtn.disabled = running;
+    } else {
+      title.disabled = running;
+    }
+
+    // Queue list
+    queueList.hidden = !hasQ;
+    queueList.replaceChildren();
+    queue.forEach(function (it) {
+      if (!it.row) it.row = h("li");
+      renderRow(it);
+      queueList.append(it.row);
+    });
+  }
+
   async function drainQueue() {
     if (running) return;
     running = true;
-    btn.disabled = true; file.disabled = true; syncTitleField();
-    queueBar.hidden = true;
-    var batchSucceeded = 0, lastResult = null;
-    var authLost = false;
+    file.disabled = true;
+    renderAll();
+    var batchSucceeded = 0, batchFailed = 0, lastResult = null, lastFailedItem = null, batchTotal = 0, authLost = false;
     while (!destroyed) {
       var nextIdx = -1;
       for (var i = 0; i < queue.length; i++) if (queue[i].state === "queued") { nextIdx = i; break; }
       if (nextIdx < 0) break;
       var item = queue[nextIdx];
+      batchTotal++;
       item.state = "uploading";
       item.stepText = "Starting…";
-      renderRow(item);
+      renderAll();
       var statusFn = function (s) {
         if (destroyed) return;
         item.stepText = s;
-        if (showQueue) {
-          showMsg(msg, "Uploading " + (nextIdx + 1) + " of " + queue.length + ": " + item.name + " — " + s, true);
-          renderRow(item);
-        } else {
-          showMsg(msg, s, true);
-        }
+        showMsg(msg, queue.length === 1 ? s : "Uploading " + (nextIdx + 1) + " of " + queue.length + ": " + item.name + " — " + s, true);
+        renderRow(item);
       };
       try {
         var r = await uploadOne(item, statusFn);
@@ -3351,7 +3497,7 @@ function uploadForm(pid, target, onDone, accept, folderId) {
         if (item.file) delete failedKeys[fileSig(item.file)];
         batchSucceeded++;
         lastResult = r;
-        renderRow(item);
+        renderAll();
       } catch (err) {
         if (destroyed) break;
         if (err && (err.code === "idempotency_key_reused" || err.code === "integrity_mismatch")) item.keys.fp = null;
@@ -3361,104 +3507,97 @@ function uploadForm(pid, target, onDone, accept, folderId) {
         item.error = err;
         item.retryable = isRetryable(err);
         item.errorText = formatQueueErr(err);
-        renderRow(item);
+        batchFailed++;
+        lastFailedItem = item;
+        renderAll();
         if (err && err.status === 401) { authLost = true; break; }
       }
     }
     if (destroyed) return;
     running = false;
-    btn.disabled = false; file.disabled = false;
-    if (!showQueue && queue.length === 1) {
-      var only = queue[0];
-      if (only.state === "done") {
-        showMsg(msg, "Uploaded revision " + only.result.revision + " (" + fmtBytes(only.result.size) + ").", true);
-        file.value = ""; if (title) title.value = "";
-        if (onDone) onDone(only.result);
-      } else if (only.error) {
-        var err = only.error;
-        if (err.code === "revision_conflict") {
-          showMsg(msg, "This file changed since you opened it (now at rev " + (((err.data || {}).error || {}).current_revision || "?") + "). ", false, true);
-          if (onDone) msg.append(h("button", { type: "button", class: "secondary", onclick: function () { showMsg(msg, ""); onDone(null); } }, "Reload"));
-        } else if (err.local) showMsg(msg, err.message + ".", false, true);
-        else if (err.status === 413 || err.status === 422) showErr(msg, err);
-        else { showErr(msg, err); msg.append(h("span", { text: " - press Upload again to retry." })); }
-      }
-      syncTitleField();
-      return;
-    }
-    var doneCount = 0, failCount = 0;
-    queue.forEach(function (it) { if (it.state === "done") doneCount++; else if (it.state === "failed") failCount++; renderRow(it); });
-    file.value = ""; if (title) title.value = "";
+    file.disabled = false;
+    file.value = ""; title.value = "";
     if (batchSucceeded > 0 && onDone) onDone(lastResult);
     if (!authLost) {
-      if (failCount === 0 && doneCount > 0) showMsg(msg, "Uploaded " + doneCount + " " + (doneCount === 1 ? "file" : "files") + ".", true);
-      else if (doneCount > 0 && failCount > 0) showMsg(msg, "Uploaded " + doneCount + " of " + queue.length + " files; " + failCount + " failed.", false, true);
-      else if (failCount === 1 && queue.length === 1) showMsg(msg, queue[0].name + ": " + queue[0].errorText, false, true);
-      else if (failCount > 0) showMsg(msg, "All " + failCount + " files failed to upload.", false, true);
+      if (batchTotal === 1 && batchSucceeded === 1 && lastResult) {
+        showMsg(msg, "Uploaded revision " + lastResult.revision + " (" + fmtBytes(lastResult.size) + ").", true);
+      } else if (batchTotal === 1 && batchFailed === 1 && lastFailedItem) {
+        showMsg(msg, lastFailedItem.errorText, false, true);
+      } else if (batchFailed === 0 && batchSucceeded > 0) {
+        showMsg(msg, "Uploaded " + batchSucceeded + " " + (batchSucceeded === 1 ? "file" : "files") + ".", true);
+      } else if (batchSucceeded > 0 && batchFailed > 0) {
+        showMsg(msg, "Uploaded " + batchSucceeded + " of " + batchTotal + " files; " + batchFailed + " failed.", false, true);
+      } else if (batchFailed > 0) {
+        showMsg(msg, "All " + batchFailed + " files failed to upload.", false, true);
+      }
     }
-    syncTitleField();
-    renderQueueChrome();
+    renderAll();
   }
+
   function enqueueFiles(rawFiles, customTitle, rejectedDirs, fromDrop) {
     var files = [];
     for (var i = 0; i < (rawFiles ? rawFiles.length : 0); i++) files.push(rawFiles[i]);
     var dirs = rejectedDirs || [];
     if (!files.length && !dirs.length) return;
-    var singleForm = !fromDrop && !running && files.length === 1 && dirs.length === 0;
-    if (!running) {
+    staged = [];
+    if (!running && !fromDrop && !queue.some(function (it) { return it.state === "failed"; })) {
       queue = [];
-      queueList.replaceChildren();
-      showQueue = !singleForm;
-    } else {
-      showQueue = true;
-      queue.forEach(function (it) { if (!it.row) { it.row = h("li"); queueList.append(it.row); renderRow(it); } });
     }
     dirs.forEach(function (dname) {
-      var item = { name: dname, title: dname, size: 0, file: null, keys: {}, state: "failed", stepText: "", result: null, error: localUploadError("Folders can't be uploaded directly; open the folder and select its files"), errorText: "Folders can't be uploaded directly; open the folder and select its files.", retryable: false, row: h("li") };
-      queue.push(item);
-      queueList.append(item.row);
-      renderRow(item);
+      queue.push({ name: dname, title: dname, size: 0, file: null, keys: {}, state: "failed", stepText: "", result: null, error: localUploadError("Folders can't be uploaded directly; open the folder and select its files"), errorText: "Folders can't be uploaded directly; open the folder and select its files.", retryable: false, row: h("li") });
     });
     files.forEach(function (f) {
       var useTitle = files.length === 1 && customTitle ? customTitle : f.name;
-      var reused = singleForm ? singleKeys : (failedKeys[fileSig(f)] || {});
-      var item = { name: f.name, title: useTitle, size: f.size || 0, file: f, keys: reused, state: "queued", stepText: "Queued", result: null, error: null, errorText: "", retryable: false, row: showQueue ? h("li") : null };
-      queue.push(item);
-      if (item.row) { queueList.append(item.row); renderRow(item); }
+      var reused = failedKeys[fileSig(f)] || {};
+      queue.push({ name: f.name, title: useTitle, size: f.size || 0, file: f, keys: reused, state: "queued", stepText: "Queued", result: null, error: null, errorText: "", retryable: false, row: h("li") });
     });
-    queueList.hidden = !showQueue || !queue.length;
+    renderAll();
     drainQueue();
   }
-  var form = h("form", { class: "row", onsubmit: function (e) {
-    e.preventDefault();
+
+  file.addEventListener("change", function () {
     var fs = file.files;
+    if (!fs || !fs.length || running) return;
+    staged = [];
+    for (var i = 0; i < fs.length; i++) staged.push(fs[i]);
+    title.value = "";
+    renderAll();
+    if (staged.length === 1) title.focus();
+    else btn.focus();
+  });
+
+  var form = h("form", { class: "up-form", onsubmit: function (e) {
+    e.preventDefault();
+    var fs = staged.length ? staged : file.files;
     if (!fs || !fs.length) { showMsg(msg, "Choose a file first."); return; }
-    enqueueFiles(fs, title && fs.length === 1 ? title.value.trim() : "", [], false);
-  } }, file, title, btn);
-  var dropZone = null;
-  if (multi) {
-    dropZone = h("div", { class: "upload-drop" }, icon("upload"), h("span", { text: "Drop files here to upload, or choose files below" }));
-    dropZone.addEventListener("dragover", function (e) {
-      if (!hasFileDrag(e.dataTransfer)) return;
-      e.preventDefault(); e.stopPropagation();
-      e.dataTransfer.dropEffect = "copy";
-      dropZone.classList.add("over");
-    });
-    dropZone.addEventListener("dragleave", function (e) {
-      if (e.relatedTarget && dropZone.contains(e.relatedTarget)) return;
-      dropZone.classList.remove("over");
-    });
-    dropZone.addEventListener("drop", function (e) {
-      if (!hasFileDrag(e.dataTransfer)) return;
-      e.preventDefault(); e.stopPropagation();
-      dropZone.classList.remove("over");
-      var ex = extractDropped(e.dataTransfer);
-      enqueueFiles(ex.files, null, ex.dirs, true);
-    });
-  }
-  var wrap = h("div", { class: "upload-wrap" }, dropZone, form, msg, queueBar, queueList);
+    enqueueFiles(fs, fs.length === 1 ? title.value.trim() : "", [], false);
+  } }, dropZone, pendingBox);
+
+  var wrap = h("div", { class: "upload-wrap" }, bar, rulesEl, form, msg, queueList);
+  wrap.addEventListener("dragover", function (e) {
+    if (!hasFileDrag(e.dataTransfer)) return;
+    e.preventDefault(); e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+    dropZone.classList.add("over");
+  });
+  wrap.addEventListener("dragleave", function (e) {
+    if (e.relatedTarget && wrap.contains(e.relatedTarget)) return;
+    dropZone.classList.remove("over");
+  });
+  wrap.addEventListener("drop", function (e) {
+    if (!hasFileDrag(e.dataTransfer)) return;
+    e.preventDefault(); e.stopPropagation();
+    dropZone.classList.remove("over");
+    var ex = extractDropped(e.dataTransfer);
+    enqueueFiles(ex.files, null, ex.dirs, true);
+  });
   wrap.enqueueFiles = enqueueFiles;
   wrap.isBusy = function () { return running; };
+  wrap.setHelpMeta = function (maxB, dOn) {
+    if (maxB !== undefined) fileMaxBytes = maxB;
+    if (dOn !== undefined) dataOn = dOn;
+    drawHelpText();
+  };
   return wrap;
 }
 
@@ -3615,21 +3754,15 @@ async function viewList(pid, trash, fid) {
         startLabel, templateHelp, templateRetry, dateLabel, templateInfo, templatePreview,
         h("div", { class: "row" }, createBtn, h("button", { type: "button", class: "secondary", onclick: function () { newDoc.hidden = true; newDocBtn.setAttribute("aria-expanded", "false"); } }, "Cancel"))), cmsg);
     loadTemplates();
-    // The file size limit is the workspace plan's (usage endpoint: file_bytes); without it, no number.
-    var upHelp = h("p", { class: "muted small" }), fileMax = null, dataOn = true;
-    function drawUpHelp() {
-      upHelp.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM), PDF or other files" + (fileMax ? ", up to " + fmtBytes(fileMax).replace(".0 ", " ") : "") + ". Markdown (.md) and HTML (.html) files (UTF-8, up to 10 MB) open as documents. Other file types are kept as downloads (not previewed)" + (dataOn ? ". CSV or JSON data files (UTF-8), up to 10 MB. You can select or drop multiple files at once." : ", except CSV and JSON files, which aren't enabled on this installation. You can select or drop multiple files at once.");
-    }
-    drawUpHelp();
-    dataFilesEnabled(pid).then(function (on) { if (on === false) { dataOn = false; drawUpHelp(); } });
+    var uploadBox = uploadForm(pid, null, function () { load(true); }, "all", fid);
+    var upload = h("div", { class: "card up-card", hidden: true }, uploadBox);
+    dataFilesEnabled(pid).then(function (on) { if (on === false) uploadBox.setHelpMeta(undefined, false); });
     // The project's workspace may not be known yet (a direct link or reload opens this view first): wait for it.
     ensureProjectAccess(pid).then(function (acc) {
       var upWs = acc && acc.workspace_id;
       if (upWs && !acc.shared_project) return api("GET", "/api/workspaces/" + enc(upWs) + "/usage", undefined, { noAuthRedirect: true })
-        .then(function (u) { fileMax = u && u.file_bytes && u.file_bytes.limit; drawUpHelp(); });
+        .then(function (u) { uploadBox.setHelpMeta(u && u.file_bytes && u.file_bytes.limit, undefined); });
     }).catch(function () {});
-    var uploadBox = uploadForm(pid, null, function () { load(true); }, "all", fid);
-    var upload = h("div", { class: "card", hidden: true }, upHelp, uploadBox);
     var dropBanner = h("div", { class: "drop-banner", hidden: true }, icon("upload"), h("span", { text: "Drop files to upload here" }));
     var dropAllowed = true, dragDepth = 0, folderDisplayName = null;
     function syncDropLabel() {
@@ -4670,108 +4803,341 @@ async function viewArtifact(pid, aid, initialTab) {
   fillMeta();
   var rvUi = rvDocumentUi(A, pid, aid, details, reloadMeta);
 
-  // Cross-project & cross-workspace move / copy (default: latest version only; collapsed Advanced for full history).
+  // Cross-project & cross-workspace move / copy with Astra 6.3 two-column Workspace -> Project -> Folder tree picker.
   function transferArtifactUi() {
     var canMove = function () { return !A.readOnly && !A.meta.publisher; };
     var summary = h("summary", { text: canMove() ? "Move or copy to another project" : "Copy to another project" });
-    var modeMove = h("input", { type: "radio", name: "xfer-mode-" + (++tabSeq), value: "move", checked: canMove() });
-    var modeCopy = h("input", { type: "radio", name: modeMove.name, value: "copy", checked: !canMove() });
-    var modeRow = h("div", { class: "row xfer-modes", role: "radiogroup", "aria-label": "Transfer action" },
-      h("label", null, modeMove, "Move"),
-      h("label", null, modeCopy, "Copy"));
-    var modeNote = h("p", { class: "muted small" });
-    var destSel = h("select", { "aria-label": "Destination project" });
-    var folderSel = h("select", { "aria-label": "Destination folder" }, h("option", { value: "", text: "Project root" }));
+    var moveBtn = h("button", { type: "button", class: "ghost", "aria-pressed": canMove() ? "true" : "false" }, "Move");
+    var copyBtn = h("button", { type: "button", class: "ghost", "aria-pressed": canMove() ? "false" : "true" }, "Copy");
+    var modeRow = h("div", { class: "xfer-mode", role: "group", "aria-label": "Transfer method" }, moveBtn, copyBtn);
+    var modeNote = h("span", { class: "muted small" });
+    var topBar = h("div", { class: "xfer-top" }, modeRow, modeNote);
+
+    var searchIn = h("input", { type: "search", placeholder: "Find a project or folder", "aria-label": "Find a project or folder" });
+    var searchWrap = h("div", { class: "xfer-search" }, icon("search"), searchIn);
+    var treeEl = h("div", { class: "xfer-tree", role: "tree", "aria-label": "Destination workspaces, projects and folders" });
+    var leftPane = h("div", { class: "xfer-left" }, h("span", { class: "xfer-label", text: "Destination" }), searchWrap, treeEl);
+
+    var pathEl = h("div", { class: "xfer-path", "aria-live": "polite" });
     var titleIn = h("input", { type: "text", maxLength: 200, "aria-label": "Destination title", value: A.meta.title });
     var incHist = h("input", { type: "checkbox" });
+    var advVer = h("span", { class: "xfer-adv-ver", text: "Latest version only" });
     var histNote = h("p", { class: "muted small" });
     var adv = h("details", { class: "xfer-adv" },
-      h("summary", { text: "Advanced" }),
+      h("summary", null, icon("chevron"), "Advanced", advVer),
       h("label", { class: "xfer-check" }, incHist, "Include full version history"),
       histNote);
-    var submitBtn = h("button", { type: "submit" }, canMove() ? "Move" : "Copy");
     var tmsg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
-    var loaded = false, loadingProjects = false, projects = [], wsNames = {}, folderSeq = 0, busy = false, attempt = null;
+    var cancelBtn = h("button", { type: "button", class: "ghost", onclick: function () { box.open = false; } }, "Cancel");
+    var submitBtn = h("button", { type: "submit" }, "Move here");
+    var optsPane = h("div", { class: "xfer-opts" },
+      h("span", { class: "xfer-label", text: "Selected destination" }), pathEl,
+      h("label", { class: "xfer-label" }, "Destination title"), titleIn,
+      adv, tmsg,
+      h("div", { class: "row xfer-actions" }, cancelBtn, submitBtn));
 
-    function curMode() { return canMove() && modeMove.checked ? "move" : "copy"; }
-    function syncLabels() {
+    var loaded = false, loadingProjects = false, projects = [], wsNames = {}, busy = false, attempt = null;
+    var copying = !canMove();
+    var selected = null; // { pid, fid: string|null, folderTrail: string[] }
+    var openedWs = {}, openedProj = {}, openedFolder = {}, foldedInSearch = {};
+    var foldersCache = {}; // pid -> { status: "loading"|"done"|"error", roots: [], byId: {} }
+
+    function curMode() { return canMove() && !copying ? "move" : "copy"; }
+    function wsKeyOf(p) { return p.shared_project ? "__shared__" : (p.workspace_id || "personal"); }
+    function wsLabelOf(p) {
+      if (p.shared_project) return "Shared with me";
+      var k = wsKeyOf(p);
+      return wsNames[k] || (p.personal ? "Personal" : "Workspace");
+    }
+    function buildFolderTree(flat) {
+      var byId = {}, roots = [];
+      (flat || []).forEach(function (f) {
+        byId[f.id] = { id: f.id, name: f.name, parent_id: f.parent_id || null, path: f.path || f.name, children: [] };
+      });
+      Object.keys(byId).forEach(function (id) {
+        var node = byId[id];
+        if (node.parent_id && byId[node.parent_id]) byId[node.parent_id].children.push(node);
+        else roots.push(node);
+      });
+      function sortRec(arr) {
+        arr.sort(function (a, b) { return a.name.localeCompare(b.name); });
+        arr.forEach(function (n) { sortRec(n.children); });
+      }
+      sortRec(roots);
+      return { roots: roots, byId: byId };
+    }
+    function trailForFolder(dpid, fid) {
+      var fc = foldersCache[dpid];
+      if (!fid || !fc || !fc.byId || !fc.byId[fid]) return [];
+      var out = [], cur = fc.byId[fid], guard = 0;
+      while (cur && guard++ < 30) { out.unshift(cur.name); cur = cur.parent_id ? fc.byId[cur.parent_id] : null; }
+      return out;
+    }
+    async function ensureFolders(dpid) {
+      if (!dpid) return;
+      if (foldersCache[dpid] && (foldersCache[dpid].status === "done" || foldersCache[dpid].status === "loading")) return;
+      foldersCache[dpid] = { status: "loading", roots: [], byId: {} };
+      renderTree();
+      try {
+        var r = await api("GET", "/api/projects/" + enc(dpid) + "/folders");
+        if (!A.alive) return;
+        var built = buildFolderTree(r.folders || []);
+        foldersCache[dpid] = { status: "done", roots: built.roots, byId: built.byId };
+      } catch (e) {
+        if (!A.alive) return;
+        foldersCache[dpid] = { status: "error", roots: [], byId: {} };
+      }
+      renderTree();
+      renderSummary();
+    }
+    function writableProjects() { return projects.filter(function (p) { return p.can_write; }); }
+    function groupedWorkspaces() {
+      var groups = [], byWs = {};
+      writableProjects().forEach(function (p) {
+        var k = wsKeyOf(p);
+        if (!byWs[k]) {
+          byWs[k] = { key: k, label: wsLabelOf(p), personal: !!p.personal, shared: !!p.shared_project, projects: [] };
+          groups.push(byWs[k]);
+        }
+        byWs[k].projects.push(p);
+      });
+      groups.sort(function (a, b) {
+        if (a.personal !== b.personal) return a.personal ? -1 : 1;
+        if (a.shared !== b.shared) return a.shared ? 1 : -1;
+        return a.label.localeCompare(b.label);
+      });
+      return groups;
+    }
+    function pickDefaultSelection() {
+      var m = curMode();
+      var elig = writableProjects().filter(function (p) { return m === "copy" || p.id !== pid; });
+      if (selected && elig.some(function (p) { return p.id === selected.pid; })) return;
+      if (!elig.length) { selected = null; return; }
+      selected = { pid: elig[0].id, fid: null };
+      openedWs[wsKeyOf(elig[0])] = true;
+      ensureFolders(elig[0].id);
+    }
+    function renderSummary() {
+      var m = curMode();
       var allowMove = canMove();
       summary.textContent = allowMove ? "Move or copy to another project" : "Copy to another project";
       modeRow.hidden = !allowMove;
-      if (!allowMove) { modeMove.checked = false; modeCopy.checked = true; }
-      var m = curMode();
+      moveBtn.setAttribute("aria-pressed", m === "move" ? "true" : "false");
+      copyBtn.setAttribute("aria-pressed", m === "copy" ? "true" : "false");
+      var curProjName = projectTitles[pid] || "this project";
       modeNote.textContent = m === "move"
-        ? "Creates a copy in the destination project and moves the original here to Trash."
-        : "Creates an independent copy in the destination project.";
+        ? "Creates a copy at the destination and moves the original to Trash."
+        : "Creates an independent copy. The original stays in " + curProjName + ".";
+      advVer.textContent = incHist.checked ? "Full history" : "Latest version only";
       histNote.textContent = "By default, only the latest version (v" + A.rev + ") is included. Including full history copies all versions and counts each toward the destination workspace's storage limit.";
-      submitBtn.textContent = m === "move" ? "Move" : "Copy";
+
+      pathEl.replaceChildren();
+      var proj = selected ? projects.find(function (p) { return p.id === selected.pid; }) : null;
+      if (!proj) {
+        pathEl.append(h("div", { class: "xfer-path-top", text: m === "move" ? "No other writable projects available" : "No writable projects available" }));
+      } else {
+        var wsName = wsLabelOf(proj);
+        var trail = selected.fid ? trailForFolder(proj.id, selected.fid) : [];
+        pathEl.append(h("div", { class: "xfer-path-top" }, wsName, icon("chevron"), proj.title));
+        var mainRow = h("div", { class: "xfer-path-main" }, icon(trail.length ? "folder" : "grid"));
+        if (!trail.length) {
+          mainRow.append(h("strong", { text: "Project root" }));
+        } else {
+          trail.forEach(function (seg, idx) {
+            if (idx > 0) { var sp = icon("chevron"); sp.classList.add("sep"); mainRow.append(sp); }
+            mainRow.append(idx === trail.length - 1 ? h("strong", { text: seg }) : seg);
+          });
+        }
+        pathEl.append(mainRow);
+      }
+      submitBtn.replaceChildren();
+      if (m === "copy") submitBtn.append(icon("copy"), "Copy here");
+      else submitBtn.append("Move here", icon("arrow"));
+      submitBtn.disabled = busy || !selected || !titleIn.value.trim();
     }
-    function refillProjects() {
-      var m = curMode(), prev = destSel.value;
-      var eligible = projects.filter(function (p) { return p.can_write && (m === "copy" || p.id !== pid); });
-      destSel.replaceChildren();
-      if (!eligible.length) {
-        destSel.append(h("option", { value: "", text: m === "move" ? "No other writable projects available" : "No writable projects available" }));
-        destSel.disabled = true; folderSel.disabled = true; submitBtn.disabled = true;
+
+    function renderTree() {
+      treeEl.replaceChildren();
+      if (loadingProjects) {
+        treeEl.append(h("p", { class: "muted small", text: "Loading projects…" }));
         return;
       }
-      var groups = [], byWs = {};
-      eligible.forEach(function (p) {
-        var wsKey = p.shared_project ? "__shared__" : (p.workspace_id || "personal");
-        if (!byWs[wsKey]) {
-          var label = p.shared_project ? "Shared with me" : (wsNames[wsKey] || (p.personal ? "Personal" : "Workspace"));
-          byWs[wsKey] = h("optgroup", { label: label });
-          groups.push(byWs[wsKey]);
-        }
-        byWs[wsKey].append(h("option", { value: p.id, text: p.title + (p.id === pid ? " (this project)" : "") }));
-      });
-      groups.forEach(function (g) { destSel.append(g); });
-      destSel.disabled = false; folderSel.disabled = false; submitBtn.disabled = busy;
-      if (prev && eligible.some(function (p) { return p.id === prev; })) destSel.value = prev;
-      loadDestFolders();
-    }
-    async function loadDestFolders() {
-      var dpid = destSel.value;
-      var my = ++folderSeq;
-      folderSel.replaceChildren(h("option", { value: "", text: "Project root" }));
-      if (!dpid) return;
-      try {
-        var r = await api("GET", "/api/projects/" + enc(dpid) + "/folders");
-        if (my !== folderSeq || !A.alive) return;
-        (r.folders || []).forEach(function (f) {
-          folderSel.append(h("option", { value: f.id, text: f.path || f.name }));
+      var q = (searchIn.value || "").trim().toLowerCase();
+      var m = curMode();
+      var groups = groupedWorkspaces();
+
+      function folderMatches(node, wsL, projT) {
+        if (!q) return true;
+        if (node.name.toLowerCase().indexOf(q) >= 0 || node.path.toLowerCase().indexOf(q) >= 0) return true;
+        if (projT.toLowerCase().indexOf(q) >= 0 || wsL.toLowerCase().indexOf(q) >= 0) return true;
+        return node.children.some(function (c) { return folderMatches(c, wsL, projT); });
+      }
+      function projectMatches(p, wsL) {
+        if (!q) return true;
+        if (p.title.toLowerCase().indexOf(q) >= 0 || wsL.toLowerCase().indexOf(q) >= 0) return true;
+        var fc = foldersCache[p.id];
+        if (fc && fc.status === "done") return fc.roots.some(function (f) { return folderMatches(f, wsL, p.title); });
+        return false;
+      }
+
+      var anyRendered = false;
+      groups.forEach(function (g) {
+        var visProjs = g.projects.filter(function (p) { return projectMatches(p, g.label); });
+        if (!visProjs.length) return;
+        anyRendered = true;
+        var wsOpen = q ? !foldedInSearch["ws:" + g.key] : openedWs[g.key] !== false;
+        var wsFlip = function () {
+          if (q) { if (wsOpen) foldedInSearch["ws:" + g.key] = true; else delete foldedInSearch["ws:" + g.key]; }
+          else openedWs[g.key] = !wsOpen;
+          renderTree();
+        };
+        var wsTwist = h("button", { type: "button", class: "xfer-twist", "aria-label": (wsOpen ? "Collapse " : "Expand ") + g.label, "aria-expanded": String(wsOpen), onclick: wsFlip }, icon("chevron"));
+        var wsPick = h("button", { type: "button", class: "xfer-pick", "aria-expanded": String(wsOpen), onclick: wsFlip }, h("span", { class: "xfer-pick-name", text: g.label }));
+        treeEl.append(h("div", { class: "xfer-node xfer-ws", role: "treeitem", "aria-expanded": String(wsOpen) }, wsTwist, wsPick));
+
+        if (!wsOpen) return;
+        var wsBranch = h("div", { class: "xfer-branch", role: "group" });
+        visProjs.forEach(function (p) {
+          var isCur = p.id === pid;
+          var disabled = m === "move" && isCur;
+          var fc = foldersCache[p.id];
+          var knownEmpty = fc && fc.status === "done" && fc.roots.length === 0;
+          var pOpen = q ? (!foldedInSearch["p:" + p.id] && fc && fc.status === "done" && fc.roots.length > 0) : !!openedProj[p.id];
+          var isSel = selected && selected.pid === p.id && !selected.fid;
+
+          var pRow = h("div", { class: "xfer-node" + (isSel ? " selected" : ""), role: "treeitem", "aria-selected": String(!!isSel) });
+          if (knownEmpty) {
+            pRow.append(h("span", { class: "xfer-indent" }));
+          } else {
+            var pFlip = function () {
+              if (q) { if (pOpen) foldedInSearch["p:" + p.id] = true; else delete foldedInSearch["p:" + p.id]; renderTree(); }
+              else {
+                openedProj[p.id] = !pOpen;
+                renderTree();
+                if (openedProj[p.id]) ensureFolders(p.id);
+              }
+            };
+            pRow.append(h("button", { type: "button", class: "xfer-twist", "aria-label": (pOpen ? "Collapse " : "Expand ") + p.title, "aria-expanded": String(pOpen), "data-expand-project": p.id, onclick: pFlip }, icon("chevron")));
+          }
+          var pPickParts = [icon("grid"), h("span", { class: "xfer-pick-name", text: p.title })];
+          if (isCur) pPickParts.push(h("span", { class: "badge", text: "Current" }));
+          if (isSel) { var ck = icon("check"); ck.classList.add("xfer-chk"); pPickParts.push(ck); }
+          var pPick = h("button", { type: "button", class: "xfer-pick", disabled: disabled, "aria-pressed": String(!!isSel), "data-project-id": p.id, onclick: function () {
+            selected = { pid: p.id, fid: null };
+            ensureFolders(p.id);
+            renderSummary();
+            renderTree();
+          } }, pPickParts);
+          pRow.append(pPick);
+          wsBranch.append(pRow);
+
+          if (pOpen && !knownEmpty) {
+            var pBranch = h("div", { class: "xfer-branch", role: "group" });
+            if (!fc || fc.status === "loading") {
+              pBranch.append(h("p", { class: "xfer-tree-note", text: "Loading folders…" }));
+            } else if (fc.status === "error") {
+              pBranch.append(h("p", { class: "xfer-tree-note", text: "Couldn't load folders." }));
+            } else {
+              var renderFolders = function (parentEl, nodes) {
+                nodes.forEach(function (fn) {
+                  if (q && !folderMatches(fn, g.label, p.title)) return;
+                  var hasKids = fn.children.length > 0;
+                  var fOpen = q ? !foldedInSearch["f:" + fn.id] : !!openedFolder[fn.id];
+                  var fSel = selected && selected.pid === p.id && selected.fid === fn.id;
+                  var fRow = h("div", { class: "xfer-node" + (fSel ? " selected" : ""), role: "treeitem", "aria-selected": String(!!fSel) });
+                  if (hasKids) {
+                    fRow.append(h("button", { type: "button", class: "xfer-twist", "aria-label": (fOpen ? "Collapse " : "Expand ") + fn.name, "aria-expanded": String(fOpen), "data-expand-folder": fn.id, onclick: function () {
+                      if (q) { if (fOpen) foldedInSearch["f:" + fn.id] = true; else delete foldedInSearch["f:" + fn.id]; }
+                      else openedFolder[fn.id] = !fOpen;
+                      renderTree();
+                    } }, icon("chevron")));
+                  } else {
+                    fRow.append(h("span", { class: "xfer-indent" }));
+                  }
+                  var fParts = [icon("folder"), h("span", { class: "xfer-pick-name", text: fn.name })];
+                  if (fSel) { var fck = icon("check"); fck.classList.add("xfer-chk"); fParts.push(fck); }
+                  fRow.append(h("button", { type: "button", class: "xfer-pick", disabled: disabled, "aria-pressed": String(!!fSel), "data-project-id": p.id, "data-folder-id": fn.id, onclick: function () {
+                    selected = { pid: p.id, fid: fn.id };
+                    renderSummary();
+                    renderTree();
+                  } }, fParts));
+                  parentEl.append(fRow);
+                  if (hasKids && fOpen) {
+                    var sub = h("div", { class: "xfer-branch", role: "group" });
+                    renderFolders(sub, fn.children);
+                    parentEl.append(sub);
+                  }
+                });
+              };
+              renderFolders(pBranch, fc.roots);
+            }
+            wsBranch.append(pBranch);
+          }
         });
-      } catch (e) {}
+        treeEl.append(wsBranch);
+      });
+      if (!anyRendered) {
+        treeEl.append(h("p", { class: "muted small", text: q ? "No matches. Try another project or folder name." : (m === "move" ? "No other writable projects available." : "No writable projects available.") }));
+      }
     }
+
+    function setCopyMode(nextCopy) {
+      copying = !canMove() || !!nextCopy;
+      if (!copying && selected && selected.pid === pid) selected = null;
+      pickDefaultSelection();
+      renderSummary();
+      renderTree();
+    }
+
     async function loadProjects() {
       if (loaded || loadingProjects) return;
       loadingProjects = true;
-      destSel.replaceChildren(h("option", { value: "", text: "Loading projects…" }));
-      destSel.disabled = true; submitBtn.disabled = true;
+      renderTree();
+      renderSummary();
       try {
-        var both = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/workspaces", undefined, { noAuthRedirect: true }).catch(function () { return { workspaces: [] }; })]);
+        var both = await Promise.all([
+          api("GET", "/api/projects"),
+          api("GET", "/api/workspaces", undefined, { noAuthRedirect: true }).catch(function () { return { workspaces: [] }; })
+        ]);
         if (!A.alive) return;
         projects = both[0].projects || [];
         wsNames = {};
         (both[1].workspaces || []).forEach(function (w) { wsNames[w.id] = w.personal ? "Personal" : w.name; });
         noteProjects(projects);
         loaded = true;
-        refillProjects();
+        loadingProjects = false;
+        pickDefaultSelection();
+        renderSummary();
+        renderTree();
       } catch (err) {
+        loadingProjects = false;
         if (!A.alive) return;
         showErr(tmsg, err);
-      } finally { loadingProjects = false; }
+        renderTree();
+      }
     }
-    modeMove.addEventListener("change", function () { syncLabels(); if (loaded) refillProjects(); });
-    modeCopy.addEventListener("change", function () { syncLabels(); if (loaded) refillProjects(); });
-    destSel.addEventListener("change", loadDestFolders);
+
+    moveBtn.addEventListener("click", function () { setCopyMode(false); });
+    copyBtn.addEventListener("click", function () { setCopyMode(true); });
+    incHist.addEventListener("change", renderSummary);
+    titleIn.addEventListener("input", renderSummary);
+    searchIn.addEventListener("input", function () {
+      foldedInSearch = {};
+      var q = (searchIn.value || "").trim();
+      if (q && loaded) {
+        // Lazily load folders for up to 12 writable projects when searching so nested folders match.
+        writableProjects().slice(0, 12).forEach(function (p) { if (!foldersCache[p.id]) ensureFolders(p.id); });
+      }
+      renderTree();
+    });
+
     var form = h("form", { class: "xfer-form", onsubmit: async function (e) {
       e.preventDefault();
-      if (busy || !destSel.value) return;
-      var m = curMode(), destPid = destSel.value, destFolderId = folderSel.value || undefined;
+      if (busy || !selected || !selected.pid) return;
+      var m = curMode(), destPid = selected.pid, destFolderId = selected.fid || undefined;
       var destTitle = titleIn.value.trim() || A.meta.title;
       var includeHistory = !!incHist.checked;
-      busy = true; submitBtn.disabled = true; showMsg(tmsg, "");
+      busy = true; renderSummary(); showMsg(tmsg, "");
       try {
         if (m === "move" && A.flush) await A.flush();
         var req = {
@@ -4802,27 +5168,22 @@ async function viewArtifact(pid, aid, initialTab) {
           showMsg(tmsg, "This item changed elsewhere. Reloading so you can review and try again.");
           await reloadMeta();
           if (A.reload) await A.reload().catch(function () {});
-          syncLabels();
+          renderSummary();
         } else {
           if (err && err.code === "idempotency_key_reused") attempt = null;
           showErr(tmsg, err);
         }
-      } finally { busy = false; submitBtn.disabled = !destSel.value; }
+      } finally { busy = false; renderSummary(); }
     } },
-      modeRow, modeNote,
-      h("div", { class: "grid2" },
-        h("label", null, "Destination project", destSel),
-        h("label", null, "Destination folder", folderSel),
-        h("label", null, "Title", titleIn)),
-      adv,
-      h("div", { class: "row" }, submitBtn),
-      tmsg);
+      topBar,
+      h("div", { class: "xfer-split" }, leftPane, optsPane));
+
     var box = h("details", { class: "transfer-box" }, summary, form);
     box.addEventListener("toggle", function () {
-      if (box.open) { titleIn.value = A.meta.title; syncLabels(); loadProjects(); }
+      if (box.open) { titleIn.value = A.meta.title; renderSummary(); loadProjects(); }
     });
-    syncLabels();
-    return { el: box, syncReadOnly: function () { syncLabels(); if (loaded) refillProjects(); } };
+    renderSummary();
+    return { el: box, syncReadOnly: function () { setCopyMode(copying); } };
   }
   var xferUi = transferArtifactUi();
 

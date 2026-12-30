@@ -317,31 +317,35 @@ test("browser UI: Move/Copy box defaults to latest-only with Advanced collapsed,
     await page.goto(`${APP}/#/p/${pPersonal}/a/${doc}`);
     await page.waitForSelector(".transfer-box summary");
 
-    // Open Move or copy box.
+    // Open Move or copy box and wait for the workspace -> project -> folder tree to load.
     await page.click(".transfer-box > summary");
-    await page.waitForFunction((pid) => [...document.querySelectorAll(".transfer-box select[aria-label='Destination project'] option")].some((o) => o.value === pid), {}, pShared);
+    await page.waitForSelector(`.xfer-tree button[data-project-id="${pShared}"]`, { visible: true });
 
-    // Verify agreed default: Advanced is collapsed and Include full version history is unchecked.
+    // Verify agreed default: Advanced is collapsed, Include full version history is unchecked, and workspace groups appear in the tree.
     const advState = await page.evaluate(() => ({
       advOpen: document.querySelector(".xfer-adv").open,
       includeHistory: document.querySelector(".xfer-adv input[type=checkbox]").checked,
-      optgroups: [...document.querySelectorAll(".transfer-box select[aria-label='Destination project'] optgroup")].map((g) => g.label)
+      workspaces: [...document.querySelectorAll(".xfer-tree .xfer-ws .xfer-pick-name")].map((el) => el.textContent.trim())
     }));
     assert.equal(advState.advOpen, false, "Advanced toggle is collapsed by default");
     assert.equal(advState.includeHistory, false, "latest-only is default");
-    assert.ok(advState.optgroups.includes("Shared Team"), "destination projects grouped by workspace");
+    assert.ok(advState.workspaces.includes("Shared Team"), "destination projects grouped by workspace in tree");
 
-    // Copy latest version into Shared Team / Imported folder.
-    await page.click(".xfer-modes input[value=copy]");
-    await page.select('.transfer-box select[aria-label="Destination project"]', pShared);
-    await page.waitForFunction((fid) => [...document.querySelectorAll('.transfer-box select[aria-label="Destination folder"] option')].some((o) => o.value === fid), {}, fShared);
-    await page.select('.transfer-box select[aria-label="Destination folder"]', fShared);
+    // Copy latest version into Shared Team -> Team Docs -> Imported folder via the tree picker.
+    await page.evaluate(() => [...document.querySelectorAll(".xfer-mode button")].find((b) => b.textContent.trim() === "Copy").click());
+    await page.click(`.xfer-tree button[data-expand-project="${pShared}"]`);
+    await page.waitForSelector(`.xfer-tree button[data-folder-id="${fShared}"]`, { visible: true });
+    await page.click(`.xfer-tree button[data-folder-id="${fShared}"]`);
+    const pathSummary = await page.$eval(".xfer-path", (el) => el.textContent);
+    assert.match(pathSummary, /Shared Team/);
+    assert.match(pathSummary, /Team Docs/);
+    assert.match(pathSummary, /Imported/);
     await page.click(".xfer-form button[type=submit]");
     await page.waitForFunction(() => /Copied to Team Docs \(1 version\)/.test(document.querySelector(".xfer-form .msg")?.textContent || ""));
 
-    // Now expand Advanced, check Include full version history, switch to Move, and move to Shared Team.
-    await page.click(".xfer-modes input[value=move]");
-    await page.select('.transfer-box select[aria-label="Destination project"]', pShared);
+    // Now expand Advanced, check Include full version history, switch to Move, pick Team Docs root, and move to Shared Team.
+    await page.evaluate(() => [...document.querySelectorAll(".xfer-mode button")].find((b) => b.textContent.trim() === "Move").click());
+    await page.click(`.xfer-tree button[data-project-id="${pShared}"]:not([data-folder-id])`);
     await page.click(".xfer-adv > summary");
     await page.click(".xfer-adv input[type=checkbox]");
     await page.click(".xfer-form button[type=submit]");
