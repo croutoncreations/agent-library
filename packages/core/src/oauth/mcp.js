@@ -103,10 +103,19 @@ async function dispatchMcp(req, env, ctx, trace) {
   const searchReady = await rsToolReady(env,msg);
   const tool = msg.method === "tools/call" ? ftToolsFor(env, conn).filter(t => t.name !== "search_artifacts" || searchReady).find((t) => t.name === msg.params?.name) : void 0;
   if (tool?.write && !tokenScopes.has(SCOPES.write)) return insufficientScope(ctx.auth, [SCOPES.read, SCOPES.write]);
+  let resolvedProjectId = void 0;
   try {
-    // Reviews use the write bucket too.
-    rateBudget = await agentRate(env, conn.workspace_id ?? `wsp_${conn.owner_principal_id}`, !!(tool?.write || tool?.review));
-    await rateLimit(env, `${tool?.write || tool?.review ? "w" : "r"}:oauth:${conn.id}`, rateBudget);
+    // Reviews use the write bucket too. Rate multiplier follows the targeted project's workspace when known
+    // (resolving workspace/project paths before selecting the budget), otherwise the highest tier among the
+    // workspaces this connection covers.
+    const isWrite = !!(tool?.write || tool?.review);
+    const askedId = msg.method === "tools/call" && typeof msg.params?.arguments?.project_id === "string" ? msg.params.arguments.project_id : null;
+    if (askedId !== null) resolvedProjectId = askedId.includes("/") ? await resolveProjectRef(env, askedId) : askedId;
+    const hitProj = resolvedProjectId !== void 0 ? conn.projects.find((p) => p.id === resolvedProjectId) : conn.projects.length === 1 ? conn.projects[0] : null;
+    const rateWs = hitProj ? [hitProj.workspace_id] : [...new Set(conn.projects.map((p) => p.workspace_id))];
+    const wsList = rateWs.length ? rateWs : [conn.workspace_id ?? `wsp_${conn.owner_principal_id}`];
+    rateBudget = Math.max(...await Promise.all(wsList.map((w) => agentRate(env, w, isWrite))));
+    await rateLimit(env, `${isWrite ? "w" : "r"}:oauth:${conn.id}`, rateBudget);
   } catch (e) {
     if (!(e instanceof HttpError) || e.status !== 429) throw e;
     return ftRateLimited(msg, tool, !!tool?.write, e, reply, rateBudget);
@@ -140,7 +149,7 @@ async function dispatchMcp(req, env, ctx, trace) {
           protocolVersion: HANDSHAKE.includes(want) ? want : HANDSHAKE[0],
           capabilities: { tools: { listChanged: false } }, serverInfo
         }),
-        instructions: (conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. list_projects shows the connected projects, all in one workspace; this connection cannot reach other workspaces, so never claim to; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made. In Markdown, a ```mermaid fenced block is shown to readers as a diagram (Mermaid syntax; the source stays readable if it fails).") + (gsInit ? " Getting started: " + gsInit : "")
+        instructions: (conn.file_access === 1 ? FT_INSTRUCTIONS : "Agent Library: Markdown documents in owner-approved projects. list_projects shows the connected projects (each with its workspace/project path); this connection can only reach projects its owner shared, never others; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made. In Markdown, a ```mermaid fenced block is shown to readers as a diagram (Mermaid syntax; the source stays readable if it fails).") + (gsInit ? " Getting started: " + gsInit : "")
       }));
     }
     case "ping":
@@ -170,7 +179,8 @@ async function dispatchMcp(req, env, ctx, trace) {
       // A project may be named by its address (<handle>/<slug>) as well as its id.
       // Links back to the owner repeat the reference as it was sent (manageAccessUrl), not the id it names.
       const askedRef = args.project_id, askedRefs = args.project_ids;
-      if (typeof args.project_id === "string" && args.project_id.includes("/")) args.project_id = await resolveProjectRef(env, args.project_id);
+      if (resolvedProjectId !== void 0) args.project_id = resolvedProjectId;
+      else if (typeof args.project_id === "string" && args.project_id.includes("/")) args.project_id = await resolveProjectRef(env, args.project_id);
       if (Array.isArray(args.project_ids) && args.project_ids.length <= 20) args.project_ids = await Promise.all(args.project_ids.map((x) => resolveProjectRef(env, x)));
       const connIds = conn.projects.map((p) => p.id);
       if (tool.name === "list_projects") {
@@ -243,7 +253,7 @@ RT_MAXB = { type: "integer", minimum: 4096, maximum: 524288, description: "Upper
 RW = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 RWD = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 TOOLS = [
-  { name: "connection_info", title: "Check connection access", description: "Show which connection this is and which projects it can currently read or edit. Reads no documents and changes nothing. A connection covers one workspace only. The connection ID matches the one listed under Connections in Agent Library.", inputSchema: S({}, []), annotations: RO, write: false },
+  { name: "connection_info", title: "Check connection access", description: "Show which connection this is and which projects it can currently read or edit. Reads no documents and changes nothing. The connection ID matches the one listed under Connections in Agent Library.", inputSchema: S({}, []), annotations: RO, write: false },
   ...tplTools(true),
   ...fdTools(true),
   ...rvTools(true, () => ({ ttlMs: FT_DOWNLOAD_TTL_MS, inlineBytes: FT_INLINE_IMAGE_BYTES, base64: ftBase64, blocksKey: FT_BLOCKS })),
@@ -252,7 +262,7 @@ TOOLS = [
   {
     name: "list_projects",
     title: "List projects",
-    description: "List the projects this connection can access, with whether each allows editing. A connection covers exactly one workspace and only the projects its owner shared; it cannot see or switch to any other workspace, project or account.",
+    description: "List the projects this connection can access, with whether each allows editing. A connection can only see projects its owner shared; it cannot see or switch to any unshared project or another account.",
     inputSchema: S({}, []),
     annotations: RO,
     write: false,
@@ -728,7 +738,7 @@ function ftToolsFor(env, conn) {
   }
   return out2;
 }
-var FT_INSTRUCTIONS = "Agent Library: documents (Markdown, HTML, JSON, CSV) and files (images, PDFs, video) in owner-approved projects. list_projects shows the connected projects, all in one workspace; this connection cannot reach other workspaces, so never claim to; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. read_file returns images inline and a short-lived download_url for any file. Large text (up to 10 MiB) goes through upload_begin, an HTTP PUT of the raw UTF-8 bytes to put_url, then upload_finish. Binary files use the same flow, or binary-only upload_file for up to 2 MiB inline. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made. In Markdown, a ```mermaid fenced block is shown to readers as a diagram (Mermaid syntax; the source stays readable if it fails).";
+var FT_INSTRUCTIONS = "Agent Library: documents (Markdown, HTML, JSON, CSV) and files (images, PDFs, video) in owner-approved projects. list_projects shows the connected projects (each with its workspace/project path); this connection can only reach projects its owner shared, never others; project_id is needed when more than one is connected. Saves need the expected_revision that was read and a fresh idempotency_key. read_file returns images inline and a short-lived download_url for any file. Large text (up to 10 MiB) goes through upload_begin, an HTTP PUT of the raw UTF-8 bytes to put_url, then upload_finish. Binary files use the same flow, or binary-only upload_file for up to 2 MiB inline. Every change is kept as a version the owner reviews in History; a change_note field holds one line on why the change was made. In Markdown, a ```mermaid fenced block is shown to readers as a diagram (Mermaid syntax; the source stays readable if it fails).";
 // GET/HEAD /files/d/<token> (download one revision) and PUT /files/u/<token> (bytes of one upload), on the MCP host.
 async function handleFileTransfer(req, env, url) {
   const requestId = randomId("req", 9);

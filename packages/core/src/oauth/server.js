@@ -12,7 +12,7 @@ import { TURNSTILE_ORIGIN, requireHuman, turnstileSiteKey } from "../identity/tu
 import { PASSWORD_MIN, checkPasswordHold, limitPassword, passwordFailure, readCredentials, retryPasswordRotation } from "../identity/password.js";
 import { clearSignupCookie, signupLinkLanded, signupRoute, startSignup } from "../identity/signup-wait.js";
 import { ALMOST_DONE, finishTokenHashLink, tokenHashLink } from "../identity/email-link.js";
-import { limitGuard } from "../limits.js";
+import { limitGuard, oauthInWorkspaceSql, usageSql, workspaceLimits } from "../limits.js";
 import { HttpError } from "../util.js";
 import { __name } from "../runtime.js";
 import { FOLDERS_PER_PROJECT, FOLDER_ROOM_SQL, folderName } from "../service.js";
@@ -309,7 +309,8 @@ async function liveConnection(env, id) {
   const row = await env.DB.prepare("SELECT * FROM oauth_connections WHERE id = ?").bind(id).first();
   if (!row || row.revoked_at !== null || row.expires_at <= nowMs()) return null;
   const ps = await env.DB.prepare(
-    `SELECT p.id, p.title, cp.can_write AND ${memberRoleSql("p.id", "member")} AS can_write,
+    `SELECT p.id, p.title, COALESCE(p.workspace_id, 'wsp_' || p.owner_id) AS workspace_id,
+       cp.can_write AND ${memberRoleSql("p.id", "member")} AS can_write,
        cp.can_write AND ${memberRoleSql("p.id", "member", "?", true)} AND NOT ${memberRoleSql("p.id", "member")} AS read_only
      FROM oauth_connection_projects cp JOIN projects p ON p.id = cp.project_id
      WHERE cp.connection_id = ? AND ${memberRoleSql("p.id", "viewer")} ORDER BY p.created_at LIMIT ${MAX_CONN_PROJECTS}`
@@ -501,8 +502,7 @@ function cxGrantPage(d, email, projects, prev, consent, values = null, error = "
   const pick = (name, fallback) => values ? String(values.get(name) ?? fallback) : fallback;
   const dupe = cxDupes(projects);
   const row = (p) => `<li class="proj"><span class="pname">${esc(p.title)}${dupe(p) ? ` <small>${esc(p.id)}</small>` : ""}${p.can_write === false ? ` <span class="ro-badge">View only</span>` : ""}</span>${cxSeg(`access:${p.id}`, `Access to ${p.title}`, pick(`access:${p.id}`, values ? "none" : was.get(p.id) ?? "none"), true, p.can_write === false)}</li>`;
-  // Projects grouped by workspace (one connection covers one workspace; the server enforces it). A single
-  // workspace renders exactly as before.
+  // Projects grouped by workspace (a connection may span multiple workspaces). A single workspace renders as before.
   const groups = [];
   for (const p of projects) { const g = groups.find((x) => x.id === (p.workspace_id ?? "")); if (g) g.items.push(p); else groups.push({ id: p.workspace_id ?? "", name: p.workspace_name, items: [p] }); }
   // One group per workspace, each with its own heading, whenever any shared workspace is involved.
@@ -514,26 +514,23 @@ function cxGrantPage(d, email, projects, prev, consent, values = null, error = "
   const rows = projects.length ? (named
     ? groups.map((g, i) => `<div class="wsg" role="group" aria-labelledby="wsh-${i}"><div class="wsrow"><h3 class="wsh" id="wsh-${i}">${esc(g.name ?? "Personal")}</h3>${bulk(g, i)}</div><ul class="list">${g.items.map(row).join("")}</ul></div>`).join("")
     : `<div class="wsrow" id="wsh-0">${bulk(groups[0], 0)}</div><ul class="list">${projects.map(row).join("")}</ul>`) + consentProjectsNote(projects) : "";
-  // New projects: by default they go in the workspace of the picked projects (else Personal); any other active
-  // workspace where the signer is an admin can be chosen, including ones without projects yet.
+  // New projects: any active workspace where the signer is an admin can be chosen, including ones without projects yet.
+  // Default explicitly to Personal (first in adminWorkspaces) so multi-workspace picks never silently target Personal.
   const admin = projects.adminWorkspaces ?? [];
-  const wsPick = admin.length > 1 ? `<label class="field"><span>New projects go in</span><select name="new_workspace"><option value="">Same as picked projects (else Personal)</option>${admin.map((w) => `<option value="${esc(w.id)}"${pick("new_workspace", "") === w.id ? " selected" : ""}>${esc(w.name ?? "Personal")}</option>`).join("")}</select></label>${admin.truncated ? '<p class="fine">Showing the first 50 workspaces.</p>' : ""}` : "";
+  const defaultNewWs = admin[0]?.id ?? "";
+  const wsPick = admin.length > 1
+    ? `<label class="field"><span>New projects go in</span><select name="new_workspace">${admin.map((w) => `<option value="${esc(w.id)}"${pick("new_workspace", defaultNewWs) === w.id ? " selected" : ""}>${esc(w.name ?? "Personal")}</option>`).join("")}</select></label>${admin.truncated ? '<p class="fine">Showing the first 50 workspaces.</p>' : ""}`
+    : (admin.length === 1 && named ? `<p class="fine">New projects are created in ${esc(admin[0].name ?? "Personal")}.</p>` : "");
   // Rows reveal one at a time: every filled row stays visible, plus exactly one empty row (CSS). With no projects yet,
   // the first row is filled in with the neutral starter name (docs/onboarding.md), which the person can change.
   const fresh = Array.from({ length: NEW_PROJECT_SLOTS }, (_, k) => {
     const sfx = k === 0 ? "" : `_${k + 1}`;
     return `<div class="newp"><input type="text" name="new_title${sfx}" maxlength="200" pattern=".*\\S.*" value="${esc(pick(`new_title${sfx}`, k === 0 && !rows ? "Agent Artifacts" : ""))}" placeholder="${rows ? "New project (optional)" : "Project name"}" aria-label="New project ${k + 1} name">${cxSeg(`new_access${sfx}`, `Access to new project ${k + 1}`, pick(`new_access${sfx}`, "read"), false)}</div>`;
   }).join("");
-  // The owner's name for the connection (the app's own name is only a suggestion), and where it lives when no project is picked.
+  // The owner's name for the connection (the app's own name is only a suggestion).
   const nameValue = pick("label", (prev?.label ?? d.clientName).slice(0, CONNECTION_NAME_MAX));
   const nameField = `<section class="sec"><h2>Name</h2><label class="field"><span>Name in Agent Library</span><input type="text" name="label" required maxlength="${CONNECTION_NAME_MAX}" pattern=".*\\S.*" value="${esc(nameValue)}" autocomplete="off"></label>
 <p class="note">The app reports itself as \u201C${esc(d.clientName)}\u201D. That name comes from the app, not from Agent Library.</p></section>`;
-  const homes = projects.memberWorkspaces ?? [];
-  // Default to Personal unless it is empty and another workspace has projects (an empty home is rarely what was meant).
-  const hasProjects = (w) => projects.some((p) => p.workspace_id === w.id);
-  const homeDefault = (homes.find((w) => w.personal && hasProjects(w)) ?? homes.find(hasProjects) ?? homes.find((w) => w.personal) ?? homes[0])?.id ?? "";
-  const homePick = homes.length > 1 ? `<label class="field"><span>Workspace for this connection</span><select name="connect_workspace">${homes.map((w) => `<option value="${esc(w.id)}"${pick("connect_workspace", homeDefault) === w.id ? " selected" : ""}>${esc(w.name ?? "Personal")}</option>`).join("")}</select></label>
-<p class="note">Used when you pick no projects now. If you pick projects, the connection belongs to their workspace.</p>${homes.truncated ? '<p class="fine">Showing the first 50 workspaces.</p>' : ""}` : "";
   const welcome = prev && !values ? `<div class="callout info">${cxIcon("redo")}<div><strong>Welcome back.</strong> Your earlier connection${prev.label ? ` \u201C${esc(prev.label)}\u201D` : ""} (${esc(cxDate(prev.created_at))}) ${prev.projects.length ? "has its name and access already picked" : "has its name already filled in"}. Adjust anything below.</div></div>` : "";
   const replaceOn = values ? values.get("replace") === prev?.id : true;
   const replace = prev ? `<label class="check"><input type="checkbox" name="replace" value="${esc(prev.id)}"${replaceOn ? " checked" : ""}><span><strong>Replace the earlier connection</strong><small>Its old sign-in stops working as soon as you click Connect, so you don't end up with duplicates.</small></span></label>` : "";
@@ -542,7 +539,7 @@ function cxGrantPage(d, email, projects, prev, consent, values = null, error = "
 ${clientFacts(d)}${welcome}${cxErr(error)}
 <form method="post" action="/authorize" class="grant"><input type="hidden" name="handle" value="${esc(consent.handle)}"><input type="hidden" name="step" value="grant">${CX_ENTER}
 ${nameField}
-<section class="sec"><h2>Projects</h2><p class="note">Optional. You can connect now and share projects later in Connections.</p>${groups.length > 1 ? `<p class="fine one-ws">Pick projects from one workspace. To share another workspace, connect again.</p>` : ""}${homePick}${rows}
+<section class="sec"><h2>Projects</h2><p class="note">Optional. You can connect now and share projects later in Connections.</p>${rows}
 <h3 class="sub">${cxIcon("plus")}${rows ? "Or create a project" : "Create a project to share"}</h3>${wsPick}${fresh}</section>
 ${replace}
 <p class="fine"><strong>Read</strong>: view documents and files (images, PDFs, videos) and their history, and download files. <strong>Edit</strong>: also create and change documents, and upload new files and new versions of files. Comments, trash and settings are never shared.</p>
@@ -871,15 +868,14 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
     // A fixable mistake re-renders the page with the owner's choices kept: the consent handle is still unused, and
     // the browser's Back button can't help (the sign-in callback that rendered the page is single-use).
     const retry = (msg) => sess.view ? cxGrantPage(sess.view.d, sess.view.email, owned.results, sess.view.prev, { handle, headers: new Headers() }, form, msg, 400) : errorPage(msg);
-    // "Set all" in one workspace: show the form again with that choice applied. Choosing Read or Edit clears the other
-    // workspaces (one connection covers one workspace); Edit is Read where your role is read-only. Nothing is granted yet.
+    // "Set all" in one workspace: show the form again with that choice applied, keeping other workspaces' choices
+    // intact. Edit falls back to Read where your role is read-only. Nothing is granted yet.
     const bulk = /^(none|read|write):(.+)$/.exec(String(form.get("bulk") ?? ""));
     if (bulk && sess.view) {
       const values = new FormData();
       for (const [k, v] of form) if (k !== "bulk" && k !== "decision") values.append(k, v);
       for (const p of owned.results) {
         if ((p.workspace_id ?? "") === bulk[2]) values.set(`access:${p.id}`, bulk[1] === "write" && !p.can_write ? "read" : bulk[1]);
-        else if (bulk[1] !== "none") values.set(`access:${p.id}`, "none");
       }
       return cxGrantPage(sess.view.d, sess.view.email, owned.results, sess.view.prev, { handle, headers: new Headers() }, values);
     }
@@ -894,18 +890,16 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
       else if (a !== "none") return retry("Unexpected access choice. Pick Off, Read or Edit for each project.");
       if (a === "write" && !p.can_write) return retry(`Your role in \u201C${p.title.slice(0, 60)}\u201D is read-only. Choose Read or Off.`);
     }
-    // One connection covers one workspace. New projects go into that workspace (personal if none was picked).
+    // A connection may span multiple workspaces. New projects go into the chosen new_workspace, else the sole picked
+    // workspace if the signer can create projects there, else Personal (so a non-admin member of a shared workspace
+    // doesn't hit a dead end when Personal is their only admin workspace).
     const wsIds = [...new Set(chosen.map((c) => c.workspace_id))];
-    if (wsIds.length > 1) return retry("Pick projects from one workspace. Connect again for another workspace.");
     const pickedWs = String(form.get("new_workspace") ?? "");
-    if (wsIds.length && pickedWs && pickedWs !== wsIds[0] && [...Array(NEW_PROJECT_SLOTS).keys()].some((i) => String(form.get(`new_title${i ? `_${i + 1}` : ""}`) ?? "").trim()))
-      return retry("New projects must go in the same workspace as the projects you picked.");
-    // No project picked: the connection lives in the workspace chosen for it (default Personal), which must be one the
-    // signer belongs to as at least a member. Picking only new projects uses the new-project workspace as before.
     const homeWs = String(form.get("connect_workspace") ?? "");
     const newTitled = [...Array(NEW_PROJECT_SLOTS).keys()].some((i) => String(form.get(`new_title${i ? `_${i + 1}` : ""}`) ?? "").trim());
     if (!wsIds.length && !newTitled && homeWs && !owned.results.memberWorkspaces.some((w) => w.id === homeWs)) return retry("Pick a workspace you belong to for this connection.");
-    const connWs = wsIds[0] ?? (newTitled ? (pickedWs || personalWorkspaceId(sess.principal_id)) : (homeWs || pickedWs || personalWorkspaceId(sess.principal_id)));
+    const canAdminSoleWs = wsIds.length === 1 && owned.results.adminWorkspaces.some((w) => w.id === wsIds[0]);
+    const newWs = pickedWs || (canAdminSoleWs ? wsIds[0] : personalWorkspaceId(sess.principal_id));
     const seenTitles = /* @__PURE__ */ new Set();
     for (let i = 1; i <= NEW_PROJECT_SLOTS; i++) {
       const sfx = i === 1 ? "" : `_${i}`;
@@ -916,19 +910,21 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
       if (newAccess !== "read" && newAccess !== "write") return retry(`Choose Read or Edit for new project \u201C${newTitle.slice(0, 60)}\u201D.`);
       if (seenTitles.has(newTitle.toLowerCase())) return retry(`\u201C${newTitle.slice(0, 60)}\u201D is listed twice. Remove the duplicate.`);
       seenTitles.add(newTitle.toLowerCase());
-      chosen.push({ id: randomId("prj"), write: newAccess === "write", isNew: newTitle, workspace_id: connWs });
+      chosen.push({ id: randomId("prj"), write: newAccess === "write", isNew: newTitle, workspace_id: newWs });
     }
-    // No projects is fine: the connection is made now and the owner shares projects later in Connections. The workspace
-    // still has to be one the signer belongs to (a member may connect an agent; the agents limit applies below).
+    const touchedWs = [...new Set(chosen.map((c) => c.workspace_id))];
+    // Home workspace: the sole workspace if all projects share one, otherwise Personal (or legacy connect_workspace when empty).
+    const connWs = touchedWs.length === 1 ? touchedWs[0] : (touchedWs.length === 0 && homeWs ? homeWs : personalWorkspaceId(sess.principal_id));
+    // No projects is fine: the connection is made now and the owner shares projects later in Connections.
     const homeGuard = chosen.length ? { sql: "1", params: [] } : { sql: workspaceRoleSql("?", "member"), params: [sess.principal_id, connWs] };
     if (!chosen.length && !await env.DB.prepare(`SELECT ${homeGuard.sql} AS ok`).bind(...homeGuard.params).first("ok"))
       return retry("You can't connect an app to that workspace. Choose a workspace you belong to.");
     if (chosen.some((c) => c.isNew)) {
       // Admin of an ACTIVE workspace (checked again inside the INSERT below).
-      const ok = await env.DB.prepare(`SELECT ${workspaceRoleSql("?", "admin")} AS ok`).bind(sess.principal_id, connWs).first("ok");
+      const ok = await env.DB.prepare(`SELECT ${workspaceRoleSql("?", "admin")} AS ok`).bind(sess.principal_id, newWs).first("ok");
       if (!ok) return retry("Only workspace admins can create projects here. Pick existing projects.");
     }
-    const wsOwner = await env.DB.prepare("SELECT created_by FROM workspaces WHERE id = ?").bind(connWs).first("created_by");
+    const newWsOwner = chosen.some((c) => c.isNew) ? await env.DB.prepare("SELECT created_by FROM workspaces WHERE id = ?").bind(newWs).first("created_by") : null;
     if (chosen.length > MAX_CONN_PROJECTS) return retry(`Pick at most ${MAX_CONN_PROJECTS} projects.`);
     const anyWrite = chosen.some((c) => c.write);
     // Always read, write and offline: the connection's can_write and each project's can_write are the real gate, so
@@ -940,28 +936,55 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
     let replaced = null;
     if (replaceId) {
       if (replaceId !== sess.replace_candidate) return retry("That earlier connection can't be replaced.");
-      replaced = await env.DB.prepare("SELECT id, project_id, COALESCE(workspace_id, 'wsp_' || owner_principal_id) AS ws FROM oauth_connections WHERE id = ? AND owner_principal_id = ? AND revoked_at IS NULL").bind(replaceId, sess.principal_id).first();
+      replaced = await env.DB.prepare("SELECT id, project_id, expires_at, COALESCE(workspace_id, 'wsp_' || owner_principal_id) AS ws FROM oauth_connections WHERE id = ? AND owner_principal_id = ? AND revoked_at IS NULL").bind(replaceId, sess.principal_id).first();
       // Audit the revoke in every project it covered, like revoking from settings shows per project.
-      if (replaced) replaced.projects = (await env.DB.prepare("SELECT project_id FROM oauth_connection_projects WHERE connection_id = ?").bind(replaced.id).all()).results.map((r) => r.project_id);
+      if (replaced) {
+        const rps = (await env.DB.prepare("SELECT cp.project_id, p.deleted_at IS NULL AS live, COALESCE(p.workspace_id, 'wsp_' || p.owner_id) AS ws FROM oauth_connection_projects cp JOIN projects p ON p.id = cp.project_id WHERE cp.connection_id = ?").bind(replaced.id).all()).results;
+        replaced.projects = rps.map((r) => r.project_id);
+        const liveWs = rps.filter((r) => r.live).map((r) => r.ws);
+        replaced.workspaces = new Set(liveWs.length ? liveWs : [replaced.ws]);
+      }
       if (!replaced) return errorPage("That earlier connection was already replaced, perhaps in another tab. Start connecting again from the app.");
     }
-    // Workspace limits (Phase 4), checked before the consent is used up so the person can go back and fix it. The
-    // same conditions are repeated inside the inserts below, so a concurrent request can't slip past.
+    // Workspace limits (Phase 4), checked for every workspace touched before consent is used up so the person can go
+    // back and fix it. The same conditions are repeated inside the batch below, so a concurrent request can't slip past.
     const newProjects = chosen.filter((c) => c.isNew).length;
-    // Replacing a connection in the same workspace frees its slot in the same batch; one in another workspace doesn't.
-    const swap = !!replaced && replaced.ws === connWs;
-    const agentGuard = swap ? { sql: "1", params: [], limits: {} } : await limitGuard(env, connWs, { agents: 1 });
-    const projGuard = newProjects ? await limitGuard(env, connWs, { projects: 1 }) : null;
-    const preGuard = await limitGuard(env, connWs, swap ? { projects: newProjects } : { agents: 1, projects: newProjects });
-    if (preGuard.sql !== "1" && !await env.DB.prepare(`SELECT ${preGuard.sql} AS ok`).bind(...preGuard.params).first("ok"))
-      return retry(newProjects && preGuard.limits.projects !== undefined ? "This workspace can't take more projects or connected apps on its plan. Pick existing projects, or disconnect an app you no longer use (Connections), then try again." : "This workspace has reached its limit of connected apps and API keys. Disconnect one you no longer use (Connections), then try again.");
+    const limitWs = touchedWs.length ? touchedWs : [connWs];
+    const projGuard = newProjects ? await limitGuard(env, newWs, { projects: 1 }) : null;
+    const now = nowMs();
+    for (const w of limitWs) {
+      const swap = !!replaced && replaced.expires_at > now && replaced.workspaces.has(w);
+      const addNew = w === newWs ? newProjects : 0;
+      const preGuard = await limitGuard(env, w, { ...swap ? {} : { agents: 1 }, ...addNew ? { projects: addNew } : {} });
+      if (preGuard.sql !== "1" && !await env.DB.prepare(`SELECT ${preGuard.sql} AS ok`).bind(...preGuard.params).first("ok"))
+        return retry(addNew && preGuard.limits.projects !== undefined ? "This workspace can't take more projects or connected apps on its plan. Pick existing projects, or disconnect an app you no longer use (Connections), then try again." : "This workspace has reached its limit of connected apps and API keys. Disconnect one you no longer use (Connections), then try again.");
+    }
+    // Transactional agent limit guards run BEFORE `claim` so a genuine same-workspace replacement (where `replaced` is
+    // still live, unexpired, and counted in `w`) is allowed even after a plan downgrade, while any newly-entered
+    // workspace (or non-swap) enforces `usage + 1 <= limit`.
+    const preAgentGuards = [];
+    for (const w of limitWs) {
+      const lim = await workspaceLimits(env, w);
+      if (lim.agents === undefined) continue;
+      const used = usageSql.agents("?");
+      const nUsed = (used.match(/\?/g) ?? []).length;
+      if (replaced) {
+        const inWs = oauthInWorkspaceSql("c_r", "?");
+        const nIn = (inWs.match(/\?/g) ?? []).length;
+        preAgentGuards.push(env.DB.prepare(
+          `SELECT json('!') WHERE NOT (EXISTS (SELECT 1 FROM oauth_connections c_r WHERE c_r.id = ? AND c_r.owner_principal_id = ? AND c_r.revoked_at IS NULL AND c_r.expires_at > ? AND ${inWs}) OR ${used} + 1 <= ?)`
+        ).bind(replaced.id, sess.principal_id, now, ...Array(nIn).fill(w), ...Array(nUsed).fill(w), lim.agents));
+      } else {
+        preAgentGuards.push(env.DB.prepare(`SELECT json('!') WHERE NOT (${used} + 1 <= ?)`).bind(...Array(nUsed).fill(w), lim.agents));
+      }
+    }
     const approved = await oauth.approveConsent(req, handle, { scope });
     await env.OAUTH_KV.delete(`consentctx:${await sha(handle)}`);
     const ar = approved.request;
     const client = await oauth.lookupClient(ar.clientId);
     const connectionId = randomId("oac", 18);
     const at = nowIso(), rid = randomId("req", 9);
-    const audit2 = /* @__PURE__ */ __name((projectId, action, object, result) => env.DB.prepare("INSERT INTO audits (at, actor_id, project_id, action, object_id, result, request_id, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(at, sess.principal_id, projectId, action, object, result, rid, connWs), "audit");
+    const audit2 = /* @__PURE__ */ __name((projectId, action, object, result, wsId = connWs) => env.DB.prepare("INSERT INTO audits (at, actor_id, project_id, action, object_id, result, request_id, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(at, sess.principal_id, projectId, action, object, result, rid, wsId), "audit");
     // Replacing claims the predecessor first, in the same transaction as the new rows. Revoking before the app
     // redeems its code is deliberate (fails closed): if the app never finishes, the new connection still exists, so
     // connecting again from the same app prefills it and offers to replace it.
@@ -973,28 +996,27 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
       SELECT ?, ?, ?, 'oauth.revoke', ?, 'ok:replaced', ?, (SELECT COALESCE(workspace_id, 'wsp_' || owner_id) FROM projects WHERE id = ?) WHERE changes() = 1`).bind(at, sess.principal_id, pid, replaced.id, rid, pid);
     let res;
     try { res = await env.DB.batch([
+      ...preAgentGuards,
       ...claim ? [claim, ...(replaced.projects.length ? replaced.projects : [replaced.project_id ?? null]).map(auditReplaced)] : [],
       ...chosen.filter((c) => c.isNew).flatMap((c) => [
         // Gated in-statement: if the signer lost admin or the workspace closed since the check, no row is written and
         // the connection rows below fail their project foreign key, so the whole batch rolls back.
-        env.DB.prepare(`INSERT INTO projects (id, owner_id, title, created_at, workspace_id) SELECT ?, ?, ?, ?, ? WHERE ${workspaceRoleSql("?", "admin")} AND ${projGuard.sql}`).bind(c.id, wsOwner ?? sess.principal_id, c.isNew, at, connWs, sess.principal_id, connWs, ...projGuard.params),
-        audit2(c.id, "project.create", c.id, "ok:oauth-consent")
+        env.DB.prepare(`INSERT INTO projects (id, owner_id, title, created_at, workspace_id) SELECT ?, ?, ?, ?, ? WHERE ${workspaceRoleSql("?", "admin")} AND ${projGuard.sql}`).bind(c.id, newWsOwner ?? sess.principal_id, c.isNew, at, c.workspace_id, sess.principal_id, c.workspace_id, ...projGuard.params),
+        audit2(c.id, "project.create", c.id, "ok:oauth-consent", c.workspace_id)
       ]),
       // file_access = 1 only when the page the owner saw offered files (offered: "files", set when it was shown). A page
       // opened before files were offered keeps documents only (migration 0013; build-file-tools-fixes.mjs).
-      // A connection row refused by the limit makes oauth_connection_projects' foreign key fail below, which rolls the
-      // whole batch back (reported like the admin race).
       env.DB.prepare(`INSERT INTO oauth_connections (id, owner_principal_id, project_id, client_id, client_name, redirect_uri, resource, can_read, can_write, file_access, created_at, expires_at, workspace_id, created_by, label)
-        SELECT ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ? WHERE ${agentGuard.sql} AND ${homeGuard.sql}`).bind(connectionId, sess.principal_id, chosen[0]?.id ?? null, ar.clientId, (visibleText(sess.view?.d?.clientName ?? client?.clientName ?? "") || ar.clientId).slice(0, 200), ar.redirectUri, `${origin}/mcp`, anyWrite ? 1 : 0, sess.offered === "files" ? 1 : 0, at, CONNECTION_EXPIRES_AT, connWs, sess.principal_id, label, ...agentGuard.params, ...homeGuard.params),
+        SELECT ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ? WHERE ${homeGuard.sql}`).bind(connectionId, sess.principal_id, chosen[0]?.id ?? null, ar.clientId, (visibleText(sess.view?.d?.clientName ?? client?.clientName ?? "") || ar.clientId).slice(0, 200), ar.redirectUri, `${origin}/mcp`, anyWrite ? 1 : 0, sess.offered === "files" ? 1 : 0, at, CONNECTION_EXPIRES_AT, connWs, sess.principal_id, label, ...homeGuard.params),
       ...chosen.flatMap((c) => [
         env.DB.prepare("INSERT INTO oauth_connection_projects (connection_id, project_id, can_write) VALUES (?, ?, ?)").bind(connectionId, c.id, c.write ? 1 : 0),
-        audit2(c.id, "oauth.connect", connectionId, c.write ? "ok:read+write" : "ok:read")
+        audit2(c.id, "oauth.connect", connectionId, c.write ? "ok:read+write" : "ok:read", c.workspace_id)
       ]),
       // No project rows exist to trip a foreign key, so a connection row refused by its guards (limit, lost membership)
       // fails this statement instead (json() of a malformed value raises), which rolls the whole batch back.
       ...chosen.length ? [] : [
         env.DB.prepare("SELECT json('!') WHERE NOT EXISTS (SELECT 1 FROM oauth_connections WHERE id = ?)").bind(connectionId),
-        audit2(null, "oauth.connect", connectionId, "ok:no-projects")
+        audit2(null, "oauth.connect", connectionId, "ok:no-projects", connWs)
       ]
     ]); } catch (e) {
       // The in-statement admin check lost a race (demoted, or the workspace closed): nothing was written.
@@ -1003,7 +1025,7 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
     }
     // Lost a race with another tab replacing the same connection: withdraw this one before any code is issued, so
     // exactly one live successor remains. (New projects made here stay; they are the owner's and empty.)
-    if (claim && !res[0].meta.changes) {
+    if (claim && !res[preAgentGuards.length].meta.changes) {
       await env.DB.batch([
         env.DB.prepare("UPDATE oauth_connections SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").bind(nowMs(), connectionId),
         audit2(chosen[0]?.id ?? null, "oauth.revoke", connectionId, "ok:lost-replace-race")
@@ -1608,13 +1630,11 @@ form{margin:0}
 .list{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:var(--r3);overflow:hidden}
 .proj{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 8px 8px 14px;border-top:1px solid var(--line);transition:background .15s}
 .proj:first-child{border-top:0}
-.wsg+.wsg{margin-top:14px}.wsh{margin:0;font-size:13px;font-weight:650;letter-spacing:.02em;text-transform:uppercase;color:var(--muted);overflow-wrap:anywhere}
+.wsg+.wsg{margin-top:14px}.sec .note+.wsg,.sec .note+.wsrow{margin-top:10px}.wsh{margin:0;font-size:13px;font-weight:650;letter-spacing:.02em;text-transform:uppercase;color:var(--muted);overflow-wrap:anywhere}
 .wsrow{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:0 0 6px;scroll-margin-top:16px}
 .bulk{display:inline-flex;align-items:center;gap:4px;margin-left:auto;font-size:12.5px;color:var(--muted)}
 .bulk button{min-height:28px;padding:2px 10px;font-size:12.5px}
 .ro-badge{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size:11.5px;font-weight:600;color:var(--muted);background:var(--sunk);vertical-align:1px}
-.grant:has(.wsg .proj input:is([value=read],[value=write]):checked) .wsg:not(:has(.proj input:is([value=read],[value=write]):checked)) .seg{opacity:.6}
-.one-ws{transition:color .15s}.grant:has(.wsg .proj input:is([value=read],[value=write]):checked) .one-ws{color:var(--fg);font-weight:600}
 .sec .field{display:flex;flex-direction:column;gap:6px;margin:10px 0;font-size:14px;font-weight:600}
 .proj:has(input:is([value=read],[value=write]):checked){background:var(--accent-soft)}
 .pname{min-width:0;font-weight:550;overflow-wrap:anywhere}

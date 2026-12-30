@@ -29,7 +29,7 @@ before(async () => {
 });
 after(async () => { await h?.stop(); });
 
-test("consent lists projects from every workspace; one connection covers one workspace", async () => {
+test("consent lists projects from every workspace; one connection can cover multiple workspaces", async () => {
   let page = "";
   agent = await h.connectMcpAgent({ [BOBP]: "write" }, { clientName: "Team agent", onConsent: (html) => { page = html; } });
   assert.match(page, /Bob project/); assert.match(page, /Own project/);
@@ -52,10 +52,31 @@ test("consent lists projects from every workspace; one connection covers one wor
   // (The access link repeats the address the agent sent, and nothing else differs.)
   const sent = (r, ref) => { const t = JSON.stringify(r.data), q = encodeURIComponent(ref); assert.equal(t.split(q).length, 2, "the address appears once, in the link"); return JSON.parse(t.replace(q, "ADDRESS")); };
   assert.equal(outside.isError, true); assert.deepEqual(sent(outside, own), sent(unknown, "nope/nope"));
-  // Mixed workspaces in one connection are refused with a fixable message.
-  await assert.rejects(h.connectMcpAgent({ [BOBP]: "read", [OWN]: "read" }, { clientName: "Mixed" }), /no interstitial redirect/);
-  assert.equal(ok(await owner.req("GET", "/api/access")).connections.some((c) => c.client_name === "Mixed"), false, "nothing created");
-  // Each half alone works, so the refusal above was the workspace rule (not a broken flow).
+  // Mixed workspaces in one connection succeed on consent and work across both workspaces.
+  const ownDoc = ok(await owner.req("POST", `/api/projects/${OWN}/artifacts`, { title: "Private note", body: "personal only" }), 201).artifact_id;
+  const mixed = await h.connectMcpAgent({ [BOBP]: "write", [OWN]: "read" }, { clientName: "Mixed" });
+  const mlp = await mixed.call("list_projects", {});
+  assert.deepEqual(mlp.data.projects.map((p) => [p.id, p.can_write]).sort(), [[BOBP, true], [OWN, false]].sort());
+  assert.equal((await mixed.call("read_artifact", { project_id: BOBP, artifact_id: h.doc })).isError, false);
+  assert.equal((await mixed.call("read_artifact", { project_id: OWN, artifact_id: ownDoc })).isError, false);
+  // Bob (admin of Bob's team) sees the mixed connection with ONLY Bob's team project: Personal is never revealed,
+  // cannot be renamed or globally revoked by Bob, and removing Bob's scope leaves Owner's Personal access intact.
+  const bobView = ok(await bob.req("GET", "/api/access")).connections.find((c) => c.client_name === "Mixed");
+  assert.ok(bobView, "Bob sees the connection because it touches his workspace");
+  assert.deepEqual(bobView.projects.map((p) => p.id), [BOBP], "Personal projects are never leaked to workspace admins");
+  assert.equal(bobView.can_disconnect, false);
+  const bobProjConns = ok(await bob.req("GET", `/api/projects/${BOBP}/connections`)).connections.find((c) => c.id === bobView.id);
+  assert.equal(bobProjConns.project_count, 1, "project_count excludes other workspaces Bob doesn't administer");
+  assert.equal((await bob.req("PATCH", `/api/connections/${bobView.id}`, { label: "Bob hijack" })).status, 403);
+  assert.equal((await bob.req("PUT", `/api/connections/${bobView.id}/projects`, { projects: [{ project_id: OWN, access: "read" }] })).status, 404);
+  const rev = ok(await bob.req("POST", `/api/connections/${bobView.id}/revoke`, {}));
+  assert.deepEqual([rev.scope_removed, rev.connection_revoked], [true, false]);
+  assert.equal((await mixed.call("read_artifact", { project_id: BOBP, artifact_id: h.doc })).isError, true, "Bob's team project removed immediately");
+  assert.equal((await mixed.call("read_artifact", { project_id: OWN, artifact_id: ownDoc })).isError, false, "Owner's Personal project stays working");
+  // Re-add Bob's team project to Mixed for removal test below.
+  ok(await owner.req("PATCH", `/api/connections/${bobView.id}/projects`, { add: [{ project_id: BOBP, access: "read" }] }));
+  h.mixed = mixed; h.ownDoc = ownDoc;
+  // Single-workspace connections still work as before.
   await h.connectMcpAgent({ [OWN]: "read" }, { clientName: "Own only" });
 });
 
@@ -73,6 +94,9 @@ test("demoting the person who connected an agent removes its write access on the
   ok(await bob.req("DELETE", `/api/workspaces/${WS}/members/${ownerId}`));
   const gone = await agent.call("read_artifact", { project_id: BOBP, artifact_id: h.doc });
   assert.equal(gone.isError, true);
+  // On the multi-workspace connection, Bob's team project stops working immediately while Owner's Personal project keeps working.
+  assert.equal((await h.mixed.call("read_artifact", { project_id: BOBP, artifact_id: h.doc })).isError, true);
+  assert.equal((await h.mixed.call("read_artifact", { project_id: OWN, artifact_id: h.ownDoc })).isError, false);
   // Bob, a workspace admin, sees the connection the owner made into his workspace and can revoke it.
   const access = ok(await bob.req("GET", "/api/access")).connections;
   assert.ok(access.some((c) => c.client_name === "Team agent" && c.workspace_id === WS));
@@ -112,8 +136,14 @@ test("consent: a new project goes only into an active workspace where the signer
     await assert.rejects(h.connectMcpAgent({}, { clientName: "Into suspended", extra: { new_workspace: WS, new_title: "Should not exist", new_access: "read" } }), /no interstitial redirect/);
   } finally { sqlRun(`UPDATE workspaces SET status = 'active' WHERE id = '${WS}'`); }
   assert.equal(ok(await bob.req("GET", "/api/projects")).projects.some((p) => p.title === "Should not exist"), false);
-  // A plain member can't pick the workspace either.
+  // A plain member can't explicitly target the shared workspace for a new project.
   ok(await bob.req("PATCH", `/api/workspaces/${WS}/members/${ownerId}`, { role: "member" }));
   await assert.rejects(h.connectMcpAgent({}, { clientName: "Member new", extra: { new_workspace: WS, new_title: "Member made", new_access: "read" } }), /no interstitial redirect/);
   assert.equal(ok(await bob.req("GET", "/api/projects")).projects.some((p) => p.title === "Member made"), false);
+  // Picking a shared project where you're only a member and typing a new project (with no new_workspace picker)
+  // creates the new project in Personal rather than hitting an admin dead end.
+  const memberMulti = await h.connectMcpAgent({ [BOBP]: "read" }, { clientName: "Member multi", extra: { new_title: "Member personal fallback", new_access: "write" } });
+  const fallbackProj = ok(await owner.req("GET", "/api/projects")).projects.find((p) => p.title === "Member personal fallback");
+  assert.ok(fallbackProj && fallbackProj.workspace_id !== WS, "new project fell back to Personal");
+  assert.equal((await memberMulti.call("list_projects", {})).data.projects.length, 2);
 });

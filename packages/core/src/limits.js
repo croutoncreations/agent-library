@@ -133,6 +133,15 @@ const inWs = (wsCol, ownerCol, ws) => `(${wsCol} = ${ws} OR (${wsCol} IS NULL AN
 const PROJECTS_OF = (ws) => `SELECT id FROM projects WHERE ${inWs("workspace_id", "owner_id", ws)}`;
 const LIVE_PROJECTS_OF = (ws) => `${PROJECTS_OF(ws)} AND deleted_at IS NULL`;
 const NOW_MS = "CAST(strftime('%s','now') AS INTEGER) * 1000";
+// Does OAuth connection `alias` count toward workspace `ws`? Yes if it covers any live project in `ws`, or if it has
+// no live projects anywhere and its home workspace is `ws`. Exported so OAuth scope edits and project restore reuse
+// the exact same rule.
+export const oauthLiveInWorkspaceSql = (alias, ws) =>
+  `EXISTS (SELECT 1 FROM oauth_connection_projects cp_a JOIN projects p_a ON p_a.id = cp_a.project_id AND p_a.deleted_at IS NULL WHERE cp_a.connection_id = ${alias}.id AND ${inWs("p_a.workspace_id", "p_a.owner_id", ws)})`;
+export const oauthEmptyInHomeSql = (alias, ws) =>
+  `(${inWs(`${alias}.workspace_id`, `${alias}.owner_principal_id`, ws)} AND NOT EXISTS (SELECT 1 FROM oauth_connection_projects cp_l JOIN projects p_l ON p_l.id = cp_l.project_id AND p_l.deleted_at IS NULL WHERE cp_l.connection_id = ${alias}.id))`;
+export const oauthInWorkspaceSql = (alias, ws) =>
+  `(${oauthLiveInWorkspaceSql(alias, ws)} OR ${oauthEmptyInHomeSql(alias, ws)})`;
 /** Bytes stored: every revision (text and files) plus reservations in flight (uploads). */
 export const usageSql = {
   storage_bytes: (ws) => `((SELECT COALESCE(SUM(size), 0) FROM revisions WHERE project_id IN (${PROJECTS_OF(ws)}))
@@ -145,8 +154,9 @@ export const usageSql = {
   // Accepted members only; live pending invitations are their own limit.
   members: (ws) => `(SELECT COUNT(*) FROM workspace_members WHERE workspace_id = ${ws})`,
   pending_invites: (ws) => `(SELECT COUNT(*) FROM workspace_invites WHERE workspace_id = ${ws} AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ${NOW_MS})`,
-  // Live OAuth connections, API keys, publishing apps and (legacy) project grant tokens.
-  agents: (ws) => `((SELECT COUNT(*) FROM oauth_connections c WHERE ${inWs("c.workspace_id", "c.owner_principal_id", ws)} AND c.revoked_at IS NULL AND c.expires_at > ${NOW_MS})
+  // Live OAuth connections (per workspace they cover, or home workspace when empty), API keys, publishing apps and
+  // (legacy) project grant tokens.
+  agents: (ws) => `((SELECT COUNT(*) FROM oauth_connections c WHERE c.revoked_at IS NULL AND c.expires_at > ${NOW_MS} AND ${oauthInWorkspaceSql("c", ws)})
     + (SELECT COUNT(*) FROM api_credentials k WHERE ${inWs("k.workspace_id", "k.owner_principal_id", ws)} AND k.revoked_at IS NULL AND k.expires_at > ${NOW_MS})
     + (SELECT COUNT(*) FROM publishers p WHERE ${inWs("p.workspace_id", "p.owner_principal_id", ws)} AND p.revoked_at IS NULL)
     + (SELECT COUNT(*) FROM grants g WHERE g.project_id IN (${LIVE_PROJECTS_OF(ws)}) AND g.revoked_at IS NULL AND g.expires_at > ${NOW_MS}))`,
