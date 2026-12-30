@@ -3079,8 +3079,8 @@ async function uploadFile(pid, file, target, keys, status) {
   return f;
 }
 
-// CSV / JSON files are text artifacts: they are created and replaced through the artifacts API (validated by the
-// server: RFC 4180 CSV / JSON, UTF-8, max 10 MiB), not through the binary upload path.
+// CSV / JSON / Markdown / HTML files are text artifacts: they are created and replaced through the artifacts API
+// (validated by the server, UTF-8, max 10 MiB), not stored as binary blobs.
 var BINARY_ACCEPT = ".png,.jpg,.jpeg,.webp,.gif,.pdf,.mp4,.webm,image/png,image/jpeg,image/webp,image/gif,application/pdf,video/mp4,video/webm";
 var DATA_ACCEPT = { csv: ".csv,text/csv", json: ".json,application/json" };
 var DATA_MAX_BYTES = 10485760;
@@ -3094,22 +3094,28 @@ function dataKindOf(file) {
   if (/\.json$/.test(n) || file.type === "application/json") return "json";
   return null;
 }
-// UTF-8 text of a data file, exactly as stored except a leading byte order mark (spreadsheet apps add one to "CSV
+function docKindOf(file) {
+  var n = (file.name || "").toLowerCase();
+  if (/\.(md|markdown)$/.test(n) || file.type === "text/markdown") return "markdown";
+  if (/\.html?$/.test(n) || file.type === "text/html") return "html";
+  return null;
+}
+// UTF-8 text of a text file, exactly as stored except a leading byte order mark (spreadsheet apps add one to "CSV
 // UTF-8" exports; it is an encoding marker, not content, and the server rejects it). Invalid UTF-8 is refused.
 // Problems found in the browser before anything is sent: shown as-is, with no "retry" hint.
 function localUploadError(text) { var e = new Error(text); e.local = true; return e; }
-async function readDataText(file) {
-  if (file.size > DATA_MAX_BYTES + 3) throw localUploadError(file.name + " is " + fmtBytes(file.size) + "; CSV and JSON files can be up to 10 MB");
+async function readUtf8Upload(file, label) {
+  if (file.size > DATA_MAX_BYTES + 3) throw localUploadError(file.name + " is " + fmtBytes(file.size) + "; " + label + " files can be up to 10 MB");
   var text;
   try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer()); }
-  catch (e) { throw localUploadError(file.name + " isn't UTF-8 text. Save it as UTF-8 (e.g. \u201CCSV UTF-8\u201D) and try again"); }
+  catch (e) { throw localUploadError(file.name + " isn't UTF-8 text. Save it as UTF-8" + (label === "CSV and JSON" ? " (e.g. \u201CCSV UTF-8\u201D)" : "") + " and try again"); }
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  if (utf8Len(text) > DATA_MAX_BYTES) throw localUploadError(file.name + " is " + fmtBytes(utf8Len(text)) + "; CSV and JSON files can be up to 10 MB");
+  if (utf8Len(text) > DATA_MAX_BYTES) throw localUploadError(file.name + " is " + fmtBytes(utf8Len(text)) + "; " + label + " files can be up to 10 MB");
   return text;
 }
 async function uploadDataFile(pid, file, kind, target, keys, status) {
   status("Reading " + file.name + "…");
-  var text = await readDataText(file);
+  var text = await readUtf8Upload(file, "CSV and JSON");
   // Same checks as the preview (and the server), so a bad file is explained before anything is sent.
   try { if (kind === "csv") csvParse(text); else JSON.parse(text); }
   catch (e) { throw localUploadError(file.name + ": " + (kind === "csv" ? e.message : jsonErrorText(e, text)) + ". Fix the file and upload it again"); }
@@ -3126,7 +3132,43 @@ async function uploadDataFile(pid, file, kind, target, keys, status) {
     ? await api("PUT", base + "/" + enc(target.artifact_id), { expected_revision: target.expected_revision, content: text }, { key: keys.begin })
     : await api("POST", base, { kind: kind, title: target.title || file.name, folder_id: target.folder_id, content: text }, { key: keys.begin });
   keys.fp = null;
-  return { artifact_id: r.artifact_id || target.artifact_id, revision: r.revision, size: utf8Len(text) };
+  return { artifact_id: r.artifact_id || target.artifact_id, revision: r.revision, size: utf8Len(text), kind: kind };
+}
+async function uploadDocFile(pid, file, kind, target, keys, status) {
+  status("Reading " + file.name + "…");
+  var text = await readUtf8Upload(file, "Markdown and HTML");
+  var bytes = new TextEncoder().encode(text);
+  var sha = hex(await crypto.subtle.digest("SHA-256", bytes));
+  var fp = [file.name, file.size, file.lastModified, sha, kind, target.artifact_id || "", target.expected_revision || "", target.title || ""].join("|");
+  if (keys.fp !== fp) { keys.fp = fp; keys.begin = uuid(); keys.finish = uuid(); }
+  if (utf8Len(JSON.stringify(text)) <= 11526144) {
+    var base = "/api/projects/" + enc(pid) + "/artifacts";
+    status("Saving…");
+    var r = target.artifact_id
+      ? await api("PUT", base + "/" + enc(target.artifact_id), { expected_revision: target.expected_revision, body: text }, { key: keys.begin })
+      : await api("POST", base, { kind: kind, title: target.title || file.name, folder_id: target.folder_id, body: text }, { key: keys.begin });
+    keys.fp = null;
+    return { artifact_id: r.artifact_id || target.artifact_id, revision: r.revision, size: bytes.byteLength, kind: kind };
+  }
+  // Large document whose JSON-escaped body would exceed the 11 MiB JSON request limit: send raw UTF-8 through uploads.
+  var mime = kind === "html" ? "text/html" : "text/markdown";
+  var begin = target.artifact_id
+    ? { artifact_id: target.artifact_id, expected_revision: target.expected_revision, mime: mime, size: bytes.byteLength, sha256: sha }
+    : { title: target.title || file.name, folder_id: target.folder_id, mime: mime, size: bytes.byteLength, sha256: sha };
+  status("Starting upload (" + fmtBytes(bytes.byteLength) + ")…");
+  var b = await api("POST", "/api/projects/" + enc(pid) + "/uploads", begin, { key: keys.begin });
+  status("Sending bytes…");
+  try {
+    var put = await api("PUT", b.put_url, bytes, { raw: true, headers: { "content-type": "application/octet-stream" } });
+    if (!put.matches_declared) throw new Error("Server received bytes that do not match the declared size/hash");
+  } catch (e) {
+    if (e && e.code === "integrity_mismatch") keys.fp = null;
+    if (!(e && e.status === 409 && e.code === "upload_not_writable")) throw e;
+  }
+  status("Verifying and publishing…");
+  var f = await api("POST", "/api/projects/" + enc(pid) + "/uploads/" + enc(b.upload_id) + "/finish", {}, { key: keys.finish });
+  keys.fp = null;
+  return { artifact_id: f.artifact_id || target.artifact_id, revision: f.revision, size: f.size != null ? f.size : bytes.byteLength, kind: kind };
 }
 // CSV / JSON files (and their spreadsheet-safe download) need the server's App Connect feature
 // (APP_CONNECT_ENABLED). The browser has no flag for it, so it asks the API: listing by kind is an App Connect
@@ -3140,49 +3182,265 @@ function dataFilesEnabled(pid) {
     .then(function () { dataFilesOn = true; return true; }, function (e) { if (e.status === 404 || e.status === 400) return false; delete dataFilesP[pid]; return null; });
   return dataFilesP[pid];
 }
-// accept: "all" (new items: any file; media, PDF, CSV and JSON are previewed, anything else is kept as a download),
+function hasFileDrag(dt) {
+  if (!dt || !dt.types) return false;
+  for (var i = 0; i < dt.types.length; i++) if (dt.types[i] === "Files") return true;
+  return false;
+}
+function extractDropped(dt) {
+  var files = [], dirs = [];
+  if (dt && dt.items && dt.items.length) {
+    for (var i = 0; i < dt.items.length; i++) {
+      var it = dt.items[i];
+      if (it.kind !== "file") continue;
+      var entry = typeof it.webkitGetAsEntry === "function" ? it.webkitGetAsEntry() : null;
+      if (entry && entry.isDirectory) { dirs.push(entry.name || "Folder"); continue; }
+      var f = it.getAsFile();
+      if (f) files.push(f);
+    }
+  } else if (dt && dt.files) {
+    for (var j = 0; j < dt.files.length; j++) files.push(dt.files[j]);
+  }
+  return { files: files, dirs: dirs };
+}
+// accept: "all" (new items: any file; Markdown, HTML, media, PDF, CSV and JSON are recognized, anything else is kept as a download),
 // "binary" (replace a media/PDF file), "csv" or "json" (replace a data file). A new upload has no type filter: the server
 // accepts any file (other types are stored as application/octet-stream, download-only), and on phones an accept list
 // hides every other file from the picker.
 function uploadForm(pid, target, onDone, accept, folderId) {
   accept = accept || "binary";
+  var multi = !target && accept === "all";
   var msg = h("p", { class: "msg", role: "status" });
-  var file = h("input", { type: "file", "aria-label": "File to upload", accept: accept === "all" ? null : accept === "binary" ? BINARY_ACCEPT : DATA_ACCEPT[accept] });
+  var file = h("input", { type: "file", multiple: multi ? true : null, "aria-label": "File to upload", accept: accept === "all" ? null : accept === "binary" ? BINARY_ACCEPT : DATA_ACCEPT[accept] });
   var title = target ? null : h("input", { type: "text", placeholder: "Title (defaults to file name)", "aria-label": "Title", maxLength: 200 });
   var btn = h("button", { type: "submit" }, target ? "Upload new version" : "Upload");
-  var keys = {}, dataOff = false;
-  if (accept === "all") dataFilesEnabled(pid).then(function (on) { if (on === false) dataOff = true; });
-  var form = h("form", { class: "row", onsubmit: async function (e) {
-    e.preventDefault();
-    var f = file.files && file.files[0];
-    if (!f) { showMsg(msg, "Choose a file first."); return; }
-    btn.disabled = true;
-    try {
-      var t = target ? target() : { title: title.value.trim() || f.name, folder_id: folderId || undefined };
-      var dk = dataKindOf(f), status = function (s) { showMsg(msg, s, true); };
-      if (accept === "binary" && dk) throw localUploadError("This is a " + dk.toUpperCase() + " file; upload it as a new item instead");
-      if (dk && dataOff) throw localUploadError("CSV and JSON files aren't enabled on this installation (App Connect is off)");
-      if ((accept === "csv" || accept === "json") && dk !== accept) throw localUploadError("Choose a " + accept.toUpperCase() + " file to replace this one");
-      var r = dk ? await uploadDataFile(pid, f, dk, t, keys, status) : await uploadFile(pid, f, t, keys, status);
-      showMsg(msg, "Uploaded revision " + r.revision + " (" + fmtBytes(r.size) + ").", true);
-      file.value = ""; if (title) title.value = "";
-      if (onDone) onDone(r);
-    } catch (err) {
-      if (err.code === "revision_conflict") {
-        showMsg(msg, "This file changed since you opened it (now at rev " + (((err.data || {}).error || {}).current_revision || "?") + "). ", false, true);
-        if (onDone) msg.append(h("button", { type: "button", class: "secondary", onclick: function () { showMsg(msg, ""); onDone(null); } }, "Reload"));
-      }
-      else if (err.local) showMsg(msg, err.message + ".", false, true);
-      // The server refused this content (invalid, too deep, too large): retrying the same file can't help.
-      else if (err.status === 413 || err.status === 422) { if (err.code === "idempotency_key_reused") keys.fp = null; showErr(msg, err); }
-      else {
-        if (err.code === "idempotency_key_reused") keys.fp = null; // a different file under a reused key: next try gets a new key
-        showErr(msg, err); msg.append(h("span", { text: " - press Upload again to retry." }));
+  var dataEnabledP = accept === "all" ? dataFilesEnabled(pid) : Promise.resolve(true);
+  var singleKeys = {}, queue = [], running = false, destroyed = false, showQueue = false;
+  S.cleanups.push(function () { destroyed = true; });
+  function syncTitleField() {
+    if (!title) return;
+    var many = file.files && file.files.length > 1;
+    title.disabled = running || !!many;
+    title.placeholder = many ? "Multiple files keep their file names" : "Title (defaults to file name)";
+  }
+  if (title) file.addEventListener("change", syncTitleField);
+
+  var queueBar = h("div", { class: "upload-queue-bar row", hidden: true });
+  var queueList = h("ul", { class: "upload-queue", hidden: true, "aria-label": "Upload progress" });
+
+  function itemKindLabel(item) {
+    if (item.result && item.result.kind) return kindLabel({ kind: item.result.kind });
+    var mime = guessMime(item.file);
+    return kindLabel({ kind: "binary", mime: mime });
+  }
+  function isRetryable(err) {
+    if (!err || err.local) return false;
+    if (err.code === "revision_conflict") return false;
+    if (err.status === 413 || err.status === 422 || err.status === 403 || err.status === 415) return false;
+    return true;
+  }
+  function formatQueueErr(err) {
+    if (!err) return "Upload failed.";
+    if (err.local) return err.message + ".";
+    return (err.message || "Upload failed") + (err.status ? " (" + err.status + ")" : "");
+  }
+  function renderRow(item) {
+    if (!item.row) return;
+    var nameNode = item.state === "done" && item.result && item.result.artifact_id && !target
+      ? h("a", { href: "#/p/" + enc(pid) + "/a/" + enc(item.result.artifact_id), text: item.title || item.name })
+      : h("span", { class: "uq-name", text: item.title || item.name });
+    var subText = item.state === "uploading" ? item.stepText
+      : item.state === "done" ? itemKindLabel(item) + " · " + fmtBytes(item.result && item.result.size != null ? item.result.size : item.size)
+      : item.state === "failed" ? item.errorText
+      : fmtBytes(item.size);
+    var badgeClass = item.state === "done" ? "badge active"
+      : item.state === "failed" ? "badge badb"
+      : item.state === "uploading" ? "badge accent"
+      : "badge";
+    var badgeText = item.state === "done" ? "Uploaded"
+      : item.state === "failed" ? "Failed"
+      : item.state === "uploading" ? "Uploading"
+      : "Queued";
+    var retryBtn = item.state === "failed" && item.retryable && !running
+      ? h("button", { type: "button", class: "secondary uq-retry", onclick: function () { item.state = "queued"; item.error = null; item.errorText = ""; item.stepText = "Queued"; renderRow(item); drainQueue(); } }, "Retry")
+      : null;
+    item.row.className = "uq-item uq-" + item.state;
+    item.row.replaceChildren(
+      h("div", { class: "grow" }, nameNode, h("span", { class: "meta" + (item.state === "failed" ? " uq-err" : ""), text: subText })),
+      retryBtn,
+      h("span", { class: badgeClass, text: badgeText })
+    );
+  }
+  function renderQueueChrome() {
+    queueList.hidden = !showQueue || !queue.length;
+    if (!showQueue || !queue.length || running) { queueBar.hidden = true; return; }
+    var retryable = queue.filter(function (it) { return it.state === "failed" && it.retryable; }).length;
+    queueBar.replaceChildren();
+    if (retryable > 0) queueBar.append(h("button", { type: "button", class: "secondary", onclick: function () {
+      queue.forEach(function (it) { if (it.state === "failed" && it.retryable) { it.state = "queued"; it.error = null; it.errorText = ""; it.stepText = "Queued"; renderRow(it); } });
+      drainQueue();
+    } }, icon("refresh"), "Retry failed (" + retryable + ")"));
+    queueBar.append(h("button", { type: "button", class: "ghost", onclick: function () {
+      queue = []; showQueue = false; queueList.replaceChildren(); queueList.hidden = true; queueBar.hidden = true; showMsg(msg, "");
+    } }, "Clear"));
+    queueBar.hidden = false;
+  }
+  async function uploadOne(item, statusFn) {
+    var f = item.file;
+    var t = target ? target() : { title: item.title || f.name, folder_id: folderId || undefined };
+    var dk = dataKindOf(f), docKind = docKindOf(f);
+    if (accept === "binary" && dk) throw localUploadError("This is a " + dk.toUpperCase() + " file; upload it as a new item instead");
+    if (accept === "binary" && docKind) throw localUploadError("This is " + (docKind === "html" ? "an HTML" : "a Markdown") + " file; upload it as a new item instead");
+    if (dk && (await dataEnabledP) === false) throw localUploadError("CSV and JSON files aren't enabled on this installation (App Connect is off)");
+    if ((accept === "csv" || accept === "json") && dk !== accept) throw localUploadError("Choose a " + accept.toUpperCase() + " file to replace this one");
+    if (dk) return await uploadDataFile(pid, f, dk, t, item.keys, statusFn);
+    if (docKind) return await uploadDocFile(pid, f, docKind, t, item.keys, statusFn);
+    var r = await uploadFile(pid, f, t, item.keys, statusFn);
+    return Object.assign({ kind: "binary" }, r);
+  }
+  async function drainQueue() {
+    if (running) return;
+    running = true;
+    btn.disabled = true; file.disabled = true; syncTitleField();
+    queueBar.hidden = true;
+    var batchSucceeded = 0, lastResult = null;
+    var authLost = false;
+    while (!destroyed) {
+      var nextIdx = -1;
+      for (var i = 0; i < queue.length; i++) if (queue[i].state === "queued") { nextIdx = i; break; }
+      if (nextIdx < 0) break;
+      var item = queue[nextIdx];
+      item.state = "uploading";
+      item.stepText = "Starting…";
+      renderRow(item);
+      var statusFn = function (s) {
+        if (destroyed) return;
+        item.stepText = s;
+        if (showQueue) {
+          showMsg(msg, "Uploading " + (nextIdx + 1) + " of " + queue.length + ": " + item.name + " — " + s, true);
+          renderRow(item);
+        } else {
+          showMsg(msg, s, true);
+        }
+      };
+      try {
+        var r = await uploadOne(item, statusFn);
+        if (destroyed) break;
+        item.state = "done";
+        item.result = r;
+        item.error = null;
+        item.errorText = "";
+        item.retryable = false;
+        batchSucceeded++;
+        lastResult = r;
+        renderRow(item);
+      } catch (err) {
+        if (destroyed) break;
+        if (err && (err.code === "idempotency_key_reused" || err.code === "integrity_mismatch")) item.keys.fp = null;
+        item.state = "failed";
+        item.error = err;
+        item.retryable = isRetryable(err);
+        item.errorText = formatQueueErr(err);
+        renderRow(item);
+        if (err && err.status === 401) { authLost = true; break; }
       }
     }
-    btn.disabled = false;
+    if (destroyed) return;
+    running = false;
+    btn.disabled = false; file.disabled = false;
+    if (!showQueue && queue.length === 1) {
+      var only = queue[0];
+      if (only.state === "done") {
+        showMsg(msg, "Uploaded revision " + only.result.revision + " (" + fmtBytes(only.result.size) + ").", true);
+        file.value = ""; if (title) title.value = "";
+        if (onDone) onDone(only.result);
+      } else if (only.error) {
+        var err = only.error;
+        if (err.code === "revision_conflict") {
+          showMsg(msg, "This file changed since you opened it (now at rev " + (((err.data || {}).error || {}).current_revision || "?") + "). ", false, true);
+          if (onDone) msg.append(h("button", { type: "button", class: "secondary", onclick: function () { showMsg(msg, ""); onDone(null); } }, "Reload"));
+        } else if (err.local) showMsg(msg, err.message + ".", false, true);
+        else if (err.status === 413 || err.status === 422) showErr(msg, err);
+        else { showErr(msg, err); msg.append(h("span", { text: " - press Upload again to retry." })); }
+      }
+      syncTitleField();
+      return;
+    }
+    var doneCount = 0, failCount = 0;
+    queue.forEach(function (it) { if (it.state === "done") doneCount++; else if (it.state === "failed") failCount++; renderRow(it); });
+    if (batchSucceeded > 0) {
+      file.value = ""; if (title) title.value = "";
+      if (onDone) onDone(lastResult);
+    }
+    if (!authLost) {
+      if (failCount === 0 && doneCount > 0) showMsg(msg, "Uploaded " + doneCount + " " + (doneCount === 1 ? "file" : "files") + ".", true);
+      else if (doneCount > 0 && failCount > 0) showMsg(msg, "Uploaded " + doneCount + " of " + queue.length + " files; " + failCount + " failed.", false, true);
+      else if (failCount === 1 && queue.length === 1) showMsg(msg, queue[0].name + ": " + queue[0].errorText, false, true);
+      else if (failCount > 0) showMsg(msg, "All " + failCount + " files failed to upload.", false, true);
+    }
+    syncTitleField();
+    renderQueueChrome();
+  }
+  function enqueueFiles(rawFiles, customTitle, rejectedDirs, fromDrop) {
+    var files = [];
+    for (var i = 0; i < (rawFiles ? rawFiles.length : 0); i++) files.push(rawFiles[i]);
+    var dirs = rejectedDirs || [];
+    if (!files.length && !dirs.length) return;
+    var singleForm = !fromDrop && !running && files.length === 1 && dirs.length === 0;
+    if (!running) {
+      queue = [];
+      queueList.replaceChildren();
+      showQueue = !singleForm;
+    } else {
+      showQueue = true;
+      queue.forEach(function (it) { if (!it.row) { it.row = h("li"); queueList.append(it.row); renderRow(it); } });
+    }
+    dirs.forEach(function (dname) {
+      var item = { name: dname, title: dname, size: 0, file: null, keys: {}, state: "failed", stepText: "", result: null, error: localUploadError("Folders can't be uploaded directly; open the folder and select its files"), errorText: "Folders can't be uploaded directly; open the folder and select its files.", retryable: false, row: h("li") };
+      queue.push(item);
+      queueList.append(item.row);
+      renderRow(item);
+    });
+    files.forEach(function (f) {
+      var useTitle = files.length === 1 && customTitle ? customTitle : f.name;
+      var item = { name: f.name, title: useTitle, size: f.size || 0, file: f, keys: singleForm ? singleKeys : {}, state: "queued", stepText: "Queued", result: null, error: null, errorText: "", retryable: false, row: showQueue ? h("li") : null };
+      queue.push(item);
+      if (item.row) { queueList.append(item.row); renderRow(item); }
+    });
+    queueList.hidden = !showQueue || !queue.length;
+    drainQueue();
+  }
+  var form = h("form", { class: "row", onsubmit: function (e) {
+    e.preventDefault();
+    var fs = file.files;
+    if (!fs || !fs.length) { showMsg(msg, "Choose a file first."); return; }
+    enqueueFiles(fs, title && fs.length === 1 ? title.value.trim() : "", [], false);
   } }, file, title, btn);
-  return h("div", null, form, msg);
+  var dropZone = null;
+  if (multi) {
+    dropZone = h("div", { class: "upload-drop" }, icon("upload"), h("span", { text: "Drop files here to upload, or choose files below" }));
+    dropZone.addEventListener("dragover", function (e) {
+      if (!hasFileDrag(e.dataTransfer)) return;
+      e.preventDefault(); e.stopPropagation();
+      e.dataTransfer.dropEffect = "copy";
+      dropZone.classList.add("over");
+    });
+    dropZone.addEventListener("dragleave", function (e) {
+      if (e.relatedTarget && dropZone.contains(e.relatedTarget)) return;
+      dropZone.classList.remove("over");
+    });
+    dropZone.addEventListener("drop", function (e) {
+      if (!hasFileDrag(e.dataTransfer)) return;
+      e.preventDefault(); e.stopPropagation();
+      dropZone.classList.remove("over");
+      var ex = extractDropped(e.dataTransfer);
+      enqueueFiles(ex.files, null, ex.dirs, true);
+    });
+  }
+  var wrap = h("div", { class: "upload-wrap" }, dropZone, form, msg, queueBar, queueList);
+  wrap.enqueueFiles = enqueueFiles;
+  wrap.isBusy = function () { return running; };
+  return wrap;
 }
 
 function kindLabel(a) {
@@ -3341,7 +3599,7 @@ async function viewList(pid, trash, fid) {
     // The file size limit is the workspace plan's (usage endpoint: file_bytes); without it, no number.
     var upHelp = h("p", { class: "muted small" }), fileMax = null, dataOn = true;
     function drawUpHelp() {
-      upHelp.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM), PDF or other files" + (fileMax ? ", up to " + fmtBytes(fileMax).replace(".0 ", " ") : "") + ". Other file types are kept as downloads (not previewed)" + (dataOn ? ". CSV or JSON data files (UTF-8), up to 10 MB." : ", except CSV and JSON files, which aren't enabled on this installation.");
+      upHelp.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM), PDF or other files" + (fileMax ? ", up to " + fmtBytes(fileMax).replace(".0 ", " ") : "") + ". Markdown (.md) and HTML (.html) files (UTF-8, up to 10 MB) open as documents. Other file types are kept as downloads (not previewed)" + (dataOn ? ". CSV or JSON data files (UTF-8), up to 10 MB. You can select or drop multiple files at once." : ", except CSV and JSON files, which aren't enabled on this installation. You can select or drop multiple files at once.");
     }
     drawUpHelp();
     dataFilesEnabled(pid).then(function (on) { if (on === false) { dataOn = false; drawUpHelp(); } });
@@ -3351,7 +3609,61 @@ async function viewList(pid, trash, fid) {
       if (upWs) return api("GET", "/api/workspaces/" + enc(upWs) + "/usage", undefined, { noAuthRedirect: true })
         .then(function (u) { fileMax = u && u.file_bytes && u.file_bytes.limit; drawUpHelp(); });
     }).catch(function () {});
-    var upload = h("div", { class: "card", hidden: true }, upHelp, uploadForm(pid, null, function () { load(true); }, "all", fid));
+    var uploadBox = uploadForm(pid, null, function () { load(true); }, "all", fid);
+    var upload = h("div", { class: "card", hidden: true }, upHelp, uploadBox);
+    var dropBanner = h("div", { class: "drop-banner", hidden: true }, icon("upload"), h("span", { text: "Drop files to upload here" }));
+    var dropAllowed = true, dragDepth = 0, folderDisplayName = null;
+    function syncDropLabel() {
+      var dest = folderDisplayName || projectTitles[pid] || "this project";
+      dropBanner.lastChild.textContent = "Drop files to upload to " + dest;
+    }
+    function setDropActive(on) {
+      syncDropLabel();
+      dropBanner.hidden = !on;
+      app.classList.toggle("drop-active", !!on);
+    }
+    function onDragEnter(e) {
+      if (!dropAllowed || !canWrite(pid) || !hasFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      if (++dragDepth === 1) setDropActive(true);
+    }
+    function onDragOver(e) {
+      if (!dropAllowed || !canWrite(pid) || !hasFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    }
+    function onDragLeave(e) {
+      if (!dragDepth) return;
+      if (--dragDepth <= 0) { dragDepth = 0; setDropActive(false); }
+    }
+    function onDrop(e) {
+      if (!dropAllowed || !canWrite(pid) || !hasFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      dragDepth = 0; setDropActive(false);
+      var ex = extractDropped(e.dataTransfer);
+      if (!ex.files.length && !ex.dirs.length) return;
+      newDoc.hidden = true; newDocBtn.setAttribute("aria-expanded", "false");
+      upload.hidden = false; uploadBtn.setAttribute("aria-expanded", "true");
+      uploadBox.enqueueFiles(ex.files, null, ex.dirs, true);
+    }
+    function resetDrag() { dragDepth = 0; setDropActive(false); }
+    app.addEventListener("dragenter", onDragEnter);
+    app.addEventListener("dragover", onDragOver);
+    app.addEventListener("dragleave", onDragLeave);
+    app.addEventListener("drop", resetDrag, true);
+    app.addEventListener("drop", onDrop);
+    window.addEventListener("dragend", resetDrag);
+    window.addEventListener("blur", resetDrag);
+    S.cleanups.push(function () {
+      app.removeEventListener("dragenter", onDragEnter);
+      app.removeEventListener("dragover", onDragOver);
+      app.removeEventListener("dragleave", onDragLeave);
+      app.removeEventListener("drop", resetDrag, true);
+      app.removeEventListener("drop", onDrop);
+      window.removeEventListener("dragend", resetDrag);
+      window.removeEventListener("blur", resetDrag);
+      app.classList.remove("drop-active");
+    });
     var keepBtn = h("button", { type: "button", class: "ghost", title: "Save every document and file in this project on this device, and keep them up to date" }, icon("offline"), "Keep offline");
     OFF.get("projects", pid).then(function (p) { if (p) { keepBtn.classList.add("on"); keepBtn.lastChild.textContent = "Kept offline"; } }).catch(function () {});
     keepBtn.addEventListener("click", async function () {
@@ -3376,13 +3688,14 @@ async function viewList(pid, trash, fid) {
     newDocBtn = h("button", { type: "button", "aria-expanded": "false", onclick: function () { upload.hidden = true; uploadBtn.setAttribute("aria-expanded", "false"); newDoc.hidden = !newDoc.hidden; newDocBtn.setAttribute("aria-expanded", String(!newDoc.hidden)); if (!newDoc.hidden) dtitle.focus(); } }, icon("plus"), "New document");
     uploadBtn = h("button", { type: "button", class: "secondary", "aria-expanded": "false", onclick: function () { newDoc.hidden = true; newDocBtn.setAttribute("aria-expanded", "false"); upload.hidden = !upload.hidden; uploadBtn.setAttribute("aria-expanded", String(!upload.hidden)); } }, icon("upload"), "Upload file");
     actions = [newDocBtn, uploadBtn, keepBtn];
-    panel = [newDoc, upload];
+    panel = [dropBanner, newDoc, upload];
   }
   // Viewers: no create/upload controls. Known from the cached project list, or applied once it arrives.
   var knownAccess = projectAccess[pid];
-  if (knownAccess && !knownAccess.can_write) { actions = null; panel = viewOnlyNote(pid); }
+  if (knownAccess && !knownAccess.can_write) { if (typeof dropAllowed !== "undefined") dropAllowed = false; actions = null; panel = viewOnlyNote(pid); }
   else if (!knownAccess) ensureProjectAccess(pid).then(function (acc) {
     if (!acc || acc.can_write || !app.contains(titleH1)) return;
+    if (typeof dropAllowed !== "undefined") dropAllowed = false;
     app.querySelectorAll("[data-write]").forEach(function (el) { el.remove(); });
     (actions || []).forEach(function (b) { b.remove(); }); (Array.isArray(panel) ? panel : []).forEach(function (el) { el.remove(); });
     var ph = app.querySelector(".page-head"); if (ph) ph.after(viewOnlyNote(pid));
@@ -3406,7 +3719,7 @@ async function viewList(pid, trash, fid) {
   shell(projCrumbs(pid, trash ? [{ t: "Trash" }] : []),
     pageHead(titleH1, { eyebrow: trash || fid ? (projectTitles[pid] || "Project") : "Project", actions: actions }),
     addr, panel, fd ? fd.el : null, h("div", { class: "toolbar" }, projectTabs(pid, trash ? "trash" : "list"), h("label", { class: "search" }, icon("search"), q)), msg, list, empty, more);
-  if (fid) { addr = null; fdLoad(pid).then(function (all) { var f = all.filter(function (x) { return x.id === fid; })[0]; if (f) { titleH1.textContent = f.name; delete titleH1.dataset.projectTitle; } }, function () {}); }
+  if (fid) { addr = null; fdLoad(pid).then(function (all) { var f = all.filter(function (x) { return x.id === fid; })[0]; if (f) { folderDisplayName = f.name; titleH1.textContent = f.name; delete titleH1.dataset.projectTitle; } }, function () {}); }
   ensureProjectTitle(pid).then(function () { if (addr) showAddr(); });
   if (resumePending && resumePending.hash === location.hash && resumePending.q) q.value = resumePending.q;
   load(true);
