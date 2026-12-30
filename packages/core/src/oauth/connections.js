@@ -129,9 +129,11 @@ async function listAccess(ctx) {
 }
 async function removeAdminScope(ctx, connectionId, onlyProjectId = null) {
   const env = ctx.env, me2 = ctx.principal.id;
+  // Include deleted-but-unpurged projects in the admin's workspaces so restoring a project later never brings back
+  // access for a connection the admin already removed from their workspace.
   const rows = (await env.DB.prepare(
     `SELECT cp.project_id, ${projectWorkspaceSql("p")} AS workspace_id
-     FROM oauth_connection_projects cp JOIN projects p ON p.id = cp.project_id AND p.deleted_at IS NULL
+     FROM oauth_connection_projects cp JOIN projects p ON p.id = cp.project_id
      WHERE cp.connection_id = ?${onlyProjectId ? " AND cp.project_id = ?" : ""} AND ${workspaceRoleSql(projectWorkspaceSql("p"), "admin", "?", true)}`
   ).bind(connectionId, ...onlyProjectId ? [onlyProjectId] : [], me2).all()).results;
   if (!rows.length) throw new HttpError(404, "not_found", "Active connection not found");

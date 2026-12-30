@@ -284,14 +284,20 @@ test("scope edit allows the creator's other workspaces and refuses unreachable p
   assert.equal(sql(`SELECT can_write FROM oauth_connections WHERE id = '${c.id}'`)[0].can_write, 0, "can_write recomputed after admin removed last managed project");
   assert.equal((await read(agent, BOBP, BOBDOC)).isError, true);
   assert.equal((await read(agent, A, DOCA)).isError, false);
-  // Re-add BOBP + grant review, then remove via POST /revoke { scope: "workspace" }: review_grant is also cleared,
-  // and even if Owner removes A first, scope: "workspace" NEVER widens into a full connection revoke.
-  ok(await putProjects(c.id, [{ project_id: A, access: "read" }, { project_id: BOBP, access: "read" }]));
+  // Re-add BOBP + bobP2, delete bobP2 (Recently deleted), grant review, then remove via POST /revoke { scope: "workspace" }:
+  // both live AND deleted projects in Bob's workspace (and their review_grants) are scrubbed, so restoring bobP2
+  // later never brings back Owner's agent access, while Owner's Personal project A stays intact.
+  ok(await putProjects(c.id, [{ project_id: A, access: "read" }, { project_id: BOBP, access: "read" }, { project_id: bobP2, access: "read_write" }]));
   ok(await bob.req("PUT", "/api/review-grants", { path_kind: "oauth", path_id: c.id, project_id: BOBP, can_review: true }));
+  ok(await bob.req("PUT", "/api/review-grants", { path_kind: "oauth", path_id: c.id, project_id: bobP2, can_review: true }));
+  ok(await bob.req("DELETE", `/api/projects/${bobP2}`, { confirm_title: "Bob project 2" }));
   const revScoped = ok(await bob.req("POST", `/api/connections/${c.id}/revoke`, { scope: "workspace" }));
   assert.equal(revScoped.scope_removed, true);
   assert.equal(revScoped.connection_revoked, false);
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM review_grants WHERE path_kind = 'oauth' AND path_id = '${c.id}' AND project_id = '${BOBP}'`)[0].n, 0, "removeAdminScope cleared review_grant");
+  assert.equal(sql(`SELECT COUNT(*) AS n FROM review_grants WHERE path_kind = 'oauth' AND path_id = '${c.id}' AND project_id IN ('${BOBP}','${bobP2}')`)[0].n, 0, "removeAdminScope cleared live and deleted review_grants");
+  assert.equal(sql(`SELECT COUNT(*) AS n FROM oauth_connection_projects WHERE connection_id = '${c.id}' AND project_id = '${bobP2}'`)[0].n, 0, "removeAdminScope scrubbed deleted project row too");
+  ok(await bob.req("POST", `/api/projects/${bobP2}/restore`, {}));
+  assert.equal((await read(agent, bobP2, "art_nonexistent")).data?.error?.message, "Project not found in this connection");
   assert.equal((await read(agent, A, DOCA)).isError, false);
   // A viewer of another workspace who happens to administer Bob's team cannot list Owner's connection on that project.
   const otherWs = ok(await owner.req("POST", "/api/workspaces", { name: "Owner shared" }), 201).id;
