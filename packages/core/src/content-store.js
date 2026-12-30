@@ -131,6 +131,19 @@ export async function writeBlobBytes(env, { key, bytes }) {
 }
 
 /**
+ * Copy a stored binary object to a new project-owned key by streaming R2 -> R2 without buffering in Worker memory.
+ * Verifies byte length and SHA-256 on write. Throws 500 blob_missing if the source object is missing.
+ */
+export async function copyBlob(env, srcKey, destKey, { size, sha256, contentType }) {
+  const stream = await readBlob(env, srcKey);
+  const written = await putBlobStream(env, destKey, stream, size, { sha256, httpMetadata: { contentType } });
+  if (written.size !== size || (written.sha256 !== null && written.sha256 !== sha256)) {
+    throw new HttpError(500, "blob_corrupt", "Copied blob size or checksum mismatch");
+  }
+  return written;
+}
+
+/**
  * A string as the database stores it: each lone surrogate becomes U+FFFD. Probed on local workerd D1: the id
  * "x\ud800" is stored as hex 78EFBFBD, and a second id "x\udc00" then fails UNIQUE on the primary key (node:sqlite
  * stores it the same way). Two such ids are one stored value, so they collide as the database's keys collide.

@@ -40,6 +40,7 @@ import { IMAGE_TYPES, VIDEO_TYPES, addComment, appConnectEnabled, chQuery, clean
 import { APP_CSS, APP_HTML, APP_JS } from "./ui.js";
 import { applyReviewSettings, getReviewSettings, listProposals, listReviewGrants, readProposal, reviewProposal, reviewQueue, reviewRevision, serveProposalContent, setReviewGrant, setReviewMode, setReviewSettings, withdrawProposal } from "./review/service.js";
 import { serveContent, uploadBegin, uploadFinish, uploadPut } from "./uploads.js";
+import { transferArtifact } from "./transfer.js";
 import { addFavorite, listFavorites, removeFavorite } from "./favorites/service.js";
 import { HttpError, errorBody, errorLogFields, idemKey, json, nowIso, nowMs, randomId, readTextCapped, sha256Hex, str } from "./util.js";
 import { fdDelete, fdUpdate } from "./folders.js";
@@ -459,6 +460,7 @@ function legalLinks(env) {
     if (sub === "meta-history" && m === "GET") return json(await metaHistory(ctx, pid, aid, false, url.searchParams.get("cursor") ?? void 0));
     if (sub === "meta-restore" && m === "POST") return out(await restoreMetadata(ctx, pid, aid, await body(req), key()));
     if (sub === "restore" && m === "POST") return out(await restoreRevision(ctx, pid, aid, await body(req), key()));
+    if (sub === "transfer" && m === "POST") return out(await transferArtifact(ctx, pid, aid, await body(req), key()));
     if (sub === "review-mode" && rest.length === 3 && m === "PUT") return json(await setReviewMode(ctx, pid, aid, await body(req)));
     if (sub === "revisions" && rest.length === 5 && rest[4] === "review" && m === "POST") return out(await reviewRevision(ctx, pid, aid, Number(rest[3]), await body(req), key()));
     if (sub === "comments" && m === "GET") return json(await listComments(ctx, pid, aid, url.searchParams.get("cursor") ?? void 0));

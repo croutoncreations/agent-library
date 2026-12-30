@@ -4579,6 +4579,162 @@ async function viewArtifact(pid, aid, initialTab) {
   fillMeta();
   var rvUi = rvDocumentUi(A, pid, aid, details, reloadMeta);
 
+  // Cross-project & cross-workspace move / copy (default: latest version only; collapsed Advanced for full history).
+  function transferArtifactUi() {
+    var canMove = function () { return !A.readOnly && !A.meta.publisher; };
+    var summary = h("summary", { text: canMove() ? "Move or copy to another project" : "Copy to another project" });
+    var modeMove = h("input", { type: "radio", name: "xfer-mode-" + (++tabSeq), value: "move", checked: canMove() });
+    var modeCopy = h("input", { type: "radio", name: modeMove.name, value: "copy", checked: !canMove() });
+    var modeRow = h("div", { class: "row xfer-modes", role: "radiogroup", "aria-label": "Transfer action" },
+      h("label", null, modeMove, "Move"),
+      h("label", null, modeCopy, "Copy"));
+    var modeNote = h("p", { class: "muted small" });
+    var destSel = h("select", { "aria-label": "Destination project" });
+    var folderSel = h("select", { "aria-label": "Destination folder" }, h("option", { value: "", text: "Project root" }));
+    var titleIn = h("input", { type: "text", maxLength: 200, "aria-label": "Destination title", value: A.meta.title });
+    var incHist = h("input", { type: "checkbox" });
+    var histNote = h("p", { class: "muted small" });
+    var adv = h("details", { class: "xfer-adv" },
+      h("summary", { text: "Advanced" }),
+      h("label", { class: "xfer-check" }, incHist, "Include full version history"),
+      histNote);
+    var submitBtn = h("button", { type: "submit" }, canMove() ? "Move" : "Copy");
+    var tmsg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
+    var loaded = false, loadingProjects = false, projects = [], wsNames = {}, folderSeq = 0, busy = false, attempt = null;
+
+    function curMode() { return canMove() && modeMove.checked ? "move" : "copy"; }
+    function syncLabels() {
+      var allowMove = canMove();
+      summary.textContent = allowMove ? "Move or copy to another project" : "Copy to another project";
+      modeRow.hidden = !allowMove;
+      if (!allowMove) { modeMove.checked = false; modeCopy.checked = true; }
+      var m = curMode();
+      modeNote.textContent = m === "move"
+        ? "Creates a copy in the destination project and moves the original here to Trash."
+        : "Creates an independent copy in the destination project.";
+      histNote.textContent = "By default, only the latest version (v" + A.rev + ") is included. Including full history copies all versions and counts each toward the destination workspace's storage limit.";
+      submitBtn.textContent = m === "move" ? "Move" : "Copy";
+    }
+    function refillProjects() {
+      var m = curMode(), prev = destSel.value;
+      var eligible = projects.filter(function (p) { return p.can_write && (m === "copy" || p.id !== pid); });
+      destSel.replaceChildren();
+      if (!eligible.length) {
+        destSel.append(h("option", { value: "", text: m === "move" ? "No other writable projects available" : "No writable projects available" }));
+        destSel.disabled = true; folderSel.disabled = true; submitBtn.disabled = true;
+        return;
+      }
+      var groups = [], byWs = {};
+      eligible.forEach(function (p) {
+        var wsKey = p.workspace_id || "personal";
+        if (!byWs[wsKey]) {
+          var label = wsNames[wsKey] || (p.personal ? "Personal" : "Workspace");
+          byWs[wsKey] = h("optgroup", { label: label });
+          groups.push(byWs[wsKey]);
+        }
+        byWs[wsKey].append(h("option", { value: p.id, text: p.title + (p.id === pid ? " (this project)" : "") }));
+      });
+      groups.forEach(function (g) { destSel.append(g); });
+      destSel.disabled = false; folderSel.disabled = false; submitBtn.disabled = busy;
+      if (prev && eligible.some(function (p) { return p.id === prev; })) destSel.value = prev;
+      loadDestFolders();
+    }
+    async function loadDestFolders() {
+      var dpid = destSel.value;
+      var my = ++folderSeq;
+      folderSel.replaceChildren(h("option", { value: "", text: "Project root" }));
+      if (!dpid) return;
+      try {
+        var r = await api("GET", "/api/projects/" + enc(dpid) + "/folders");
+        if (my !== folderSeq || !A.alive) return;
+        (r.folders || []).forEach(function (f) {
+          folderSel.append(h("option", { value: f.id, text: f.path || f.name }));
+        });
+      } catch (e) {}
+    }
+    async function loadProjects() {
+      if (loaded || loadingProjects) return;
+      loadingProjects = true;
+      destSel.replaceChildren(h("option", { value: "", text: "Loading projects…" }));
+      destSel.disabled = true; submitBtn.disabled = true;
+      try {
+        var both = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/workspaces", undefined, { noAuthRedirect: true }).catch(function () { return { workspaces: [] }; })]);
+        if (!A.alive) return;
+        projects = both[0].projects || [];
+        wsNames = {};
+        (both[1].workspaces || []).forEach(function (w) { wsNames[w.id] = w.personal ? "Personal" : w.name; });
+        noteProjects(projects);
+        loaded = true;
+        refillProjects();
+      } catch (err) {
+        if (!A.alive) return;
+        showErr(tmsg, err);
+      } finally { loadingProjects = false; }
+    }
+    modeMove.addEventListener("change", function () { syncLabels(); if (loaded) refillProjects(); });
+    modeCopy.addEventListener("change", function () { syncLabels(); if (loaded) refillProjects(); });
+    destSel.addEventListener("change", loadDestFolders);
+    var form = h("form", { class: "xfer-form", onsubmit: async function (e) {
+      e.preventDefault();
+      if (busy || !destSel.value) return;
+      var m = curMode(), destPid = destSel.value, destFolderId = folderSel.value || undefined;
+      var destTitle = titleIn.value.trim() || A.meta.title;
+      var includeHistory = !!incHist.checked;
+      busy = true; submitBtn.disabled = true; showMsg(tmsg, "");
+      try {
+        if (m === "move" && A.flush) await A.flush();
+        var req = {
+          mode: m,
+          destination_project_id: destPid,
+          destination_folder_id: destFolderId,
+          title: destTitle,
+          include_history: includeHistory,
+          expected_revision: A.rev,
+          expected_meta_version: A.meta.meta_version
+        };
+        var sig = JSON.stringify(req);
+        if (!attempt || attempt.sig !== sig) attempt = { sig: sig, key: uuid() };
+        var r = await api("POST", base + "/transfer", req, { key: attempt.key });
+        attempt = null;
+        fdInvalidate(destPid);
+        var destName = projectTitles[destPid] || destPid;
+        if (m === "move") {
+          toast("Moved to " + destName);
+          location.hash = "#/p/" + enc(r.project_id) + "/a/" + enc(r.artifact_id);
+        } else {
+          showMsg(tmsg, "Copied to " + destName + " (" + r.versions_copied + " " + (r.versions_copied === 1 ? "version" : "versions") + "). ", true);
+          tmsg.append(h("a", { href: "#/p/" + enc(r.project_id) + "/a/" + enc(r.artifact_id), text: "Open copy" }));
+        }
+      } catch (err) {
+        if (err && (err.code === "revision_conflict" || err.code === "metadata_conflict")) {
+          attempt = null;
+          showMsg(tmsg, "This item changed elsewhere. Reloading so you can review and try again.");
+          await reloadMeta();
+          if (A.reload) await A.reload().catch(function () {});
+          syncLabels();
+        } else {
+          if (err && err.code === "idempotency_key_reused") attempt = null;
+          showErr(tmsg, err);
+        }
+      } finally { busy = false; submitBtn.disabled = !destSel.value; }
+    } },
+      modeRow, modeNote,
+      h("div", { class: "grid2" },
+        h("label", null, "Destination project", destSel),
+        h("label", null, "Destination folder", folderSel),
+        h("label", null, "Title", titleIn)),
+      adv,
+      h("div", { class: "row" }, submitBtn),
+      tmsg);
+    var box = h("details", { class: "transfer-box" }, summary, form);
+    box.addEventListener("toggle", function () {
+      if (box.open) { titleIn.value = A.meta.title; syncLabels(); loadProjects(); }
+    });
+    syncLabels();
+    return { el: box, syncReadOnly: function () { syncLabels(); if (loaded) refillProjects(); } };
+  }
+  var xferUi = transferArtifactUi();
+
   // shared panels
   var panels = {}, tabBtns = {};
   var tabNav = tabList("Document views");
@@ -5118,6 +5274,7 @@ async function viewArtifact(pid, aid, initialTab) {
   if (isTextDoc(A.meta.kind)) renderMarkdownEditor(A, data, { titleEl: titleEl, details: details, tabNav: tabNav, panels: panels, addTab: addTab, showTab: showTab, openHistory: function (rev) { VH.open(rev); showTab("history"); }, fillMeta: fillMeta, below: below });
   else if (isDataKind(A.meta.kind)) renderDataFile(A, data, { titleEl: titleEl, details: details, tabNav: tabNav, panels: panels, addTab: addTab, showTab: showTab, below: below });
   else renderBinary(A, data, { titleEl: titleEl, details: details, tabNav: tabNav, panels: panels, addTab: addTab, showTab: showTab, below: below });
+  below.append(xferUi.el);
   if (panels.preview) {
     panels.preview.classList.add("fs-host"); panels.preview.prepend(fsBtn);
     // Only rendered documents float the button over their own padded corner; pages (iframe), media and data
@@ -5145,6 +5302,7 @@ async function viewArtifact(pid, aid, initialTab) {
     var unsaved = A.stopEditing ? A.stopEditing() : null;
     if (tabBtns.edit) { tabBtns.edit.remove(); panels.edit.remove(); delete tabBtns.edit; }
     details.remove(); comForm.remove();
+    xferUi.syncReadOnly();
     app.querySelectorAll(".footbar, [data-write]").forEach(function (el) { el.remove(); });
     var tb = app.querySelector(".titlebar"); if (tb && !app.querySelector(".view-only-note")) tb.after(viewOnlyNote(pid));
     var note = app.querySelector(".view-only-note");
