@@ -201,6 +201,7 @@ const STILL_DUE = "EXISTS (SELECT 1 FROM projects d WHERE d.id = ?1 AND d.delete
 const STEPS = [
   ["transfer_links", "project_id = ?1"],
   ["view_links", "project_id = ?1"],
+  ["document_shares", "project_id = ?1"],
   ["idempotency", "project_id = ?1"],
   ["comments", "project_id = ?1"],
   ["meta_versions", "project_id = ?1"],
@@ -218,7 +219,6 @@ const STEPS = [
   ["folders", "project_id = ?1"],
   ["project_members", "project_id = ?1"],
   ["project_invites", "project_id = ?1"],
-  ["document_shares", "project_id = ?1"],
   ["favorites", "project_id = ?1"],
   ["project_change_state", "project_id = ?1"],
   ["change_scope_epochs", "project_id = ?1"]

@@ -99,6 +99,31 @@ test("Markdown, HTML (sandboxed), and binary read-only share links enforce heade
   // Restoring brings it back (still not revoked).
   ok(await alice.req("PATCH", `/api/projects/${pid}/artifacts/${binId}`, { expected_meta_version: 2, trashed: false }));
   assert.equal((await fetch(binShare.share_url)).status, 200);
+
+  // 7. Demoting the link creator from member -> viewer immediately invalidates their public share links.
+  const bobId = ok(await bob.req("GET", "/api/me")).principal.id;
+  ok(await alice.req("PATCH", `/api/projects/${pid}/shares/members/${bobId}`, { role: "member" }));
+  const bobShare = ok(await bob.req("POST", `/api/projects/${pid}/artifacts/${mdId}/shares`, { label: "Bob link", expires_in_days: 7 }), 201);
+  assert.equal((await fetch(bobShare.share_url)).status, 200);
+  ok(await alice.req("PATCH", `/api/projects/${pid}/shares/members/${bobId}`, { role: "viewer" }));
+  assert.equal((await fetch(bobShare.share_url)).status, 404);
+  assert.equal((await fetch(`${bobShare.share_url}/content`)).status, 404);
+
+  // 8. Purging a deleted project (and cascading an artifact delete, as on rollback) succeeds cleanly with active share links.
+  const pPurge = ok(await alice.req("POST", "/api/projects", { title: "Purge Share Test" }), 201).id;
+  const aPurge1 = ok(await alice.req("POST", `/api/projects/${pPurge}/artifacts`, { title: "Cascade Me", body: "bye" }), 201).artifact_id;
+  const aPurge2 = ok(await alice.req("POST", `/api/projects/${pPurge}/artifacts`, { title: "Project Purge", body: "bye2" }), 201).artifact_id;
+  const sh1 = ok(await alice.req("POST", `/api/projects/${pPurge}/artifacts/${aPurge1}/shares`, { label: "tmp1" }), 201);
+  const sh2 = ok(await alice.req("POST", `/api/projects/${pPurge}/artifacts/${aPurge2}/shares`, { label: "tmp2" }), 201);
+  // Direct artifact delete with foreign keys enabled (mirrors rollback to a Worker unaware of document_shares):
+  sql(`PRAGMA foreign_keys = ON; DELETE FROM revisions WHERE artifact_id = '${aPurge1}'; DELETE FROM meta_versions WHERE artifact_id = '${aPurge1}'; DELETE FROM artifacts WHERE id = '${aPurge1}';`);
+  assert.equal((await fetch(sh1.share_url)).status, 404);
+  assert.equal(sql(`SELECT COUNT(*) AS n FROM document_shares WHERE id = '${sh1.id}'`)[0].n, 0);
+  // Project delete + immediate permanent purge:
+  ok(await alice.req("DELETE", `/api/projects/${pPurge}`, { confirm_title: "Purge Share Test" }));
+  ok(await alice.req("POST", `/api/projects/${pPurge}/purge`, { confirm_title: "Purge Share Test" }));
+  assert.equal((await fetch(sh2.share_url)).status, 404);
+  assert.equal(sql(`SELECT COUNT(*) AS n FROM document_shares WHERE project_id = '${pPurge}'`)[0].n, 0);
 });
 
 test("browser UI: Alice creates and revokes a read-only share link; unauthenticated browser reads it without scripts running", { skip: !haveChrome && "Chrome not installed" }, async () => {

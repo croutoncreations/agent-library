@@ -137,7 +137,7 @@ async function resolveLiveShare(req, env, token) {
        AND (ds.expires_at IS NULL OR ds.expires_at > ?)
        AND a.trashed_at IS NULL AND a.head_rev > 0 AND a.pending_review = 0
        AND p.deleted_at IS NULL
-       AND ${memberRoleSql("ds.project_id", "viewer", "ds.created_by", true)}`
+       AND ${memberRoleSql("ds.project_id", "member", "ds.created_by", true)}`
   ).bind(await sha256Hex(token), now).first();
   if (!row) return null;
   // Throttle last_accessed_at writes to at most once per 60s.
