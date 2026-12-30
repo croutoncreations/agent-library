@@ -63,6 +63,7 @@
   "migrations-order.test.mjs": 1,
   "diagrams.test.mjs": 40,
   "mobile-tables.test.mjs": 14,
+  "multi-upload.test.mjs": 11,
   "nested-folders.test.mjs": 26,
   "oauth-browser.test.mjs": 12,
   "oauth-chatgpt.test.mjs": 17,
