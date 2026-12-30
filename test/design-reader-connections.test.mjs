@@ -113,7 +113,7 @@ test("connections: reader apps show the server's saved per-project access; revok
   await page.goto(`${APP}/#/settings/apps`); await page.waitForSelector("article.conn");
   const card = await page.$eval("article.conn", (c) => ({ name: c.getAttribute("aria-label"), access: [...c.querySelectorAll(".conn-access li")].map((l) => l.textContent), badge: c.querySelector(".badge").textContent }));
   assert.equal(card.name, "synthetic agent");
-  assert.deepEqual(card.access.sort(), ["Reading Aread & edit", "Reading Bread"]);
+  assert.deepEqual(card.access.sort(), ["Reading A read & edit", "Reading B read"]);
   assert.equal(card.badge, "Active");
   assert.equal(await page.$eval("#nav a[aria-current=page]", (a) => a.dataset.nav), "connections");
   await page.evaluate(() => [...document.querySelectorAll("article.conn button")].find((b) => b.textContent === "Disconnect").click());
@@ -218,7 +218,7 @@ test("connections: publishing apps are separate; only a connected publisher show
   await page.waitForFunction(() => document.querySelectorAll("article.conn").length === 2);
   const cards = await page.$$eval("article.conn", (cs) => Object.fromEntries(cs.map((c) => [c.getAttribute("aria-label"), { badge: c.querySelector(".badge").textContent, access: [...c.querySelectorAll(".conn-access li")].map((l) => l.textContent), text: c.innerText }])));
   assert.equal(cards["Publisher Connected"].badge, "Active");
-  assert.deepEqual(cards["Publisher Connected"].access, ["Soloown folder"]);
+  assert.deepEqual(cards["Publisher Connected"].access, ["Solo own folder"]);
   assert.equal(cards["Publisher Unconnected"].badge, "Registered");
   assert.deepEqual(cards["Publisher Unconnected"].access, []);
   assert.match(cards["Publisher Unconnected"].text, /Not connected to any project yet/);
