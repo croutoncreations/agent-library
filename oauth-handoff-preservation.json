@@ -1,0 +1,7 @@
+{
+  "base_oauth_idem_scope_sha256": "36ca53478a66903207056d45c8ce91aee23e558e1377468c7a901b8397659383",
+  "integrated_sha256": "48408fb98cdc1657eba0de2dad934d6c546dd7b678f7e178e8c55be561a6790c",
+  "preserved_prefix_sha256": "4a89c993f3bdb3f00b2376269f244e24ed5227b738ccd120bebb22cbff49e3fb",
+  "preserved_suffix_sha256": "c7f3bcb6ff4f62adab03097350facdd894e2816f527d242bf9e471d5b0feb7fe",
+  "handoff_sha256": "34d0c7a6cd2c71e44e55948bd5bfa12dce71ecf44d1989aa299339435cbf8ce3"
+}
