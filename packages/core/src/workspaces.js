@@ -203,9 +203,15 @@ export async function createInvite(ctx, id, input, origin) {
   // count only once they accept; accepting checks it again). Replacing a pending invite for the same address doesn't
   // add one: the replaced invite is revoked only if the new one will fit (usage <= limit before the swap), so a
   // refused re-invite leaves the pending one working.
-  const adds = { pending_invites: 1, members: 1 };
+  // Is this email already a guest on a live project in this workspace? If so, they already occupy a member slot.
+  const existingGuestInWs = await ctx.env.DB.prepare(
+    `SELECT 1 FROM project_members pm JOIN projects p ON p.id = pm.project_id AND p.deleted_at IS NULL
+     JOIN principals pr ON pr.id = pm.principal_id
+     WHERE COALESCE(p.workspace_id, 'wsp_' || p.owner_id) = ? AND lower(pr.email) = ? AND pm.role IN ('member','viewer') LIMIT 1`
+  ).bind(id, email).first();
+  const adds = existingGuestInWs ? { pending_invites: 1 } : { pending_invites: 1, members: 1 };
   const lg = await limitGuard(ctx.env, id, adds);
-  const lg0 = guardSql(lg.limits, id, { pending_invites: 0, members: 1 });
+  const lg0 = guardSql(lg.limits, id, existingGuestInWs ? { pending_invites: 0 } : { pending_invites: 0, members: 1 });
   const [, ins] = await ctx.env.DB.batch([
     // A new invitation for the same address replaces any pending one (its link stops working).
     ctx.env.DB.prepare(`UPDATE workspace_invites AS wi SET revoked_at = ? WHERE wi.workspace_id = ? AND wi.email = ? AND wi.accepted_at IS NULL AND wi.revoked_at IS NULL
@@ -285,6 +291,13 @@ export async function acceptInvite(ctx, input) {
     // Never lowers an existing role: an owner accepting a viewer invite stays owner.
     ctx.env.DB.prepare(`INSERT INTO workspace_members (workspace_id, principal_id, role, added_by, created_at) SELECT ?, ?, ?, ?, ? WHERE changes() = 1
         ON CONFLICT (workspace_id, principal_id) DO NOTHING`).bind(inv.workspace_id, ctx.principal.id, inv.role, inv.invited_by, at),
+    // When a former project-level guest joins the workspace (brand-new workspace_members row, so changes() = 1),
+    // clear their prior guest rows in this workspace so they don't act as permanent per-project role caps.
+    ctx.env.DB.prepare(`DELETE FROM project_members WHERE principal_id = ? AND role IN ('member','viewer')
+        AND project_id IN (SELECT id FROM projects WHERE COALESCE(workspace_id, 'wsp_' || owner_id) = ?)
+        AND changes() = 1
+        AND EXISTS (SELECT 1 FROM workspace_invites WHERE id = ? AND accepted_by = ? AND accepted_at = ?)`)
+      .bind(ctx.principal.id, inv.workspace_id, inv.id, ctx.principal.id, ms),
     ctx.env.DB.prepare(`INSERT INTO audits (at, actor_id, project_id, action, object_id, result, request_id, workspace_id)
         SELECT ?, ?, NULL, 'invite.accept', ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM workspace_invites WHERE id = ? AND accepted_by = ? AND accepted_at = ?)`)
       .bind(at, ctx.principal.id, inv.id, `ok:${inv.role}`, ctx.requestId, inv.workspace_id, inv.id, ctx.principal.id, ms)

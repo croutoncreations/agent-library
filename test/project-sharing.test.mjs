@@ -126,6 +126,45 @@ test("Personal project invite: verified email match, isolated access (no workspa
   assert.notEqual(keyCheck2.status, 200, "delegated API key loses access immediately on guest removal");
 });
 
+test("promoting a project guest to a full shared workspace clears the guest role cap and respects member/restore limits", async () => {
+  // Create a shared workspace (members limit: 2 -> Alice + 1 more).
+  const ws = ok(await alice.req("POST", "/api/workspaces", { name: "Shared Studio" }), 201).id;
+  const pWs = ok(await alice.req("POST", "/api/projects", { title: "Studio Spec", workspace_id: ws }), 201).id;
+
+  // Invite Bob as a project-only viewer on pWs (occupies the 2nd member slot in ws).
+  const pInv = ok(await alice.req("POST", `/api/projects/${pWs}/shares/invites`, { email: "bob@example.test", role: "viewer" }), 201);
+  ok(await bob.req("POST", "/api/invites/accept", { token: pInv.accept_url.split("/invite/")[1] }));
+  assert.equal((await bob.req("POST", `/api/projects/${pWs}/artifacts`, { title: "Nope", body: "x" })).status, 403);
+
+  // Even though ws is now at its members limit (2/2), inviting existing guest Bob to join the workspace succeeds.
+  const wsInv = ok(await alice.req("POST", `/api/workspaces/${ws}/invites`, { email: "bob@example.test", role: "admin" }), 201);
+  ok(await bob.req("POST", "/api/invites/accept", { token: wsInv.accept_url.split("/invite/")[1] }));
+
+  // Bob's prior viewer guest row was cleared on promotion, so he now has full admin access on pWs (can write + list shares).
+  ok(await bob.req("POST", `/api/projects/${pWs}/artifacts`, { title: "Admin Note", body: "Promoted!" }), 201);
+  ok(await bob.req("GET", `/api/projects/${pWs}/shares`));
+
+  // Restore limit check on Personal workspace (members: 2 -> Alice + 1 guest).
+  const pTemp = ok(await alice.req("POST", "/api/projects", { title: "Temp Shared" }), 201).id;
+  const bobInv = ok(await alice.req("POST", `/api/projects/${pTemp}/shares/invites`, { email: "bob@example.test", role: "viewer" }), 201);
+  ok(await bob.req("POST", "/api/invites/accept", { token: bobInv.accept_url.split("/invite/")[1] }));
+  // Delete pTemp -> frees Bob's guest member slot; invite & accept Carol on pShared2 to fill the slot.
+  ok(await alice.req("DELETE", `/api/projects/${pTemp}`, { confirm_title: "Temp Shared" }));
+  const carolInv = ok(await alice.req("POST", `/api/projects/${pShared2}/shares/invites`, { email: "carol@example.test", role: "viewer" }), 201);
+  ok(await carol.req("POST", "/api/invites/accept", { token: carolInv.accept_url.split("/invite/")[1] }));
+  // Restoring pTemp would reinstate Bob as a 3rd member (Alice + Carol + Bob > 2) -> refused with 402 limit_reached.
+  const restoreBlocked = await alice.req("POST", `/api/projects/${pTemp}/restore`);
+  assert.equal(restoreBlocked.status, 402, JSON.stringify(restoreBlocked.body));
+  assert.equal(restoreBlocked.body.error.limit, "members");
+  // Remove Carol to free the slot -> restore now succeeds!
+  const carolMe = ok(await carol.req("GET", "/api/me")).principal.id;
+  ok(await alice.req("DELETE", `/api/projects/${pShared2}/shares/members/${carolMe}`));
+  ok(await alice.req("POST", `/api/projects/${pTemp}/restore`));
+  // Clean up Bob's guest access on pTemp so the browser test starts with a free guest slot.
+  const bobMe = ok(await bob.req("GET", "/api/me")).principal.id;
+  ok(await alice.req("DELETE", `/api/projects/${pTemp}/shares/members/${bobMe}`));
+});
+
 test("browser UI: Alice shares a Personal project via Share button; Bob accepts and sees it under Shared with me", { skip: !haveChrome && "Chrome not installed" }, async () => {
   const ctxA = await browser.createBrowserContext();
   const ctxB = await browser.createBrowserContext();
