@@ -206,15 +206,14 @@ is `https://<app>/acme/notes` (documents: `…/acme/notes/a/<id>`, with `/previe
 ## OAuth consent
 
 The consent page lists projects from every workspace where the signer can grant access, grouped under workspace
-headings when there is more than one. A connection covers projects from one workspace only (its `workspace_id`;
-the server refuses a mix). A new project created on the consent page goes in the workspace of the picked projects,
-or the one chosen in "New projects go in" (offered for every active workspace where the signer is an admin, even one
-without projects; checked again inside the insert). Projects where the signer is a viewer offer Read only. Lists
-show at most 500 projects on the consent page and 1000 in the app. Picking no project is allowed: the connection
-then lives in the workspace chosen under "Workspace for this connection" (shown to people in more than one active
-workspace; Personal by default; the signer must be at least a member, and the connected-agents limit applies). Later,
-**Edit projects** in Connections can only use projects of the connection's workspace
-([architecture.md](architecture.md#agent-access)).
+headings when there is more than one. A connection may cover projects from multiple workspaces that the signer
+belongs to (up to 50 live projects total), and each touched workspace's connected-agents limit applies. A new project
+created on the consent page goes in the workspace chosen under "New projects go in" (offered for every active workspace
+where the signer is an admin, even one without projects; checked again inside the insert), else the sole picked
+workspace, else Personal. Projects where the signer is a viewer offer Read only. Lists show at most 500 projects on the
+consent page and 1000 in the app. Picking no project is allowed: later, **Edit projects** in Connections lets the
+creator add or remove projects across any of their workspaces without reconnecting, while workspace admins only see
+and manage the projects belonging to workspaces they administer ([architecture.md](architecture.md#agent-access)).
 
 ## Isolation tests
 

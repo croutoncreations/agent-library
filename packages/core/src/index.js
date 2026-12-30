@@ -310,7 +310,7 @@ function legalLinks(env) {
     if (seg.length === 2 && seg[1] === "start" && m === "POST") { const made = await startOnboarding(ctx, links); const st = await onboardingStatus(ctx); return json({ ...made, status: { ...st, catalog: agentCatalog({ mcpUrl: links.mcpUrl, directory: st.directory }) } }, 201); }
     throw new HttpError(404, "not_found", "Not found");
   }
-  if (seg[0] === "connections" && seg.length === 3 && seg[2] === "revoke" && m === "POST") return json(await revokeConnectionById(ctx, str(seg[1], "connection", 80)));
+  if (seg[0] === "connections" && seg.length === 3 && seg[2] === "revoke" && m === "POST") return json(await revokeConnectionById(ctx, str(seg[1], "connection", 80), await body(req)));
   if (seg[0] === "connections" && seg.length === 3 && seg[2] === "projects" && m === "PUT") return json(await setConnectionProjects(ctx, str(seg[1], "connection", 80), await body(req)));
   if (seg[0] === "connections" && seg.length === 3 && seg[2] === "projects" && m === "PATCH") return json(await setConnectionProjects(ctx, str(seg[1], "connection", 80), await body(req), true));
   if (seg[0] === "connections" && seg.length === 2 && m === "PATCH") return json(await renameConnection(ctx, str(seg[1], "connection", 80), await body(req)));

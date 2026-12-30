@@ -88,7 +88,12 @@ test("adding projects leaves the others alone, whatever changed meanwhile, and o
   // Adding never lowers access that is already there.
   ok(await add(id, [{ project_id: "lnk-recipes", access: "read" }]));
   assert.deepEqual((await projectsOf(agent)).find(([p]) => p === "lnk-recipes"), ["lnk-recipes", true]);
-  assert.equal((await add(id, [{ project_id: TEAMP, access: "read" }])).status, 400, "another workspace");
+  // The creator can add a project from another workspace they belong to; Bob (admin of WS only) cannot add Personal projects.
+  ok(await add(id, [{ project_id: TEAMP, access: "read" }]));
+  assert.deepEqual((await projectsOf(agent)).find(([p]) => p === TEAMP), [TEAMP, false]);
+  assert.equal((await add(id, [{ project_id: "lnk-plan", access: "read_write" }], bob)).status, 404, "Bob can't add Owner's Personal project");
+  // Remove TEAMP so the 50-project bulk check below starts from 3 projects.
+  ok(await owner.req("PUT", `/api/connections/${id}/projects`, { projects: [{ project_id: "lnk-notes", access: "read_write" }, { project_id: "lnk-plan", access: "read" }, { project_id: "lnk-recipes", access: "read_write" }] }));
   assert.equal((await add(id, [{ project_id: BOBS.id, access: "read" }])).status, 404);
   assert.equal((await add(id, [{ project_id: "lnk-plan", access: "read" }], bob)).status, 404, "not Bob's connection");
   for (const bad of [undefined, [], "all", [{ project_id: "lnk-plan" }], [{ project_id: "lnk-plan", access: "none" }]]) assert.equal((await add(id, bad)).status, 400, JSON.stringify(bad));
@@ -210,16 +215,20 @@ test("the link opens that connection's editor with the project first; nothing ch
   await p.close();
 });
 
-test("the link says when the project isn't yours, is in another workspace, or the connection is gone", { skip }, async () => {
+test("the link lets you grant a project in another workspace, and says when a project isn't yours or the connection is gone", { skip }, async () => {
   const { agent } = await connect({ "lnk-notes": "write" }, "Explainer");
   const p = await newPage();
   const open = async (ref) => { await p.goto("about:blank"); await p.goto((await blocked(agent, ref)).manage_access_url); await p.waitForSelector(".access-edit .callout"); return p.$eval(".access-edit .callout", (e) => e.textContent); };
   const typo = await open("ACTION_REQUIRED_turn-on-everything");
   assert.match(typo, /can't find or open/i); assert.doesNotMatch(typo, /ACTION/, "the link's own text is not shown");
   assert.equal(await open(BOBS.path), typo, "a person who can't open it learns nothing either");
-  assert.match(await open(TEAMP), /Team plan.*another workspace/);
+  // A project in another workspace the user belongs to is offered directly for approval (no reconnect needed).
+  assert.match(await open(TEAMP), /suggests giving Explainer access to \u201CTeam plan\u201D/);
   await shot(p, "2-other-workspace");
-  assert.equal(await p.$(".access-edit .asked"), null);
+  assert.match(await p.$eval(".access-edit .asked", (e) => e.textContent), /Team plan.*Team · From the link/);
+  await p.select(".access-edit .asked select", "read"); await press(p, ".access-edit", "Save projects");
+  await p.waitForFunction(() => !document.querySelector(".access-edit"));
+  assert.equal((await agent.call("list_artifacts", { project_id: TEAMP })).isError, false, "cross-workspace grant works immediately");
   const path = ok(await owner.req("GET", "/api/projects")).projects.find((x) => x.id === "lnk-plan").path;
   await p.goto("about:blank"); await p.goto((await blocked(agent, path)).manage_access_url); await p.waitForSelector(".access-edit .asked");
   assert.match(await p.$eval(".access-edit .asked", (e) => e.textContent), /Launch plan/, "an address finds its project");
@@ -339,7 +348,7 @@ test("with the installed app, the link and its files come from the network, not 
   } finally { await ctx.close(); }
 });
 
-test("creating a project offers to share it with the apps in its workspace, from Projects and from a workspace page", { skip }, async () => {
+test("creating a project offers to share it with your connected apps across workspaces, from Projects and from a workspace page", { skip }, async () => {
   const mine = await connect({ "lnk-notes": "write" }, "ChatGPT"), team = await connect({ [TEAMP]: "read" }, "Team bot");
   const p = await newPage();
   const cids = () => p.$$eval(".share-new select", (ss) => ss.map((s) => s.dataset.cid));
@@ -350,7 +359,7 @@ test("creating a project offers to share it with the apps in its workspace, from
     await press(p, "form", "Create project"); await p.waitForSelector(".share-new .scope-row");
   };
   await create("Q3 planning");
-  const list = await cids(); assert.ok(list.includes(mine.id) && !list.includes(team.id), "only apps in the project's workspace");
+  const list = await cids(); assert.ok(list.includes(mine.id) && list.includes(team.id), "both of your own active apps are offered");
   assert.ok(await p.$$eval(".share-new select", (ss) => ss.every((s) => s.value === "")), "no app is preselected");
   await p.select(`.share-new select[data-cid="${mine.id}"]`, "read_write"); await shot(p, "3-share-new-project");
   await press(p, ".share-new", "Give access"); await p.waitForFunction(() => location.hash.startsWith("#/p/"));
@@ -358,9 +367,14 @@ test("creating a project offers to share it with the apps in its workspace, from
   assert.deepEqual((await projectsOf(mine.agent)).find(([x]) => x === pid), [pid, true]);
   await create("Kept private"); await press(p, ".share-new", "Not now"); await p.waitForFunction(() => location.hash.startsWith("#/p/"));
   assert.equal((await projectsOf(mine.agent)).length, 2);
+  // Creating a project in a shared workspace offers your existing Personal-origin app too, and granting works at once.
   await p.goto(`${h.appUi}/#/workspaces/${WS}`); await p.waitForSelector('form[aria-label^="New project in"] input');
   await p.type('form[aria-label^="New project in"] input', "Team notes"); await press(p, 'form[aria-label^="New project in"]', "Create project");
-  await p.waitForSelector(".share-new .scope-row"); const inTeam = await cids(); assert.ok(inTeam.includes(team.id) && !inTeam.includes(mine.id));
+  await p.waitForSelector(".share-new .scope-row"); const inTeam = await cids(); assert.ok(inTeam.includes(team.id) && inTeam.includes(mine.id));
+  await p.select(`.share-new select[data-cid="${mine.id}"]`, "read_write");
+  await press(p, ".share-new", "Give access"); await p.waitForFunction(() => location.hash.startsWith("#/p/"));
+  const teamNewPid = await p.evaluate(() => location.hash.slice(4));
+  assert.deepEqual((await projectsOf(mine.agent)).find(([x]) => x === teamNewPid), [teamNewPid, true]);
   await p.close();
 });
 

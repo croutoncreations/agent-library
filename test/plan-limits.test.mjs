@@ -254,6 +254,70 @@ test("connected agents: API keys and grant tokens count; replacing a key needs a
   ok(await mk("three"), 201);
 });
 
+test("connected agents: multi-workspace OAuth connections count once per workspace they cover", async () => {
+  // Alice's team workspace currently has 2 active API keys (free limit = 2).
+  const aliceId = ok(await alice.req("GET", "/api/me")).principal.id;
+  const personalWs = ok(await alice.req("GET", "/api/workspaces")).workspaces.find((w) => w.personal).id;
+  const allProjs = ok(await alice.req("GET", "/api/projects")).projects;
+  const personalProj = allProjs.find((p) => p.workspace_id === personalWs).id;
+  const teamProj2 = allProjs.filter((p) => p.workspace_id === W.team && p.id !== W.p)[0].id;
+  const cid = "oac_multiws_limit_test";
+  sql(`INSERT INTO oauth_connections (id, owner_principal_id, project_id, client_id, client_name, redirect_uri, resource, can_read, can_write, file_access, created_at, expires_at, workspace_id, created_by, label)
+       VALUES ('${cid}', '${aliceId}', '${personalProj}', 'cli_test', 'Claude', 'https://claude.ai/api/mcp/auth_callback', 'http://127.0.0.1/mcp', 1, 1, 1, '2026-01-01T00:00:00Z', 253402300800000, '${personalWs}', '${aliceId}', 'Claude')`);
+  sql(`INSERT INTO oauth_connection_projects (connection_id, project_id, can_write) VALUES ('${cid}', '${personalProj}', 1)`);
+  // Personal counts it as 1; Team is still at 2/2 (only the two API keys).
+  assert.deepEqual(ok(await alice.req("GET", `/api/workspaces/${personalWs}/usage`)).agents, { used: 1, limit: 2 });
+  assert.deepEqual(ok(await alice.req("GET", `/api/workspaces/${W.team}/usage`)).agents, { used: 2, limit: 2 });
+  // Adding a Team project to Alice's Personal Claude is refused (402 agents) while Team is full.
+  refused(await alice.req("PATCH", `/api/connections/${cid}/projects`, { add: [{ project_id: W.p, access: "read" }] }), "agents");
+  refused(await alice.req("PUT", `/api/connections/${cid}/projects`, { projects: [{ project_id: personalProj, access: "read_write" }, { project_id: W.p, access: "read" }] }), "agents");
+  // Revoke one API key in Team (now 1/2), then add W.p: Team reaches 2/2 and Personal stays 1/2.
+  const teamKeys = ok(await alice.req("GET", "/api/api-keys")).keys.filter((k) => k.workspace_id === W.team && k.status === "active");
+  ok(await alice.req("POST", `/api/api-keys/${teamKeys[0].id}/revoke`, {}));
+  ok(await alice.req("PATCH", `/api/connections/${cid}/projects`, { add: [{ project_id: W.p, access: "read" }] }));
+  assert.deepEqual(ok(await alice.req("GET", `/api/workspaces/${W.team}/usage`)).agents, { used: 2, limit: 2 });
+  assert.deepEqual(ok(await alice.req("GET", `/api/workspaces/${personalWs}/usage`)).agents, { used: 1, limit: 2 });
+  // Adding a SECOND project in Team on the SAME connection succeeds even at 2/2 (still one agent in Team).
+  ok(await alice.req("PATCH", `/api/connections/${cid}/projects`, { add: [{ project_id: teamProj2, access: "read_write" }] }));
+  assert.deepEqual(ok(await alice.req("GET", `/api/workspaces/${W.team}/usage`)).agents, { used: 2, limit: 2 });
+  // Removing Team's projects frees Team's slot immediately while keeping Personal at 1/2.
+  ok(await alice.req("PUT", `/api/connections/${cid}/projects`, { projects: [{ project_id: personalProj, access: "read_write" }] }));
+  assert.deepEqual(ok(await alice.req("GET", `/api/workspaces/${W.team}/usage`)).agents, { used: 1, limit: 2 });
+  assert.deepEqual(ok(await alice.req("GET", `/api/workspaces/${personalWs}/usage`)).agents, { used: 1, limit: 2 });
+  // Empty-connection home limit bypass guard: move connection exclusively to Team, fill Personal's 2/2 slots,
+  // verify direct add to Personal is refused, empty the connection (allowed), and verify adding Personal is STILL refused.
+  ok(await alice.req("PUT", `/api/connections/${cid}/projects`, { projects: [{ project_id: W.p, access: "read" }] }));
+  assert.deepEqual(ok(await alice.req("GET", `/api/workspaces/${personalWs}/usage`)).agents, { used: 0, limit: 2 });
+  const pk1 = ok(await alice.req("POST", "/api/api-keys", { label: "pers-1", projects: [{ project_id: personalProj, access: "read" }] }), 201);
+  const pk2 = ok(await alice.req("POST", "/api/api-keys", { label: "pers-2", projects: [{ project_id: personalProj, access: "read" }] }), 201);
+  refused(await alice.req("PATCH", `/api/connections/${cid}/projects`, { add: [{ project_id: personalProj, access: "read" }] }), "agents");
+  ok(await alice.req("PUT", `/api/connections/${cid}/projects`, { projects: [] }));
+  refused(await alice.req("PATCH", `/api/connections/${cid}/projects`, { add: [{ project_id: personalProj, access: "read" }] }), "agents");
+  ok(await alice.req("POST", `/api/api-keys/${pk1.id}/revoke`, {}));
+  ok(await alice.req("POST", `/api/api-keys/${pk2.id}/revoke`, {}));
+  // Restoring a deleted Team project counts a returning multi-workspace OAuth connection toward Team's agents limit.
+  ok(await alice.req("PUT", `/api/connections/${cid}/projects`, { projects: [{ project_id: personalProj, access: "read" }, { project_id: teamProj2, access: "read" }] }));
+  const teamProj2Title = allProjs.find((p) => p.id === teamProj2).title;
+  ok(await alice.req("DELETE", `/api/projects/${teamProj2}`, { confirm_title: teamProj2Title }));
+  assert.deepEqual(ok(await alice.req("GET", `/api/workspaces/${W.team}/usage`)).agents, { used: 1, limit: 2 }, "deleting sole Team project freed Team's OAuth agent slot");
+  const filler = ok(await alice.req("POST", "/api/api-keys", { label: "team-filler", projects: [{ project_id: W.p, access: "read" }] }), 201);
+  refused(await alice.req("POST", `/api/projects/${teamProj2}/restore`, {}), "agents");
+  // Restoring a project with 0 returning agents succeeds even when the workspace is over its agents limit (e.g. after downgrade).
+  const teamProj3 = allProjs.filter((p) => p.workspace_id === W.team && p.id !== W.p && p.id !== teamProj2)[0];
+  ok(await alice.req("DELETE", `/api/projects/${teamProj3.id}`, { confirm_title: teamProj3.title }));
+  sql(`UPDATE workspaces SET plan = 'pro' WHERE id = '${W.team}'`);
+  const extraK = ok(await alice.req("POST", "/api/api-keys", { label: "downgrade-extra", projects: [{ project_id: W.p, access: "read" }] }), 201);
+  sql(`UPDATE workspaces SET plan = 'free' WHERE id = '${W.team}'`);
+  assert.equal(ok(await alice.req("GET", `/api/workspaces/${W.team}/usage`)).agents.used, 3, "over free limit of 2 after downgrade");
+  ok(await alice.req("POST", `/api/projects/${teamProj3.id}/restore`, {}));
+  ok(await alice.req("POST", `/api/api-keys/${extraK.id}/revoke`, {}));
+  ok(await alice.req("POST", `/api/api-keys/${filler.id}/revoke`, {}));
+  ok(await alice.req("POST", `/api/projects/${teamProj2}/restore`, {}));
+  // Restore a second key in Team for downstream tests and revoke the synthetic connection.
+  ok(await alice.req("POST", `/api/connections/${cid}/revoke`, {}));
+  ok(await alice.req("POST", "/api/api-keys", { label: "four", projects: [{ project_id: W.p, access: "read" }] }), 201);
+});
+
 test("shared workspaces per person; a paid plan lifts the limits; over-limit keeps data (downgrade)", async () => {
   refused(await alice.req("POST", "/api/workspaces", { name: "Second" }), "owned_workspaces");
   // The person's limit follows their personal workspace's plan: on pro (3), a second and third fit, a fourth doesn't.

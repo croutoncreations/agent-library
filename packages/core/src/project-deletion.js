@@ -12,7 +12,7 @@ import { requireHuman } from "./auth.js";
 import { staleWritesBefore } from "./cleanup.js";
 import { deleteBlob, listBlobKeys } from "./content-store.js";
 import { unindexMany } from "./search/indexing.js";
-import { explainLimit, limitGuard } from "./limits.js";
+import { explainLimit, limitGuard, oauthInWorkspaceSql, usageSql } from "./limits.js";
 import { ensureSlug } from "./paths.js";
 import { memberRoleSql, projectWorkspaceSql, requireWorkspaceRole, workspaceRoleSql } from "./tenancy.js";
 import { HttpError, cutLists, nowIso, nowMs } from "./util.js";
@@ -88,19 +88,41 @@ async function deletedRow(ctx, projectId) {
 export async function restoreProject(ctx, projectId) {
   requireHuman(ctx);
   const p = await deletedRow(ctx, projectId);
-  // Its legacy grant tokens come back with it and count as agents again.
-  const grants = await ctx.env.DB.prepare("SELECT COUNT(*) AS n FROM grants WHERE project_id = ? AND revoked_at IS NULL AND expires_at > ?").bind(projectId, nowMs()).first("n");
-  const adds = { projects: 1, ...grants ? { agents: grants } : {} };
-  const lg = await limitGuard(ctx.env, p.workspace_id, adds);
+  const now = nowMs();
+  // Returning agents: live legacy grant tokens on this project, plus live OAuth connections linked to this project
+  // that aren't already counted in p.workspace_id (e.g. a multi-workspace connection whose only project here was
+  // deleted, freeing a slot that another agent may have since taken).
+  const inWs = oauthInWorkspaceSql("c", "?");
+  const nInWs = (inWs.match(/\?/g) ?? []).length;
+  const returningOauthSql = `(SELECT COUNT(*) FROM oauth_connections c WHERE c.revoked_at IS NULL AND c.expires_at > ?
+    AND EXISTS (SELECT 1 FROM oauth_connection_projects cp WHERE cp.connection_id = c.id AND cp.project_id = projects.id)
+    AND NOT ${inWs})`;
+  const returningAgentsSql = `((SELECT COUNT(*) FROM grants g WHERE g.project_id = projects.id AND g.revoked_at IS NULL AND g.expires_at > ?) + ${returningOauthSql})`;
+  const lg = await limitGuard(ctx.env, p.workspace_id, { projects: 1 });
+  let agentGateSql = "1", agentGateParams = [];
+  if (lg.limits.agents !== undefined) {
+    const usedAgents = usageSql.agents("?");
+    const nUsed = (usedAgents.match(/\?/g) ?? []).length;
+    const retParams = [now, now, ...Array(nInWs).fill(p.workspace_id)];
+    // Only enforce the agents cap when restoring actually brings back >= 1 agent (so a downgraded workspace over its
+    // agents limit can still restore a project with no returning agents).
+    agentGateSql = `(${returningAgentsSql} = 0 OR ${usedAgents} + ${returningAgentsSql} <= ?)`;
+    agentGateParams = [...retParams, ...Array(nUsed).fill(p.workspace_id), ...retParams, lg.limits.agents];
+  }
   // Not in its last hour: the purge may already be running then (it starts once purge_at passes, on any clock).
   const live = "deleted_at IS NOT NULL AND purged_at IS NULL AND purge_at > ?";
   const [u] = await ctx.env.DB.batch([
     ctx.env.DB.prepare(`UPDATE projects SET deleted_at = NULL, deleted_by = NULL, purge_at = NULL, deleted_slug = NULL
-        WHERE id = ? AND ${live} AND ${workspaceRoleSql("?", "admin")} AND ${lg.sql}`).bind(projectId, nowMs() + RESTORE_MARGIN_MS, ctx.principal.id, p.workspace_id, ...lg.params),
+        WHERE id = ? AND ${live} AND ${workspaceRoleSql("?", "admin")} AND ${lg.sql} AND ${agentGateSql}`)
+      .bind(projectId, now + RESTORE_MARGIN_MS, ctx.principal.id, p.workspace_id, ...lg.params, ...agentGateParams),
     audit(ctx, projectId, "project.restore", "ok", "changes() = 1", [])
   ]);
   if (!u.meta.changes) {
-    await explainLimit(ctx.env, p.workspace_id, adds, lg.limits);
+    const returning = await ctx.env.DB.prepare(`SELECT ((SELECT COUNT(*) FROM grants g WHERE g.project_id = ? AND g.revoked_at IS NULL AND g.expires_at > ?)
+      + (SELECT COUNT(*) FROM oauth_connections c WHERE c.revoked_at IS NULL AND c.expires_at > ?
+         AND EXISTS (SELECT 1 FROM oauth_connection_projects cp WHERE cp.connection_id = c.id AND cp.project_id = ?)
+         AND NOT ${inWs})) AS n`).bind(projectId, now, now, projectId, ...Array(nInWs).fill(p.workspace_id)).first("n");
+    await explainLimit(ctx.env, p.workspace_id, { projects: 1, ...returning ? { agents: returning } : {} }, lg.limits);
     if (p.purge_at <= nowMs() + RESTORE_MARGIN_MS) throw new HttpError(409, "purge_started", "This project is being deleted permanently and can't be restored any more.");
     throw new HttpError(409, "conflict", "The project changed meanwhile. Reload and try again.");
   }

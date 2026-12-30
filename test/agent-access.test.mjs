@@ -164,38 +164,31 @@ test("consent replace: the earlier connection's name is prefilled, and replacing
   assert.equal((await second.call("list_projects", {})).isError, false);
 });
 
-test("consent workspace picker: shown to people in more than one workspace; zero-project connections go where chosen", async () => {
+test("consent multi-workspace: zero-project connections default to Personal; picking across workspaces works without a workspace lock", async () => {
   let page = "";
-  await h.connectMcpAgent({}, { clientName: "Team home", onConsent: (html) => { page = html; }, extra: { label: "Team home", connect_workspace: WS } });
-  assert.match(page, /Workspace for this connection/);
-  assert.match(page, new RegExp(`<option value="wsp_${ownerId}" selected>Personal</option>`), "Personal (which has projects) is the default");
-  assert.ok(page.indexOf("Workspace for this connection") < page.indexOf("Or create a project"), "the picker sits above the create section, not at the bottom");
-  assert.equal((await connection("Team home")).workspace_id, WS);
-  // Picking projects decides the workspace; the picker is ignored.
-  await h.connectMcpAgent({ [A]: "read" }, { clientName: "Picked wins", extra: { label: "Picked wins", connect_workspace: WS } });
-  assert.equal((await connection("Picked wins")).workspace_id, `wsp_${ownerId}`);
-  // Not a workspace the signer belongs to: refused, nothing created.
+  const zero = await h.connectMcpAgent({}, { clientName: "Multi home", onConsent: (html) => { page = html; }, extra: { label: "Multi home" } });
+  assert.doesNotMatch(page, /Workspace for this connection/, "no single-workspace lock picker on consent");
+  assert.doesNotMatch(page, /Pick projects from one workspace/);
+  assert.equal((await connection("Multi home")).workspace_id, `wsp_${ownerId}`);
+  // A zero-project connection can immediately be given projects from both Personal and Bob's team.
+  ok(await putProjects((await connection("Multi home")).id, [{ project_id: A, access: "read" }, { project_id: BOBP, access: "read_write" }]));
+  assert.equal((await read(zero, A, DOCA)).isError, false);
+  assert.equal((await read(zero, BOBP, BOBDOC)).isError, false);
+  // A legacy connect_workspace param that isn't a workspace the signer belongs to is still refused.
   await assert.rejects(h.connectMcpAgent({}, { clientName: "Stranger", extra: { label: "Stranger", connect_workspace: "wsp_not_mine" } }), /no interstitial redirect/);
   assert.equal(await connection("Stranger"), undefined);
-  // A viewer can't connect an agent to a workspace (member needed), and the picker doesn't offer it.
-  ok(await bob.req("PATCH", `/api/workspaces/${WS}/members/${ownerId}`, { role: "viewer" }));
-  try {
-    await assert.rejects(h.connectMcpAgent({}, { clientName: "Viewer home", onConsent: (html) => { page = html; }, extra: { label: "Viewer home", connect_workspace: WS } }), /no interstitial redirect/);
-    assert.doesNotMatch(page, /Workspace for this connection/, "one eligible workspace: no picker");
-    assert.equal(await connection("Viewer home"), undefined);
-  } finally { ok(await bob.req("PATCH", `/api/workspaces/${WS}/members/${ownerId}`, { role: "member" })); }
 });
 
-test("consent Set all: fills one workspace's projects, keeps the name, grants nothing until Connect", async () => {
+test("consent Set all: fills one workspace's projects, keeps other workspaces and the name, grants nothing until Connect", async () => {
   const checked = (html, pid) => new RegExp(`name="access:${pid}" value="(\\w+)" checked`).exec(html)?.[1];
   let page = "", seen = null;
-  // Read for the Personal workspace (Alpha, Beta): both set to Read, Bob's team cleared, the typed name kept.
+  // Read for the Personal workspace (Alpha, Beta): both set to Read, Bob's team kept as Write, the typed name kept.
   await assert.rejects(h.connectMcpAgent({ [BOBP]: "write" }, { clientName: "Bulk", onConsent: (x) => { page = x; }, onGrant: (status, html) => { seen = { status, html }; },
     extra: { label: "Bulk name", bulk: `read:wsp_${ownerId}` } }), /no interstitial redirect/);
   assert.match(page, /aria-label="Set all in Personal"/);
   assert.doesNotMatch(page, /aria-label="Set all in Bob/, "a single-project workspace has no Set all");
   assert.equal(seen.status, 200);
-  assert.deepEqual([checked(seen.html, A), checked(seen.html, B), checked(seen.html, BOBP)], ["read", "read", "none"]);
+  assert.deepEqual([checked(seen.html, A), checked(seen.html, B), checked(seen.html, BOBP)], ["read", "read", "write"]);
   assert.match(seen.html, /name="label"[^>]*value="Bulk name"/);
   assert.doesNotMatch(seen.html, /role="alert"/);
   assert.equal(await connection("Bulk name"), undefined, "nothing granted");
@@ -265,13 +258,53 @@ test("editing projects takes effect on the agent's next request: add, upgrade to
   assert.deepEqual(audits, [`${A}:ok:added:read`, `${A}:ok:changed:read_write`, `${B}:ok:added:read`, `${A}:ok:changed:read`, `${A}:ok:removed`, `${B}:ok:removed`, `${B}:ok:added:read_write`]);
 });
 
-test("scope edit is refused for: other workspaces, projects the editor can't reach, non-managers, agents, bad input, read-only roles", async () => {
+test("scope edit allows the creator's other workspaces and refuses unreachable projects, non-managers, agents, bad input, read-only roles", async () => {
   const agent = await h.connectMcpAgent({ [A]: "read" }, { clientName: "Guarded", extra: { label: "Guarded" } });
   const c = await connection("Guarded");
   const unchanged = async () => assert.deepEqual((await connection("Guarded")).projects.map((p) => [p.id, p.access]), [[A, "read"]], "nothing changed");
-  // The connection lives in the owner's personal workspace: a project of Bob's team is refused.
-  const cross = await putProjects(c.id, [{ project_id: A, access: "read" }, { project_id: BOBP, access: "read" }]);
-  assert.equal(cross.status, 400); assert.match(cross.body.error.message, /one workspace/);
+  // The creator can add a project from Bob's team to their Personal connection; Bob's admin PUT only touches Bob's team.
+  ok(await putProjects(c.id, [{ project_id: A, access: "read" }, { project_id: BOBP, access: "read" }]));
+  assert.equal((await read(agent, BOBP, BOBDOC)).isError, false);
+  // Bob (non-creator admin of Bob's team) does NOT see Owner's Personal home workspace_id in /api/access.
+  const bobEntry = ok(await bob.req("GET", "/api/access")).connections.find((x) => x.id === c.id);
+  assert.ok(bobEntry && bobEntry.workspace_id === WS, `expected only Bob's workspace, got ${bobEntry?.workspace_id}`);
+  assert.deepEqual(bobEntry.workspace_ids, [WS]);
+  // Bob can replace his workspace's only project on a mixed connection with another project in his workspace,
+  // and removing his last project clears review_grants too (never leaving stale review authority).
+  const bobP2 = ok(await bob.req("POST", "/api/projects", { title: "Bob project 2", workspace_id: WS }), 201).id;
+  ok(await bob.req("PUT", "/api/review-grants", { path_kind: "oauth", path_id: c.id, project_id: BOBP, can_review: true }));
+  assert.equal(sql(`SELECT COUNT(*) AS n FROM review_grants WHERE path_kind = 'oauth' AND path_id = '${c.id}' AND project_id = '${BOBP}'`)[0].n, 1);
+  ok(await putProjects(c.id, [{ project_id: bobP2, access: "read_write" }], bob));
+  assert.equal(sql(`SELECT COUNT(*) AS n FROM review_grants WHERE path_kind = 'oauth' AND path_id = '${c.id}' AND project_id = '${BOBP}'`)[0].n, 0, "replacing Bob's last project cleared BOBP review_grant");
+  assert.equal(sql(`SELECT can_write FROM oauth_connections WHERE id = '${c.id}'`)[0].can_write, 1);
+  // Bob removing his remaining project via PUT [] updates can_write back to 0 and leaves Owner's A untouched.
+  ok(await bob.req("PUT", "/api/review-grants", { path_kind: "oauth", path_id: c.id, project_id: bobP2, can_review: true }));
+  ok(await putProjects(c.id, [], bob));
+  assert.equal(sql(`SELECT COUNT(*) AS n FROM review_grants WHERE path_kind = 'oauth' AND path_id = '${c.id}' AND project_id = '${bobP2}'`)[0].n, 0, "PUT [] cleared bobP2 review_grant");
+  assert.equal(sql(`SELECT can_write FROM oauth_connections WHERE id = '${c.id}'`)[0].can_write, 0, "can_write recomputed after admin removed last managed project");
+  assert.equal((await read(agent, BOBP, BOBDOC)).isError, true);
+  assert.equal((await read(agent, A, DOCA)).isError, false);
+  // Re-add BOBP + grant review, then remove via POST /revoke { scope: "workspace" }: review_grant is also cleared,
+  // and even if Owner removes A first, scope: "workspace" NEVER widens into a full connection revoke.
+  ok(await putProjects(c.id, [{ project_id: A, access: "read" }, { project_id: BOBP, access: "read" }]));
+  ok(await bob.req("PUT", "/api/review-grants", { path_kind: "oauth", path_id: c.id, project_id: BOBP, can_review: true }));
+  const revScoped = ok(await bob.req("POST", `/api/connections/${c.id}/revoke`, { scope: "workspace" }));
+  assert.equal(revScoped.scope_removed, true);
+  assert.equal(revScoped.connection_revoked, false);
+  assert.equal(sql(`SELECT COUNT(*) AS n FROM review_grants WHERE path_kind = 'oauth' AND path_id = '${c.id}' AND project_id = '${BOBP}'`)[0].n, 0, "removeAdminScope cleared review_grant");
+  assert.equal((await read(agent, A, DOCA)).isError, false);
+  // A viewer of another workspace who happens to administer Bob's team cannot list Owner's connection on that project.
+  const otherWs = ok(await owner.req("POST", "/api/workspaces", { name: "Owner shared" }), 201).id;
+  const otherP = ok(await owner.req("POST", "/api/projects", { title: "Owner shared proj", workspace_id: otherWs }), 201).id;
+  const invBob = ok(await owner.req("POST", `/api/workspaces/${otherWs}/invites`, { email: "bob@example.test", role: "viewer" }), 201);
+  ok(await bob.req("POST", "/api/invites/accept", { token: invBob.accept_url.split("/").pop() }));
+  ok(await putProjects(c.id, [{ project_id: A, access: "read" }, { project_id: BOBP, access: "read" }, { project_id: otherP, access: "read_write" }]));
+  assert.deepEqual(ok(await bob.req("GET", `/api/projects/${otherP}/connections`)).connections, [], "Bob (viewer in otherWs, admin in WS) must not see Owner's connection on otherP");
+  assert.equal((await bob.req("POST", `/api/projects/${otherP}/connections/${c.id}/revoke`, {})).status, 404);
+  // Clean back to just A for the remaining assertions below.
+  ok(await putProjects(c.id, [{ project_id: A, access: "read" }]));
+  ok(await bob.req("DELETE", `/api/projects/${bobP2}`, { confirm_title: "Bob project 2" }));
+  ok(await owner.req("DELETE", `/api/projects/${otherP}`, { confirm_title: "Owner shared proj" }));
   await unchanged();
   assert.equal((await putProjects(c.id, [{ project_id: "prj_nope", access: "read" }])).status, 404);
   assert.equal((await putProjects(c.id, [{ project_id: A, access: "read" }, { project_id: A, access: "read_write" }])).status, 400, "duplicate");
@@ -384,12 +417,14 @@ test("Connections page: name, host, project chips, Edit projects, Rename and Dis
     assert.match(await text(), /No projects shared yet/);
     assert.match(await page.$eval(card, (e) => e.querySelector("details.conn-details").innerHTML), /http:\/\/127\.0\.0\.1:5998\/cb/, "full redirect URL in the details");
     const click = (label) => page.evaluate((sel, l) => [...document.querySelector(sel).querySelectorAll("button")].find((b) => b.textContent === l).click(), card, label);
-    // Edit projects: only projects of the connection's workspace; Read & edit on Alpha, Read on Beta.
+    // Edit projects: grouped by workspace, showing both Personal and Bob's team; Read & edit on Alpha, Read on Beta and Bob project.
     await click("Edit projects");
     await page.waitForSelector(`${card} .scope-row`);
     assert.doesNotMatch(await text(), /\bnull\b/, "the editor prints no stray null");
+    const wsHeadings = await page.$$eval(`${card} .scope-ws`, (els) => els.map((e) => e.textContent));
+    assert.deepEqual(wsHeadings, ["Personal", "Bob's team"]);
     const rows = await page.$$eval(`${card} .scope-row .scope-name`, (els) => els.map((e) => e.textContent));
-    assert.ok(rows.includes("Alpha") && rows.includes("Beta") && !rows.includes("Bob project"), rows.join());
+    assert.ok(rows.includes("Alpha") && rows.includes("Beta") && rows.includes("Bob project"), rows.join());
     const offLabels = await page.$$eval(`${card} .scope-row select`, (els) => els[0].options[0].textContent);
     assert.equal(offLabels, "Off");
     // Set all, then back to Off: every row follows; nothing is saved yet.
@@ -403,15 +438,43 @@ test("Connections page: name, host, project chips, Edit projects, Rename and Dis
     await page.evaluate((sel) => {
       for (const s of document.querySelector(sel).querySelectorAll(".scope-row select")) {
         const name = s.getAttribute("aria-label");
-        if (name === "Access to Alpha") s.value = "read_write"; else if (name === "Access to Beta") s.value = "read"; else continue;
+        if (name === "Access to Alpha") s.value = "read_write";
+        else if (name === "Access to Beta" || name === "Access to Bob project") s.value = "read";
+        else continue;
         s.dispatchEvent(new Event("change", { bubbles: true }));
       }
     }, card);
     await click("Save projects");
-    await page.waitForFunction((sel) => /Alpha\s*read & edit/.test(document.querySelector(sel).innerText) && /Beta\s*read/.test(document.querySelector(sel).innerText), {}, card)
+    await page.waitForFunction((sel) => /Alpha\s*read & edit/.test(document.querySelector(sel).innerText) && /Bob's team/.test(document.querySelector(sel).innerText) && /Bob project\s*read/.test(document.querySelector(sel).innerText), {}, card)
       .catch(async (e) => { throw new Error(`${e.message}: ${await page.evaluate(() => document.body.innerText.slice(0, 1500))}`); });
-    assert.deepEqual((await connection("Browser agent")).projects.map((p) => [p.id, p.access]).sort(), [[A, "read+write"], [B, "read"]]);
-    assert.equal((await read(agent, A, DOCA)).isError, false, "the agent reads without reconnecting");
+    assert.deepEqual((await connection("Browser agent")).projects.map((p) => [p.id, p.access]).sort(), [[A, "read+write"], [B, "read"], [BOBP, "read"]].sort());
+    assert.equal((await read(agent, A, DOCA)).isError, false, "the agent reads Personal without reconnecting");
+    assert.equal((await read(agent, BOBP, BOBDOC)).isError, false, "the agent reads Bob's team without reconnecting");
+    // Bob (admin of Bob's team) sees only Bob's team on this multi-workspace card, with Remove from my workspaces instead of Disconnect/Rename.
+    const bobCtx = await browser.createBrowserContext();
+    try {
+      const bp = await bobCtx.newPage();
+      await bp.setViewport({ width: 1280, height: 900 });
+      const [bcn, bcv] = bob.cookie.split("=");
+      await bp.setCookie({ name: bcn, value: bcv, url: h.appUi });
+      bp.on("dialog", (d) => d.accept());
+      await bp.goto(`${h.appUi}/#/settings/apps`);
+      await bp.waitForSelector(card);
+      const bobButtons = await bp.$eval(card, (e) => [...e.querySelectorAll(".conn-head button")].map((b) => b.textContent));
+      assert.deepEqual(bobButtons, ["Edit projects", "Remove from my workspaces"]);
+      const bobCardText = await bp.$eval(card, (e) => e.innerText);
+      assert.match(bobCardText, /In workspaces you administer, it can use:/);
+      assert.match(bobCardText, /Until disconnected/);
+      assert.match(bobCardText, /Bob project/);
+      assert.doesNotMatch(bobCardText, /Alpha|Beta/, "Bob never sees Owner's Personal projects");
+      await bp.evaluate((sel) => [...document.querySelector(sel).querySelectorAll("button")].find((b) => b.textContent === "Remove from my workspaces").click(), card);
+      await bp.waitForFunction((sel) => !document.querySelector(sel), {}, card);
+      assert.equal((await read(agent, BOBP, BOBDOC)).isError, true, "Bob's team access removed");
+      assert.equal((await read(agent, A, DOCA)).isError, false, "Owner's Personal access intact");
+    } finally { await bobCtx.close(); }
+    // Reload Owner's Connections page and verify Rename, remove all, and Disconnect.
+    await page.reload();
+    await page.waitForSelector(card);
     // Rename.
     await click("Rename");
     await page.waitForSelector(`${card} input[aria-label="Name in Agent Library"]`);
