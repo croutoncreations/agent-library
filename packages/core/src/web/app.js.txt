@@ -4826,6 +4826,72 @@ async function viewArtifact(pid, aid, initialTab) {
   }
   var xferUi = transferArtifactUi();
 
+  // One-off / expiring read-only document share links (Priority 4B).
+  function docShareUi() {
+    var smsg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
+    var linkBox = h("div", { class: "card", hidden: true });
+    var list = h("ul", { class: "list", "aria-label": "Active share links" });
+    var labelIn = h("input", { type: "text", placeholder: "Optional note (e.g. For Jon)", maxLength: 80, "aria-label": "Share link label" });
+    var expSel = h("select", { "aria-label": "Link expiration" },
+      h("option", { value: "1", text: "Expires in 24 hours" }),
+      h("option", { value: "7", text: "Expires in 7 days", selected: true }),
+      h("option", { value: "30", text: "Expires in 30 days" }),
+      h("option", { value: "90", text: "Expires in 90 days" }),
+      h("option", { value: "never", text: "No expiration" }));
+    var createBtn = h("button", { type: "submit" }, "Create share link");
+    var loaded = false;
+    async function load() {
+      try {
+        var r = await api("GET", base + "/shares");
+        loaded = true;
+        list.replaceChildren();
+        var active = (r.shares || []).filter(function (s) { return !s.expired; });
+        if (!active.length) {
+          list.append(h("li", { class: "empty", text: "No active share links for this item." }));
+          return;
+        }
+        active.forEach(function (s) {
+          var metaBits = [];
+          metaBits.push(s.expires_at ? "Expires " + fmtDate(s.expires_at) : "No expiration");
+          if (s.last_accessed_at) metaBits.push("Last opened " + fmtDate(s.last_accessed_at));
+          var revBtn = h("button", { type: "button", class: "danger", onclick: async function () {
+            if (!await inlineConfirm(revBtn, revBtn, "Revoke this share link?", "Anyone with the link will immediately lose access.", "Revoke")) return;
+            revBtn.disabled = true; showMsg(smsg, "");
+            try { await api("DELETE", base + "/shares/" + enc(s.id)); showMsg(smsg, "Share link revoked.", true); await load(); }
+            catch (err) { showErr(smsg, err); revBtn.disabled = false; }
+          } }, "Revoke");
+          list.append(h("li", null, h("div", { class: "grow" }, h("strong", { text: s.label || "Read-only link" }), h("span", { class: "meta", text: metaBits.join(" · ") })), revBtn));
+        });
+      } catch (err) { showErr(smsg, err); }
+    }
+    var form = h("form", { class: "row", onsubmit: async function (e) {
+      e.preventDefault(); createBtn.disabled = true; showMsg(smsg, "");
+      try {
+        var days = expSel.value === "never" ? null : Number(expSel.value);
+        var r = await api("POST", base + "/shares", { label: labelIn.value.trim(), expires_in_days: days });
+        labelIn.value = "";
+        var urlInput = h("input", { class: "token", type: "text", readOnly: true, value: r.share_url, "aria-label": "Share link URL" });
+        linkBox.replaceChildren(
+          h("p", null, h("strong", { text: "Read-only link created" }), h("br"),
+            h("span", { class: "muted small", text: "Anyone with this link can view only this item (read-only). Copy it now — you won't see the full link again." })),
+          urlInput,
+          h("div", { class: "row" },
+            h("button", { type: "button", onclick: function () { urlInput.select(); copyText(urlInput.value, smsg); } }, icon("copy"), "Copy link"),
+            h("button", { type: "button", class: "secondary", onclick: function () { linkBox.hidden = true; linkBox.replaceChildren(); } }, "Done")));
+        linkBox.hidden = false; urlInput.focus(); urlInput.select();
+        await load();
+      } catch (err) { showErr(smsg, err); }
+      finally { createBtn.disabled = false; }
+    } }, labelIn, expSel, createBtn);
+    var box = h("details", { class: "doc-share-box", dataset: { write: "1" } },
+      h("summary", { text: "Share link (read-only)" }),
+      h("p", { class: "muted small", text: "Create a read-only link for just this document or file. The rest of your project stays private." }),
+      form, linkBox, smsg, list);
+    box.addEventListener("toggle", function () { if (box.open && !loaded) load(); });
+    return box;
+  }
+  var docShareBox = docShareUi();
+
   // shared panels
   var panels = {}, tabBtns = {};
   var tabNav = tabList("Document views");
@@ -5365,7 +5431,7 @@ async function viewArtifact(pid, aid, initialTab) {
   if (isTextDoc(A.meta.kind)) renderMarkdownEditor(A, data, { titleEl: titleEl, details: details, tabNav: tabNav, panels: panels, addTab: addTab, showTab: showTab, openHistory: function (rev) { VH.open(rev); showTab("history"); }, fillMeta: fillMeta, below: below });
   else if (isDataKind(A.meta.kind)) renderDataFile(A, data, { titleEl: titleEl, details: details, tabNav: tabNav, panels: panels, addTab: addTab, showTab: showTab, below: below });
   else renderBinary(A, data, { titleEl: titleEl, details: details, tabNav: tabNav, panels: panels, addTab: addTab, showTab: showTab, below: below });
-  below.append(xferUi.el);
+  below.append(docShareBox, xferUi.el);
   if (panels.preview) {
     panels.preview.classList.add("fs-host"); panels.preview.prepend(fsBtn);
     // Only rendered documents float the button over their own padded corner; pages (iframe), media and data

@@ -34,6 +34,7 @@ import { serveIcon, servePwa, serveShellVersion, shellVersion } from "./pwa.js";
 import { contentOrigin, handleContentHost, isContentHost, projectMedia, viewLinkRedirect, wantsContentHost } from "./view-links.js";
 import { deleteProject, listDeletedProjects, purgeDueProjects, purgeProjectNow, restoreProject } from "./project-deletion.js";
 import { createProjectInvite, listProjectShares, removeProjectMember, revokeProjectInvite, setProjectMemberRole } from "./project-sharing.js";
+import { createDocumentShare, listDocumentShares, revokeDocumentShare, serveDocumentShareContent, serveDocumentSharePage } from "./document-shares.js";
 import { purgeDeletingWorkspaces } from "./workspace-purge.js";
 import { acceptInvite, createInvite, createWorkspace, deleteWorkspace, listMembers, listWorkspaces, multiUser, previewInvite, removeMember, revokeInvite, setMemberRole, updateWorkspace } from "./workspaces.js";
 import { __name } from "./runtime.js";
@@ -190,6 +191,10 @@ async function route3(req, env, url, requestId, seen = {}) {
   const path = url.pathname;
   const m = req.method;
   if (m === "GET" && (path === "/" || path === "/index.html" || WEB_ROUTE.test(path) || /^\/invite\/p?inv_[A-Za-z0-9_-]{20,80}$/.test(path))) return appPage(env);
+  const dshPage = /^\/s\/(shr_[A-Za-z0-9_-]{20,80})$/.exec(path);
+  if (dshPage && m === "GET") return serveDocumentSharePage(req, env, url, dshPage[1]);
+  const dshContent = /^\/s\/(shr_[A-Za-z0-9_-]{20,80})\/content$/.exec(path);
+  if (dshContent && (m === "GET" || m === "HEAD")) return serveDocumentShareContent(req, env, url, dshContent[1]);
   if (m === "GET" && path === "/shell-version") return serveShellVersion();
   if (m === "GET" && path === "/app.js") return shellResponse(APP_JS, "text/javascript; charset=utf-8");
   if (m === "GET" && (path === "/manifest.webmanifest" || path === "/sw.js" || path.startsWith("/icons/"))) {
@@ -473,6 +478,11 @@ function legalLinks(env) {
     if (sub === "revisions" && rest.length === 5 && rest[4] === "review" && m === "POST") return out(await reviewRevision(ctx, pid, aid, Number(rest[3]), await body(req), key()));
     if (sub === "comments" && m === "GET") return json(await listComments(ctx, pid, aid, url.searchParams.get("cursor") ?? void 0));
     if (sub === "comments" && m === "POST") return out(await addComment(ctx, pid, aid, await body(req), key()));
+    if (sub === "shares") {
+      if (rest.length === 3 && m === "GET") return json(await listDocumentShares(ctx, pid, aid));
+      if (rest.length === 3 && m === "POST") return json(await createDocumentShare(ctx, pid, aid, await body(req), url.origin), 201);
+      if (rest.length === 4 && m === "DELETE") return json(await revokeDocumentShare(ctx, pid, aid, str(rest[3], "share", 64)));
+    }
   }
   return extraRoute(req, env, url, requestId, ctx);
 }
