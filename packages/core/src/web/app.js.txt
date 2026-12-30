@@ -3215,7 +3215,8 @@ function uploadForm(pid, target, onDone, accept, folderId) {
   var title = target ? null : h("input", { type: "text", placeholder: "Title (defaults to file name)", "aria-label": "Title", maxLength: 200 });
   var btn = h("button", { type: "submit" }, target ? "Upload new version" : "Upload");
   var dataEnabledP = accept === "all" ? dataFilesEnabled(pid) : Promise.resolve(true);
-  var singleKeys = {}, queue = [], running = false, destroyed = false, showQueue = false;
+  var singleKeys = {}, failedKeys = {}, queue = [], running = false, destroyed = false, showQueue = false;
+  function fileSig(f) { return [f.name, f.size, f.lastModified].join("|"); }
   S.cleanups.push(function () { destroyed = true; });
   function syncTitleField() {
     if (!title) return;
@@ -3331,12 +3332,15 @@ function uploadForm(pid, target, onDone, accept, folderId) {
         item.error = null;
         item.errorText = "";
         item.retryable = false;
+        if (item.file) delete failedKeys[fileSig(item.file)];
         batchSucceeded++;
         lastResult = r;
         renderRow(item);
       } catch (err) {
         if (destroyed) break;
         if (err && (err.code === "idempotency_key_reused" || err.code === "integrity_mismatch")) item.keys.fp = null;
+        if (item.file && item.keys && item.keys.fp) failedKeys[fileSig(item.file)] = item.keys;
+        else if (item.file) delete failedKeys[fileSig(item.file)];
         item.state = "failed";
         item.error = err;
         item.retryable = isRetryable(err);
@@ -3368,10 +3372,8 @@ function uploadForm(pid, target, onDone, accept, folderId) {
     }
     var doneCount = 0, failCount = 0;
     queue.forEach(function (it) { if (it.state === "done") doneCount++; else if (it.state === "failed") failCount++; renderRow(it); });
-    if (batchSucceeded > 0) {
-      file.value = ""; if (title) title.value = "";
-      if (onDone) onDone(lastResult);
-    }
+    file.value = ""; if (title) title.value = "";
+    if (batchSucceeded > 0 && onDone) onDone(lastResult);
     if (!authLost) {
       if (failCount === 0 && doneCount > 0) showMsg(msg, "Uploaded " + doneCount + " " + (doneCount === 1 ? "file" : "files") + ".", true);
       else if (doneCount > 0 && failCount > 0) showMsg(msg, "Uploaded " + doneCount + " of " + queue.length + " files; " + failCount + " failed.", false, true);
@@ -3403,7 +3405,8 @@ function uploadForm(pid, target, onDone, accept, folderId) {
     });
     files.forEach(function (f) {
       var useTitle = files.length === 1 && customTitle ? customTitle : f.name;
-      var item = { name: f.name, title: useTitle, size: f.size || 0, file: f, keys: singleForm ? singleKeys : {}, state: "queued", stepText: "Queued", result: null, error: null, errorText: "", retryable: false, row: showQueue ? h("li") : null };
+      var reused = singleForm ? singleKeys : (failedKeys[fileSig(f)] || {});
+      var item = { name: f.name, title: useTitle, size: f.size || 0, file: f, keys: reused, state: "queued", stepText: "Queued", result: null, error: null, errorText: "", retryable: false, row: showQueue ? h("li") : null };
       queue.push(item);
       if (item.row) { queueList.append(item.row); renderRow(item); }
     });
