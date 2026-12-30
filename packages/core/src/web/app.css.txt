@@ -276,6 +276,14 @@ main.drop-active{outline:2px dashed var(--accent);outline-offset:-6px;border-rad
 .upload-queue .uq-item .meta{display:block;font-size:12.5px;color:var(--muted);margin-top:2px}
 .upload-queue .uq-item .meta.uq-err{color:var(--bad)}
 .upload-queue .uq-retry{min-height:30px;padding:2px 10px;font-size:12.5px}
+/* ---------- cross-project move / copy ---------- */
+.transfer-box{margin-top:12px}
+.xfer-form{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.xfer-modes{gap:16px}
+.xfer-adv{margin:4px 0;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r2);background:var(--sunk)}
+.xfer-adv summary{cursor:pointer;font-size:13.5px;font-weight:600;color:var(--muted)}
+.xfer-adv .xfer-check{margin-top:8px;font-size:14px}
+.xfer-adv .muted{margin:6px 0 0}
 .filecard .ficon{width:44px;height:44px;border-radius:var(--r2);background:var(--accent-soft);color:var(--accent);display:flex;align-items:center;justify-content:center;flex:none}
 .filecard .ficon svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .token{font-family:ui-monospace,Menlo,monospace;width:100%}
