@@ -237,8 +237,11 @@ test("Chrome: embedded request opens isolated sign-in, grants read access and ca
   await frame.waitForSelector("a", { timeout: 5000 });
   assert.equal(await frame.$("form,script,input"), null);
   assert.ok(!(await frame.content()).includes(reg.client_id));
+  assert.ok(await frame.$eval("a", (a, expected) => a.href === expected, url));
+  await panel.bringToFront();
   const target = browser.waitForTarget(t => t.type() === "page" && t.url() === url, { timeout: 10000 });
-  await frame.click("a");
+  await frame.focus("a");
+  await panel.keyboard.press("Enter");
   const page = await (await target).page();
   await page.waitForSelector("button.primary");
   assert.ok(await page.evaluate(() => window.opener === null && window.top === window && !document.referrer));
