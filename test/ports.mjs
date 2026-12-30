@@ -15,6 +15,7 @@ const offset = Number(process.env.AGENT_LIBRARY_TEST_PORT_OFFSET ?? process.env.
 if (!Number.isInteger(offset) || offset < 0 || offset > 6000 || offset % 3000 !== 0) throw new Error("AGENT_LIBRARY_TEST_PORT_OFFSET must be 0, 3000 or 6000");
 const range = (ports) => Object.freeze(Object.fromEntries(Object.entries(ports).map(([name, port]) => [name, port + offset])));
 export const SERVER_PORTS = range({
+  "project-sharing": 21002,
   "transfer-artifact": 21003,
   "multi-upload": 21004,
   "oauth-idem-scope": 21005,

@@ -151,9 +151,14 @@ export const usageSql = {
     + (SELECT COALESCE(SUM(expected_size), 0) FROM uploads WHERE project_id IN (${PROJECTS_OF(ws)})
          AND (state IN ('receiving','sealed') OR (state IN ('pending','received') AND expires_at > ${NOW_MS}))))`,
   projects: (ws) => `(SELECT COUNT(*) FROM (${LIVE_PROJECTS_OF(ws)}))`,
-  // Accepted members only; live pending invitations are their own limit.
-  members: (ws) => `(SELECT COUNT(*) FROM workspace_members WHERE workspace_id = ${ws})`,
-  pending_invites: (ws) => `(SELECT COUNT(*) FROM workspace_invites WHERE workspace_id = ${ws} AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ${NOW_MS})`,
+  // Accepted members only (workspace members plus distinct project-level guests on live projects); pending invites are their own limit.
+  members: (ws) => `(SELECT COUNT(*) FROM (
+    SELECT principal_id FROM workspace_members WHERE workspace_id = ${ws}
+    UNION
+    SELECT pm.principal_id FROM project_members pm WHERE pm.project_id IN (${LIVE_PROJECTS_OF(ws)}) AND pm.role IN ('member','viewer')
+  ))`,
+  pending_invites: (ws) => `((SELECT COUNT(*) FROM workspace_invites WHERE workspace_id = ${ws} AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ${NOW_MS})
+    + (SELECT COUNT(*) FROM project_invites WHERE project_id IN (${LIVE_PROJECTS_OF(ws)}) AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ${NOW_MS}))`,
   // Live OAuth connections (per workspace they cover, or home workspace when empty), API keys, publishing apps and
   // (legacy) project grant tokens.
   agents: (ws) => `((SELECT COUNT(*) FROM oauth_connections c WHERE c.revoked_at IS NULL AND c.expires_at > ${NOW_MS} AND ${oauthInWorkspaceSql("c", ws)})

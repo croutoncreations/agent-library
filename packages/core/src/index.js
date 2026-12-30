@@ -33,6 +33,7 @@ import { handleOAuthHost, originFor, statusPage } from "./oauth/server.js";
 import { serveIcon, servePwa, serveShellVersion, shellVersion } from "./pwa.js";
 import { contentOrigin, handleContentHost, isContentHost, projectMedia, viewLinkRedirect, wantsContentHost } from "./view-links.js";
 import { deleteProject, listDeletedProjects, purgeDueProjects, purgeProjectNow, restoreProject } from "./project-deletion.js";
+import { createProjectInvite, listProjectShares, removeProjectMember, revokeProjectInvite, setProjectMemberRole } from "./project-sharing.js";
 import { purgeDeletingWorkspaces } from "./workspace-purge.js";
 import { acceptInvite, createInvite, createWorkspace, deleteWorkspace, listMembers, listWorkspaces, multiUser, previewInvite, removeMember, revokeInvite, setMemberRole, updateWorkspace } from "./workspaces.js";
 import { __name } from "./runtime.js";
@@ -188,7 +189,7 @@ async function authRate(env, req, k, times = 1) {
 async function route3(req, env, url, requestId, seen = {}) {
   const path = url.pathname;
   const m = req.method;
-  if (m === "GET" && (path === "/" || path === "/index.html" || WEB_ROUTE.test(path) || /^\/invite\/inv_[A-Za-z0-9_-]{20,80}$/.test(path))) return appPage(env);
+  if (m === "GET" && (path === "/" || path === "/index.html" || WEB_ROUTE.test(path) || /^\/invite\/p?inv_[A-Za-z0-9_-]{20,80}$/.test(path))) return appPage(env);
   if (m === "GET" && path === "/shell-version") return serveShellVersion();
   if (m === "GET" && path === "/app.js") return shellResponse(APP_JS, "text/javascript; charset=utf-8");
   if (m === "GET" && (path === "/manifest.webmanifest" || path === "/sw.js" || path.startsWith("/icons/"))) {
@@ -360,6 +361,13 @@ function legalLinks(env) {
     if (rest.length === 1 && m === "GET") return json(await listGrants(ctx, pid));
     if (rest.length === 1 && m === "POST") return json(await createGrant(ctx, pid, await body(req)), 201);
     if (rest.length === 2 && m === "PATCH") return json(await updateGrant(ctx, pid, rest[1], await body(req)));
+  }
+  if (rest[0] === "shares") {
+    if (rest.length === 1 && m === "GET") return json(await listProjectShares(ctx, pid));
+    if (rest.length === 2 && rest[1] === "invites" && m === "POST") return json(await createProjectInvite(ctx, pid, await body(req), url.origin), 201);
+    if (rest.length === 3 && rest[1] === "invites" && m === "DELETE") return json(await revokeProjectInvite(ctx, pid, str(rest[2], "invite", 64)));
+    if (rest.length === 3 && rest[1] === "members" && m === "PATCH") return json(await setProjectMemberRole(ctx, pid, str(rest[2], "member", 64), await body(req)));
+    if (rest.length === 3 && rest[1] === "members" && m === "DELETE") return json(await removeProjectMember(ctx, pid, str(rest[2], "member", 64)));
   }
   if (rest[0] === "changes" && rest.length === 1 && m === "GET") return json(await listChanges(ctx,pid,chQuery(url.searchParams)));
   if (rest[0] === "audit" && m === "GET") return json(await listAudit(ctx, pid));

@@ -6,6 +6,7 @@ import { ROLES, ROLE_RANK, multiUserInstall, requireWorkspaceRole, workspaceRole
 import { HttpError, cutLists, nowIso, nowMs, randomId, sha256Hex, str } from "./util.js";
 import { checkHandle, ensureHandle } from "./paths.js";
 import { explainLimit, guardSql, limitError, limitGuard, ownedWorkspacesGuard, usageOf, usageSql } from "./limits.js";
+import { acceptProjectInvite, previewProjectInvite } from "./project-sharing.js";
 const isUnique = (e) => /UNIQUE|constraint/i.test(String(e?.message ?? e));
 const handleTaken = () => new HttpError(409, "handle_taken", "That address is already taken; choose another");
 
@@ -240,33 +241,47 @@ export async function revokeInvite(ctx, id, inviteId) {
   return { ok: true };
 }
 
-/** Preview an invite (signed-in person): workspace name, role, whether my email matches. Never reveals the email. */
+/** Preview an invite (signed-in person): workspace or project name, role, whether my email matches. Never reveals the email. */
 export async function previewInvite(ctx, input) {
   requireHuman(ctx);
-  const inv = await findInvite(ctx, input);
+  const email = await myEmail(ctx);
+  const inv = await findInvite(ctx, input, true);
+  if (!inv) {
+    const token = str(input?.token, "token", 80, { min: 10 });
+    const proj = await previewProjectInvite(ctx, await sha256Hex(token), email);
+    if (proj) return proj;
+    throw new HttpError(404, "not_found", "Invitation not found");
+  }
   const row = await ctx.env.DB.prepare(
     `SELECT w.name, p.label AS inviter, (SELECT role FROM workspace_members WHERE workspace_id = w.id AND principal_id = ?) AS my_role
      FROM workspaces w LEFT JOIN principals p ON p.id = ? WHERE w.id = ?`
   ).bind(ctx.principal.id, inv.invited_by, inv.workspace_id).first();
-  const email = await myEmail(ctx);
-  return { workspace_id: inv.workspace_id, workspace_name: row.name, inviter: row.inviter, role: inv.role, already_role: row.my_role ?? null,
+  return { kind: "workspace", workspace_id: inv.workspace_id, workspace_name: row.name, inviter: row.inviter, role: inv.role, already_role: row.my_role ?? null,
     email_matches: !!email && email === inv.email, signed_in_email: email };
 }
 
 export async function acceptInvite(ctx, input) {
   requireHuman(ctx);
-  const inv = await findInvite(ctx, input);
   const email = await myEmail(ctx);
+  const inv = await findInvite(ctx, input, true);
+  if (!inv) {
+    const token = str(input?.token, "token", 80, { min: 10 });
+    const proj = await acceptProjectInvite(ctx, await sha256Hex(token), email);
+    if (proj) return proj;
+    throw new HttpError(404, "not_found", "Invitation not found");
+  }
   // The verified sign-in email must match: a forwarded link alone grants nothing.
   if (!email || email !== inv.email) throw new HttpError(403, "email_mismatch", "This invitation was sent to a different email address. Sign in with that address.");
   const at = nowIso(), ms = nowMs();
-  // Members limit (accepted members only), checked in the claim. Someone already a member takes no new slot.
+  // Members limit (accepted members only), checked in the claim. Someone already counted in this workspace takes no new slot.
   const lg = await limitGuard(ctx.env, inv.workspace_id, { members: 1 });
-  const already = "EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = wi.workspace_id AND principal_id = ?)";
+  const already = `(EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = wi.workspace_id AND principal_id = ?)
+    OR EXISTS (SELECT 1 FROM project_members pm JOIN projects p ON p.id = pm.project_id AND p.deleted_at IS NULL
+      WHERE COALESCE(p.workspace_id, 'wsp_' || p.owner_id) = wi.workspace_id AND pm.principal_id = ? AND pm.role IN ('member','viewer')))`;
   const [claim, add] = await ctx.env.DB.batch([
     ctx.env.DB.prepare(`UPDATE workspace_invites AS wi SET accepted_at = ?, accepted_by = ? WHERE wi.id = ? AND wi.accepted_at IS NULL AND wi.revoked_at IS NULL AND wi.expires_at > ?
         AND EXISTS (SELECT 1 FROM workspaces w WHERE w.id = wi.workspace_id AND w.status = 'active')
-        AND (${already} OR ${lg.sql})`).bind(ms, ctx.principal.id, inv.id, ms, ctx.principal.id, ...lg.params),
+        AND (${already} OR ${lg.sql})`).bind(ms, ctx.principal.id, inv.id, ms, ctx.principal.id, ctx.principal.id, ...lg.params),
     // Never lowers an existing role: an owner accepting a viewer invite stays owner.
     ctx.env.DB.prepare(`INSERT INTO workspace_members (workspace_id, principal_id, role, added_by, created_at) SELECT ?, ?, ?, ?, ? WHERE changes() = 1
         ON CONFLICT (workspace_id, principal_id) DO NOTHING`).bind(inv.workspace_id, ctx.principal.id, inv.role, inv.invited_by, at),
@@ -288,12 +303,12 @@ export async function acceptInvite(ctx, input) {
   return { ok: true, workspace_id: inv.workspace_id };
 }
 
-async function findInvite(ctx, input) {
+async function findInvite(ctx, input, optional = false) {
   const token = str(input?.token, "token", 80, { min: 10 });
   const inv = await ctx.env.DB.prepare(
     `SELECT i.*, w.status FROM workspace_invites i JOIN workspaces w ON w.id = i.workspace_id WHERE i.token_hash = ?`
   ).bind(await sha256Hex(token)).first();
-  if (!inv) throw new HttpError(404, "not_found", "Invitation not found");
+  if (!inv) { if (optional) return null; throw new HttpError(404, "not_found", "Invitation not found"); }
   if (inv.status !== "active") throw new HttpError(410, "workspace_unavailable", "This workspace is no longer available");
   if (inv.revoked_at !== null || inv.accepted_at !== null || inv.expires_at <= nowMs()) throw new HttpError(410, "invite_used", "This invitation was already used, revoked or has expired");
   return inv;

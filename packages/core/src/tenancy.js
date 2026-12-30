@@ -32,22 +32,29 @@ export const personalWorkspaceId = (principalId) => `wsp_${principalId}`;
  */
 const statusOk = (alias, allowSuspended) => allowSuspended ? `${alias}.status IN ('active','suspended')` : `${alias}.status = 'active'`;
 const rankCase = (expr) => `CASE ${expr} WHEN 'owner' THEN 4 WHEN 'admin' THEN 3 WHEN 'member' THEN 2 WHEN 'viewer' THEN 1 ELSE 0 END`;
+// Effective role rank: workspace member capped by optional project_members row, OR project-level guest
+// (project_members row without workspace_members, strictly capped at member/viewer and never admin/owner).
+const effectiveRankSql = (wmRole, pmRole) =>
+  `CASE WHEN ${wmRole} IS NOT NULL THEN MIN(${rankCase(wmRole)}, CASE WHEN ${pmRole} IS NULL THEN 4 ELSE ${rankCase(pmRole)} END)
+        WHEN ${pmRole} IN ('member','viewer') THEN ${rankCase(pmRole)}
+        ELSE 0 END`;
 
 /**
  * SQL: does the human `principalExpr` have at least `need` on the project `projectIdExpr`?
  * Both are SQL expressions ("?" placeholders are bound by the caller, principal first, then project).
- * Effective role = workspace role, capped by a project_members row if present; the workspace must be active and
- * the project not deleted (D21: every human and agent gate is built from this, so a deleted project is closed to all).
+ * Effective role = workspace role capped by project_members if a workspace member, or guest project_members role
+ * ('member'/'viewer' only) if shared directly; the workspace must be active and the project not deleted.
  */
 export function memberRoleSql(projectIdExpr, need, principalExpr = "?", allowSuspended = need === "viewer") {
   const min = ROLE_RANK[need];
   if (!min) throw new Error("bad role " + need);
   return `EXISTS (SELECT 1 FROM projects t_p
       JOIN workspaces t_w ON t_w.id = ${projectWorkspaceSql("t_p")}
-      JOIN workspace_members t_m ON t_m.workspace_id = t_w.id AND t_m.principal_id = ${principalExpr}
-      LEFT JOIN project_members t_pm ON t_pm.project_id = t_p.id AND t_pm.principal_id = t_m.principal_id
+      JOIN principals t_u ON t_u.id = ${principalExpr}
+      LEFT JOIN workspace_members t_m ON t_m.workspace_id = t_w.id AND t_m.principal_id = t_u.id
+      LEFT JOIN project_members t_pm ON t_pm.project_id = t_p.id AND t_pm.principal_id = t_u.id
       WHERE t_p.id = ${projectIdExpr} AND t_p.deleted_at IS NULL AND ${statusOk("t_w", allowSuspended)}
-        AND MIN(${rankCase("t_m.role")}, CASE WHEN t_pm.role IS NULL THEN 4 ELSE ${rankCase("t_pm.role")} END) >= ${min})`;
+        AND ${effectiveRankSql("t_m.role", "t_pm.role")} >= ${min})`;
 }
 
 /** SQL: human `principalExpr` has at least `need` in active workspace `workspaceExpr` (both SQL expressions). */
@@ -92,12 +99,12 @@ export async function requireWorkspaceRole(ctx, workspaceId, need, allowSuspende
 export async function projectRole(env, principalId, projectId) {
   return env.DB.prepare(
     `SELECT t_w.id AS workspace_id, t_w.status,
-       CASE MIN(${rankCase("t_m.role")}, CASE WHEN t_pm.role IS NULL THEN 4 ELSE ${rankCase("t_pm.role")} END)
+       CASE ${effectiveRankSql("t_m.role", "t_pm.role")}
          WHEN 4 THEN 'owner' WHEN 3 THEN 'admin' WHEN 2 THEN 'member' WHEN 1 THEN 'viewer' ELSE NULL END AS role
      FROM projects t_p JOIN workspaces t_w ON t_w.id = ${projectWorkspaceSql("t_p")}
-     JOIN workspace_members t_m ON t_m.workspace_id = t_w.id AND t_m.principal_id = ?
-     LEFT JOIN project_members t_pm ON t_pm.project_id = t_p.id AND t_pm.principal_id = t_m.principal_id
-     WHERE t_p.id = ? AND t_p.deleted_at IS NULL`
+     LEFT JOIN workspace_members t_m ON t_m.workspace_id = t_w.id AND t_m.principal_id = ?1
+     LEFT JOIN project_members t_pm ON t_pm.project_id = t_p.id AND t_pm.principal_id = ?1
+     WHERE t_p.id = ?2 AND t_p.deleted_at IS NULL`
   ).bind(principalId, projectId).first();
 }
 
@@ -120,16 +127,25 @@ export const VISIBLE_PROJECTS_MAX = 1000;
 export async function visibleProjects(env, principalId) {
   const cols = `t_p.id, t_p.title, t_p.slug, t_p.created_at, t_w.id AS workspace_id, t_w.name AS workspace_name, t_w.handle AS workspace_handle, t_w.personal, t_w.status AS workspace_status, t_w.created_at AS ws_created, t_m.role AS ws_role,
        CASE MIN(${rankCase("t_m.role")}, CASE WHEN t_pm.role IS NULL THEN 4 ELSE ${rankCase("t_pm.role")} END)
-         WHEN 4 THEN 'owner' WHEN 3 THEN 'admin' WHEN 2 THEN 'member' WHEN 1 THEN 'viewer' ELSE NULL END AS role`;
+         WHEN 4 THEN 'owner' WHEN 3 THEN 'admin' WHEN 2 THEN 'member' WHEN 1 THEN 'viewer' ELSE NULL END AS role,
+       0 AS shared_guest, NULL AS owner_label`;
   const from = (join) => `FROM workspace_members t_m JOIN workspaces t_w ON t_w.id = t_m.workspace_id AND ${statusOk("t_w", true)}
      JOIN projects t_p ON ${join} AND t_p.deleted_at IS NULL
      LEFT JOIN project_members t_pm ON t_pm.project_id = t_p.id AND t_pm.principal_id = t_m.principal_id
      WHERE t_m.principal_id = ?`;
+  const guestCols = `t_p.id, t_p.title, t_p.slug, t_p.created_at, t_w.id AS workspace_id, t_w.name AS workspace_name, t_w.handle AS workspace_handle, t_w.personal, t_w.status AS workspace_status, t_w.created_at AS ws_created, NULL AS ws_role,
+       t_pm.role AS role, 1 AS shared_guest, (SELECT label FROM principals WHERE id = t_w.created_by) AS owner_label`;
+  const guestFrom = `FROM project_members t_pm
+     JOIN projects t_p ON t_p.id = t_pm.project_id AND t_p.deleted_at IS NULL
+     JOIN workspaces t_w ON t_w.id = ${projectWorkspaceSql("t_p")} AND ${statusOk("t_w", true)}
+     LEFT JOIN workspace_members t_m ON t_m.workspace_id = t_w.id AND t_m.principal_id = t_pm.principal_id
+     WHERE t_pm.principal_id = ? AND t_m.principal_id IS NULL AND t_pm.role IN ('member','viewer')`;
   const r = await env.DB.prepare(
     `SELECT * FROM (SELECT ${cols} ${from("t_p.workspace_id = t_w.id")}
-     UNION ALL SELECT ${cols} ${from("t_p.workspace_id IS NULL AND t_w.personal = 1 AND t_p.owner_id = substr(t_w.id, 5)")})
-     WHERE role IS NOT NULL ORDER BY personal DESC, ws_created, created_at LIMIT ${VISIBLE_PROJECTS_MAX + 1}`
-  ).bind(principalId, principalId).all();
+     UNION ALL SELECT ${cols} ${from("t_p.workspace_id IS NULL AND t_w.personal = 1 AND t_p.owner_id = substr(t_w.id, 5)")}
+     UNION ALL SELECT ${guestCols} ${guestFrom})
+     WHERE role IS NOT NULL ORDER BY shared_guest ASC, personal DESC, ws_created, created_at LIMIT ${VISIBLE_PROJECTS_MAX + 1}`
+  ).bind(principalId, principalId, principalId).all();
   // Rows without access (role NULL) are dropped in the query, so they don't use up the VISIBLE_PROJECTS_MAX slots.
   const out = r.results.slice(0, VISIBLE_PROJECTS_MAX);
   // True when the person can see more than VISIBLE_PROJECTS_MAX projects (only the first ones are listed).

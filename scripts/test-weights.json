@@ -81,6 +81,7 @@
   "project-changes-storage.test.mjs": 1,
   "project-changes.test.mjs": 23,
   "project-deletion.test.mjs": 51,
+  "project-sharing.test.mjs": 10,
   "ranked-search.test.mjs": 51,
   "render-limit.test.mjs": 41,
   "retention-cleanup.test.mjs": 1,
