@@ -30,7 +30,12 @@ function withWebUrls(tool, args, projectId, result, origin) {
     case "list_artifacts":
       return { ...result, artifacts: (result.artifacts ?? []).map((a) => {
         const p = a.project_id ?? pid;
-        return { ...a, web_url: artifactWebUrl(origin, p, a.id), ...a.kind === "markdown" || a.kind === "html" ? { preview_url: previewWebUrl(origin, p, a.id) } : {} };
+        return {
+          ...a,
+          web_url: artifactWebUrl(origin, p, a.id),
+          ...a.kind === "markdown" || a.kind === "html" ? { preview_url: previewWebUrl(origin, p, a.id) } : {},
+          ...a.kind === "html" || a.kind === "binary" ? { open_url: openWebUrl(origin, p, a.id) } : {}
+        };
       }) };
     case "read_artifact":
       if (!result.artifact) return result;
@@ -39,7 +44,8 @@ function withWebUrls(tool, args, projectId, result, origin) {
         return { ...result, artifact: {
           ...result.artifact,
           web_url: artifactWebUrl(origin, p, id),
-          ...result.artifact.kind === "markdown" || result.artifact.kind === "html" ? { preview_url: previewWebUrl(origin, p, id) } : {}
+          ...result.artifact.kind === "markdown" || result.artifact.kind === "html" ? { preview_url: previewWebUrl(origin, p, id) } : {},
+          ...result.artifact.kind === "html" || result.artifact.kind === "binary" ? { open_url: openWebUrl(origin, p, id) } : {}
         }, web_url_opens: "current_document" };
       }
     case "artifact_history":
@@ -52,31 +58,35 @@ function withWebUrls(tool, args, projectId, result, origin) {
     case "save_markdown": {
       const aid = result.artifact_id ?? args?.artifact_id;
       if (!pid || !aid) return result;
-      return { ...result, web_url: artifactWebUrl(origin, pid, aid), preview_url: previewWebUrl(origin, pid, aid) };
+      const isHtml = result.kind === "html" || args?.kind === "html";
+      return { ...result, web_url: artifactWebUrl(origin, pid, aid), preview_url: previewWebUrl(origin, pid, aid), ...isHtml ? { open_url: openWebUrl(origin, pid, aid) } : {} };
     }
     default:
       return result;
   }
 }
-var WEB_ROUTE, projectWebUrl, artifactWebUrl, previewWebUrl, WEB_URL_DESCRIPTION, PREVIEW_URL_DESCRIPTION, U, PU, OPENS, obj, WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE;
-WEB_ROUTE = /^\/(?:p\/([^/]+)(?:\/a\/([^/]+)(?:\/(preview|edit))?)?|connections\/[A-Za-z0-9_-]+)\/?$/;
+var WEB_ROUTE, projectWebUrl, artifactWebUrl, previewWebUrl, openWebUrl, WEB_URL_DESCRIPTION, PREVIEW_URL_DESCRIPTION, OPEN_URL_DESCRIPTION, U, PU, OU, OPENS, obj, WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE;
+WEB_ROUTE = /^\/(?:p\/([^/]+)(?:\/a\/([^/]+)(?:\/(preview|edit|open))?)?|connections\/[A-Za-z0-9_-]+)\/?$/;
 projectWebUrl = (origin, projectId) => `${origin}/p/${encodeURIComponent(projectId)}`;
 artifactWebUrl = (origin, projectId, artifactId) => `${projectWebUrl(origin, projectId)}/a/${encodeURIComponent(artifactId)}`;
 previewWebUrl = (origin, projectId, artifactId) => `${artifactWebUrl(origin, projectId, artifactId)}/preview`;
+openWebUrl = (origin, projectId, artifactId) => `${artifactWebUrl(origin, projectId, artifactId)}/open`;
 WEB_URL_DESCRIPTION = "web_url: link for the user's web browser (Agent Library owner UI). It opens the item in the app and may require the user to sign in; it is not a public share link and grants no access. Do not fetch it as an API.";
 PREVIEW_URL_DESCRIPTION = "preview_url (Markdown and HTML documents): opens the rendered, read-only view of the document. Documents also open rendered from web_url, with an Edit tab one tap away. Same sign-in rules as web_url; not a share link.";
+OPEN_URL_DESCRIPTION = "open_url (HTML pages and binary files): opens the rendered asset directly in the user's browser on the isolated user-content domain (full HTML page with relative same-project links, or inline image/video/PDF). Same sign-in rules as web_url; not a share link. Rendered HTML restricts scripts, styles, images, media, fonts and fetch to 'self' data: blob:, so reference sibling project assets via relative paths or inline data URLs rather than external CDNs.";
 U = { type: "string", description: WEB_URL_DESCRIPTION };
 PU = { type: "string", description: PREVIEW_URL_DESCRIPTION };
+OU = { type: "string", description: OPEN_URL_DESCRIPTION };
 OPENS = { type: "string", enum: ["current_document"], description: "The web_url opens the current document; the browser app has no per-revision link." };
 obj = (props) => ({ type: "object", properties: props, additionalProperties: true });
 WEB_URL_OUTPUT_SCHEMAS = {
   list_projects: obj({ projects: { type: "array", items: obj({ id: { type: "string" }, title: { type: "string" }, web_url: { ...U, description: "Project page. " + WEB_URL_DESCRIPTION } }) } }),
-  list_artifacts: obj({ artifacts: { type: "array", items: obj({ id: { type: "string" }, project_id: { type: "string" }, title: { type: "string" }, web_url: { ...U, description: "Document page (editor for Markdown). " + WEB_URL_DESCRIPTION }, preview_url: PU }) } }),
-  read_artifact: obj({ artifact: obj({ id: { type: "string" }, project_id: { type: "string" }, web_url: { ...U, description: "Current document page, editor for Markdown (even when a past revision was read). " + WEB_URL_DESCRIPTION }, preview_url: PU }), web_url_opens: OPENS }),
+  list_artifacts: obj({ artifacts: { type: "array", items: obj({ id: { type: "string" }, project_id: { type: "string" }, title: { type: "string" }, web_url: { ...U, description: "Document page (editor for Markdown). " + WEB_URL_DESCRIPTION }, preview_url: PU, open_url: OU }) } }),
+  read_artifact: obj({ artifact: obj({ id: { type: "string" }, project_id: { type: "string" }, web_url: { ...U, description: "Current document page, editor for Markdown (even when a past revision was read). " + WEB_URL_DESCRIPTION }, preview_url: PU, open_url: OU }), web_url_opens: OPENS }),
   artifact_history: obj({ revisions: { type: "array", items: obj({ rev: { type: "integer" }, version_url: { ...U, description: "Opens this version read-only in the owner's app (History tab), with compare and restore. " + WEB_URL_DESCRIPTION } }) }, web_url: { ...U, description: "Current document page. " + WEB_URL_DESCRIPTION }, web_url_opens: OPENS }),
-  create_markdown: obj({ artifact_id: { type: "string" }, revision: { type: "integer" }, web_url: { ...U, description: "Editor page of the created document. " + WEB_URL_DESCRIPTION }, preview_url: PU }),
-  save_markdown: obj({ artifact_id: { type: "string" }, revision: { type: "integer" }, web_url: { ...U, description: "Editor page of the saved document (current revision). " + WEB_URL_DESCRIPTION }, preview_url: PU })
+  create_markdown: obj({ artifact_id: { type: "string" }, revision: { type: "integer" }, web_url: { ...U, description: "Editor page of the created document. " + WEB_URL_DESCRIPTION }, preview_url: PU, open_url: OU }),
+  save_markdown: obj({ artifact_id: { type: "string" }, revision: { type: "integer" }, web_url: { ...U, description: "Editor page of the saved document (current revision). " + WEB_URL_DESCRIPTION }, preview_url: PU, open_url: OU })
 };
-WEB_URL_TOOL_NOTE = " Results include browser links for the user (sign-in may be required): web_url opens the item (the editor for Markdown); for Markdown, preview_url opens the rendered read-only view, the better link for reading a document.";
+WEB_URL_TOOL_NOTE = " Results include browser links for the user (sign-in may be required): web_url opens the item in Agent Library; preview_url opens the rendered view for Markdown/HTML; open_url (HTML and binary files) opens the asset directly on the isolated viewer domain (HTML supports relative links to sibling project files and enforces CSP 'self' data: blob:).";
 
-export { WEB_ROUTE, WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE, accessHelp, appOrigin, manageAccessUrl, artifactWebUrl, previewWebUrl, projectWebUrl, withWebUrls };
+export { WEB_ROUTE, WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE, accessHelp, appOrigin, manageAccessUrl, artifactWebUrl, openWebUrl, previewWebUrl, projectWebUrl, withWebUrls };

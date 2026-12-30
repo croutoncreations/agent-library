@@ -41,6 +41,7 @@
   "design-shell.test.mjs": 19,
   "diagnostic-smoke.test.mjs": 1,
   "diagrams.test.mjs": 40,
+  "direct-open-assets.test.mjs": 25,
   "document-shares.test.mjs": 10,
   "email-link-token-hash.test.mjs": 1,
   "favorites.test.mjs": 12,

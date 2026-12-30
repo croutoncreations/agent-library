@@ -694,7 +694,10 @@ function route() {
   if (p[0] === "settings" && p[1] === "api-keys") return viewApiKeys();
   if (p[0] === "p" && p[1] && p[1].indexOf("/") > 0) return resolvePathRoute(p);
   if (p[0] === "p" && p[1]) {
-    if (p[2] === "a" && p[3]) return viewArtifact(p[1], p[3], p[4] === "edit" ? "edit" : "preview");
+    if (p[2] === "a" && p[3]) {
+      if (p[4] === "open") return openDirectArtifact(p[1], p[3]);
+      return viewArtifact(p[1], p[3], p[4] === "edit" ? "edit" : "preview");
+    }
     if (p[2] === "trash") return viewList(p[1], true);
     if (p[2] === "review" && p[3]) return viewProposal(p[1], p[3]);
     if (p[2] === "review") return viewProjectReview(p[1]);
@@ -4684,10 +4687,19 @@ async function viewApiKeys() {
 // Canonical browser link for a document (same route shape as src/links.ts: /p/:pid/a/:aid).
 function projectUrl(pid) { return location.origin + "/" + (projectPaths[pid] ? projectPaths[pid].split("/").map(enc).join("/") : "p/" + enc(pid)); }
 function docUrl(pid, aid) { return projectUrl(pid) + "/a/" + enc(aid); }
-// Quick-copy icons: link, title and (for Markdown) the current editor text; extra icons appended by callers.
+function openUrl(pid, aid, rev) { return docUrl(pid, aid) + "/open" + (rev ? "?v=" + enc(rev) : ""); }
+function isOpenable(kind) { return kind === "html" || kind === "binary"; }
+function openDirectArtifact(pid, aid) {
+  var q = location.hash.indexOf("?") >= 0 ? new URLSearchParams(location.hash.slice(location.hash.indexOf("?") + 1)) : null;
+  var v = q && /^[0-9]{1,9}$/.test(q.get("v") || "") ? q.get("v") : "";
+  shell(projCrumbs(pid, [{ t: "Opening…" }]), h("div", { role: "status" }, h("span", { class: "sr", text: "Opening asset…" }), h("span", { class: "skel-line wide", "aria-hidden": "true" })));
+  location.replace("/api/projects/" + enc(pid) + "/artifacts/" + enc(aid) + "/open" + (v ? "?rev=" + enc(v) : ""));
+}
+// Quick-copy icons: link, direct open (for HTML/binary), title and (for Markdown) the current editor text; extra icons appended by callers.
 function copyBar(A, getContents, extra) {
   return h("span", { class: "icons" },
     copyIcon("link", "Copy link", function () { return docUrl(A.pid, A.aid) + (isTextDoc(A.meta.kind) && A.tab === "preview" ? "/preview" : ""); }),
+    isOpenable(A.meta.kind) ? iconLink("external", "Open directly", openUrl(A.pid, A.aid), { target: "_blank", rel: "noopener" }) : null,
     copyIcon("type", "Copy title", function () { return A.meta.title; }),
     getContents ? copyIcon("copy", "Copy contents", getContents) : null, favoriteButton(A.pid, A.aid, null, null, { title: A.meta.title, kind: A.meta.kind, mime: A.mime || null, updated_at: A.meta.updated_at, revision: A.meta.revision, project_title: projectTitles[A.pid] }), extra || null);
 }
@@ -5278,7 +5290,8 @@ async function viewArtifact(pid, aid, initialTab) {
   function enterFs() {
     var p = panels.preview; if (!p || fsBar) return;
     var exit = h("button", { type: "button", class: "secondary", onclick: function () { exitFs(); } }, icon("x"), "Exit full screen");
-    fsBar = h("div", { class: "fs-bar" }, h("span", { class: "fs-title", text: A.meta.title }), exit);
+    var openDirect = isOpenable(A.meta.kind) ? h("a", { class: "btn secondary", href: openUrl(A.pid, A.aid), target: "_blank", rel: "noopener" }, icon("external"), "Open directly") : null;
+    fsBar = h("div", { class: "fs-bar" }, h("span", { class: "fs-title", text: A.meta.title }), openDirect, exit);
     // Keep the reader's place: the layout changes (width, padding), so anchor on the first block visible below
     // the app header and bring that same block to the top of the full-screen view.
     var head = document.querySelector(".top"), at = blockAt(p, head ? Math.max(0, head.getBoundingClientRect().bottom) : 0);
@@ -6245,9 +6258,14 @@ function wireGallery(root, selector) {
 }
 
 // version: label of an older version shown in History ("v3"), for data-file messages.
-function mediaFor(mime, url, title, version) {
+function mediaFor(mime, url, title, version, opts) {
+  opts = opts || {};
   var wrap = h("div", { class: "media" });
   var dl = h("p", { class: "row" }, h("a", { class: "btn secondary", href: downloadUrl(url), download: title || "download" }, icon("download"), "Download"));
+  if (opts.openHref && (/^image\/(png|jpeg|webp|gif)$/.test(mime) || mime === "video/mp4" || mime === "video/webm")) {
+    dl.append(h("a", { class: "btn secondary", href: opts.openHref, target: "_blank", rel: "noopener" }, icon("external"), "Open directly"),
+      h("button", { type: "button", class: "secondary", onclick: function () { copyText(opts.openHref); } }, icon("link"), "Copy direct link"));
+  }
   var fail = function () { wrap.replaceChildren(h("p", { class: "banner", text: "Preview could not be displayed in this browser. Use the download link instead." }), dl); };
   if (/^image\/(png|jpeg|webp|gif)$/.test(mime)) {
     wrap.append(h("img", { src: url, alt: title || "image", tabIndex: 0, title: "View full size", onerror: fail,
@@ -6257,10 +6275,10 @@ function mediaFor(mime, url, title, version) {
   else if (mime === "video/mp4" || mime === "video/webm") wrap.append(h("video", { src: url, controls: true, playsInline: true, preload: "metadata", onerror: fail }), dl);
   else if (mime === "application/pdf") {
     // Opens the raw file in a new tab so the browser's own PDF viewer shows it (never embedded in the app).
-    var openUrl = url + (url.indexOf("?") < 0 ? "?" : "&") + "open=1";
+    var openHref = url + (url.indexOf("?") < 0 ? "?" : "&") + "open=1";
     wrap.append(h("div", { class: "filecard" }, h("span", { class: "ficon" }, icon("file")),
       h("div", { class: "grow" }, h("strong", { text: title || "PDF" }), h("div", { class: "muted small", text: "PDF document" })),
-      h("a", { class: "btn", href: openUrl, target: "_blank", rel: "noopener" }, icon("external"), "Open"),
+      h("a", { class: "btn", href: openHref, target: "_blank", rel: "noopener" }, icon("external"), "Open"),
       h("a", { class: "btn secondary", href: downloadUrl(url), download: title || "document.pdf" }, icon("download"), "Download")));
   }
   else if (mime === "text/csv" || mime === "application/json") {
@@ -6284,7 +6302,7 @@ function renderBinary(A, data, ui) {
     var kinds = { "application/pdf": "PDF", "image/png": "PNG image", "image/jpeg": "JPEG image", "image/webp": "WebP image", "image/gif": "GIF image", "video/mp4": "MP4 video", "video/webm": "WebM video" };
     info.textContent = (Object.prototype.hasOwnProperty.call(kinds, d.revision.mime) ? kinds[d.revision.mime] : d.revision.mime) + " · " + fmtBytes(d.revision.size) + " · rev " + d.revision.rev + " · updated " + fmtDate(d.revision.created_at);
     info.title = "sha256 " + d.revision.sha256;
-    holder.replaceChildren(mediaFor(d.revision.mime, d.content_url, d.artifact.title));
+    holder.replaceChildren(mediaFor(d.revision.mime, d.content_url, d.artifact.title, null, { openHref: openUrl(A.pid, A.aid) }));
     if (A.syncFsBtn) A.syncFsBtn(); // a new version may change between a PDF card and an image or video
   }
   A.reload = async function () { draw(await api("GET", A.base)); };
@@ -6678,10 +6696,15 @@ function renderMarkdownEditor(A, data, ui) {
         else { ui.showTab("edit"); ui.tabNav.querySelector('[aria-selected="true"]').focus(); }
       } }, A.readOnly ? "Show source in History" : "Open Edit")));
   }
-  // HTML documents render in a sandboxed iframe: no scripts, forms or top navigation (see src/html.ts).
-  // allow-same-origin only so its <img>/<video> carry the session; allow-popups so links open in a new tab.
-  // NEVER add allow-scripts.
+  // HTML documents render in a protected iframe:
+  //  - With per-project wildcard isolation (S.contentScripts), loadPreview fetches a cross-origin URL on the project's
+  //    cookie-less subdomain first, verifies its origin differs from location.origin, and only then grants allow-scripts
+  //    so an allow-scripts iframe never points at APP_HOST.
+  //  - Without it, no allow-scripts is granted and the server sanitizes with script-src 'none' (src/html.js).
   var frame = isHtml ? h("iframe", { class: "htmlview", title: "Rendered page", sandbox: FRAME_SANDBOX, referrerpolicy: "no-referrer" }) : null;
+  var htmlActions = isHtml ? h("div", { class: "row html-actions" },
+    h("a", { class: "btn secondary", href: openUrl(pid, aid), target: "_blank", rel: "noopener" }, icon("external"), "Open directly"),
+    h("button", { type: "button", class: "secondary", onclick: function () { copyText(openUrl(pid, aid)); } }, icon("link"), "Copy direct link")) : null;
 
   function isDirty() { return ta.value !== D.savedBody; }
   // Save now becomes the primary (accent) button whenever there is something to save.
@@ -6888,12 +6911,34 @@ function renderMarkdownEditor(A, data, ui) {
     if (isHtml) {
       shownRev = rev;
       setPreviewNote(savedNote, false);
-      var largePage = savedSize > HTML_RENDER_MAX_BYTES;
+      var largePage = !S.contentScripts && savedSize > HTML_RENDER_MAX_BYTES;
       renderNotice.hidden = !largePage; frame.hidden = largePage;
-      if (largePage) { showPageLimit(); frame.removeAttribute("src"); if (A.syncFsBtn) A.syncFsBtn(); return; }
+      if (htmlActions) htmlActions.hidden = largePage;
+      if (largePage) { showPageLimit(); frame.setAttribute("sandbox", FRAME_SANDBOX); frame.removeAttribute("src"); delete frame.dataset.loadedRev; if (A.syncFsBtn) A.syncFsBtn(); return; }
       if (renderNotice !== smallRenderNotice) { renderNotice.replaceWith(smallRenderNotice); renderNotice = smallRenderNotice; renderNotice.hidden = true; }
       if (A.syncFsBtn) A.syncFsBtn();
-      // The response carries CSP script-src 'none' + sandbox, and the iframe sandbox has no allow-scripts.
+      if (S.contentScripts) {
+        if (frame.dataset.loadedRev === String(rev) && frame.getAttribute("src")) return;
+        try {
+          var link = await api("GET", A.base + "/render?rev=" + rev + "&format=url");
+          if (!A.alive || seq !== previewSeq) return;
+          var targetOrigin = new URL(link.url, location.origin).origin;
+          if (targetOrigin !== location.origin) {
+            frame.setAttribute("sandbox", "allow-scripts " + FRAME_SANDBOX);
+            frame.dataset.loadedRev = String(rev);
+            frame.setAttribute("src", link.url);
+            return;
+          }
+        } catch (err) {
+          if (!A.alive || seq !== previewSeq) return;
+          if (err && err.status !== 401) {
+            renderNotice.textContent = "Couldn't load rendered page (" + err.message + ").";
+            renderNotice.hidden = false;
+          }
+          return;
+        }
+      }
+      frame.setAttribute("sandbox", FRAME_SANDBOX);
       var src = A.base + "/render?rev=" + A.rev;
       if (frame.getAttribute("src") !== src) frame.setAttribute("src", src);
       return;
@@ -6924,7 +6969,8 @@ function renderMarkdownEditor(A, data, ui) {
   ui.below.append(h("div", { class: "footbar" }, statusEl, h("span", { class: "spacer" }), saveBtn), ui.details);
   ui.fillMeta();
   ui.addTab("preview", isHtml ? "Page" : "Preview", loadPreview);
-  ui.panels.preview.append(previewNote, renderNotice, isHtml ? frame : previewBox);
+  if (isHtml) ui.panels.preview.append(previewNote, renderNotice, htmlActions, frame);
+  else ui.panels.preview.append(previewNote, renderNotice, previewBox);
   ui.addTab("edit", "Edit", function () { if (ta.view) ta.view.requestMeasure(); });
   ui.panels.edit.append(edHost);
   setSaved();
@@ -7725,10 +7771,10 @@ if (/[?&](source=pwa|al_net=1)\b/.test(location.search)) history.replaceState(nu
     history.replaceState(null, "", "/#/settings/apps?connection=" + conn[1] + (ref ? "&project=" + ref[1].replace("/", "%2F") : ""));
     return;
   }
-  var m = /^\/p\/([^/]+)(?:\/a\/([^/]+)(?:\/(preview|edit))?)?\/?$/.exec(location.pathname);
+  var m = /^\/p\/([^/]+)(?:\/a\/([^/]+)(?:\/(preview|edit|open))?)?\/?$/.exec(location.pathname);
   // Address links (/<workspace>/<project>[/a/<doc>…]): kept as the project reference "<workspace>/<project>" (URL-encoded
   // as one segment); the app maps it to the project once signed in (resolvePathRoute).
-  var a = !m && /^\/([a-z0-9][a-z0-9-]{0,38})\/([a-z0-9][a-z0-9-]{0,63})(?:\/a\/([^/]+)(?:\/(preview|edit))?)?\/?$/.exec(location.pathname);
+  var a = !m && /^\/([a-z0-9][a-z0-9-]{0,38})\/([a-z0-9][a-z0-9-]{0,63})(?:\/a\/([^/]+)(?:\/(preview|edit|open))?)?\/?$/.exec(location.pathname);
   if (a) m = [a[0], enc(a[1] + "/" + a[2]), a[3], a[4]];
   if (!m) return;
   var v = m[2] && /[?&]v=([0-9]{1,9})(?:&|$)/.exec(location.search);
@@ -7800,7 +7846,7 @@ function bootRefused(e) {
 }
 // Use a signed-in identity. False for a non-human principal.
 async function bootApply(me) {
-  API_BASE_HINT = me.api_base || "See your installation configuration"; S.me = me.principal; S.csrf = me.csrf; S.multiUser = !!me.multi_user; S.directory = me.directory || {};
+  API_BASE_HINT = me.api_base || "See your installation configuration"; S.me = me.principal; S.csrf = me.csrf; S.multiUser = !!me.multi_user; S.directory = me.directory || {}; S.contentHost = !!me.content_host; S.contentScripts = !!me.content_scripts;
   if (S.me.kind !== "human") { S.me = null; return false; }
   purgeForeignDrafts(S.me.id);
   await offCheckOwner(S.me.id);

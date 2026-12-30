@@ -5,7 +5,7 @@ import { mcpIcons } from "../pwa.js";
 import { insufficientScope } from "@cloudflare/workers-oauth-provider";
 import { agentRate, limitsFor, rateLimit } from "../auth.js";
 import { byteLength } from "../formats.js";
-import { WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE, accessHelp, appOrigin, artifactWebUrl, manageAccessUrl, withWebUrls } from "../links.js";
+import { WEB_URL_OUTPUT_SCHEMAS, WEB_URL_TOOL_NOTE, accessHelp, appOrigin, artifactWebUrl, manageAccessUrl, openWebUrl, withWebUrls } from "../links.js";
 import { addressLinks, projectPaths, resolveProjectRef } from "../paths.js";
 import { SCOPES, liveConnection } from "./server.js";
 import { __name } from "../runtime.js";
@@ -465,9 +465,11 @@ function ftBase64(bytes) {
   for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768));
   return btoa(s);
 }
-function ftWebUrl(c, projectId, artifactId) {
+function ftWebUrl(c, projectId, artifactId, kind) {
   const o = appOrigin(c.env.APP_HOST);
-  return o ? { web_url: artifactWebUrl(o, projectId, artifactId) } : {};
+  if (!o) return {};
+  const openable = kind === void 0 || kind === "binary" || kind === "html";
+  return { web_url: artifactWebUrl(o, projectId, artifactId), ...openable ? { open_url: openWebUrl(o, projectId, artifactId) } : {} };
 }
 // Extra MCP content blocks (image, resource_link) ride on a symbol key: never part of structuredContent or its text.
 var FT_BLOCKS = Symbol("ftBlocks");
@@ -549,7 +551,7 @@ async function ftUploadFinish(c, p, a) {
   const r = unwrap(await uploadFinish(uc, p, str(a.upload_id, "upload_id", 64), idemKey(a.idempotency_key)));
   await db(c).prepare("DELETE FROM transfer_links WHERE upload_id = ?").bind(a.upload_id).run().catch(() => {
   });
-  return { ...r, ...r.artifact_id ? ftWebUrl(c, p, r.artifact_id) : {} };
+  return { ...r, ...r.artifact_id ? ftWebUrl(c, p, r.artifact_id, r.kind) : {} };
 }
 function ftDecodeBase64(v) {
   const s = str(v, "content_base64", FT_INLINE_B64_MAX + 4096).replace(/\s+/g, "");

@@ -13,7 +13,7 @@ import { TURNSTILE_ORIGIN, turnstileSiteKey } from "./identity/turnstile.js";
 import { disableAppClient, listAppClients, registerAppClient, revokePublisher, setPublisherSharing, updateAppClient } from "./api/app-clients.js";
 import { createApiKey, listApiKeys, replaceApiKey, revokeApiKey, setApiKeyScope } from "./api/credentials.js";
 import { handleV1, isV1Path } from "./api/v1.js";
-import { authenticate, enforceRate, rateLimit, requireCsrf, requireHuman, sessionCookie } from "./auth.js";
+import { HOST_SESSION_COOKIE, SESSION_COOKIE, authenticate, enforceRate, rateLimit, requireCsrf, requireHuman, sessionCookie } from "./auth.js";
 import { exportBackup, importBackup, restoreBackup } from "./backup.js";
 import { pruneExpiredRows, reconcileUploads, recordDbSize } from "./cleanup.js";
 import { rebuildSearchIndex } from "./search/indexing.js";
@@ -31,7 +31,7 @@ import { listAccess, listConnections, renameConnection, revokeConnection, revoke
 import { handleFileTransfer } from "./oauth/mcp.js";
 import { handleOAuthHost, originFor, statusPage } from "./oauth/server.js";
 import { serveIcon, servePwa, serveShellVersion, shellVersion } from "./pwa.js";
-import { contentOrigin, handleContentHost, isContentHost, projectMedia, viewLinkRedirect, wantsContentHost } from "./view-links.js";
+import { VIEW_LINK_TTL_MS, contentFrameSources, contentOrigin, createViewLink, handleContentHost, hasContentHost, hasContentWildcard, isContentHost, projectMedia, resolveOpenTarget, viewLinkRedirect, wantsContentHost } from "./view-links.js";
 import { deleteProject, listDeletedProjects, purgeDueProjects, purgeProjectNow, restoreProject } from "./project-deletion.js";
 import { createProjectInvite, listProjectShares, removeProjectMember, revokeProjectInvite, setProjectMemberRole } from "./project-sharing.js";
 import { createDocumentShare, listDocumentShares, revokeDocumentShare, serveDocumentShareContent, serveDocumentSharePage } from "./document-shares.js";
@@ -58,18 +58,56 @@ const appMedia = (env, pid, refs) => projectMedia(env, pid, refs, (ref) => `/api
  * The app shell's CSP. With the email-link human check on (TURNSTILE_SITE_KEY) and browser sign-in, Cloudflare's
  * Turnstile script and frame are allowed on the shell only; every other response keeps the strict default.
  */
-var ADDRESS_ROUTE = /^\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9-]{0,63}(?:\/a\/[A-Za-z0-9_-]{1,64}(?:\/(?:preview|edit))?)?\/?$/;
+var ADDRESS_ROUTE = /^\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9-]{0,63}(?:\/a\/[A-Za-z0-9_-]{1,64}(?:\/(?:preview|edit|open))?)?\/?$/;
+var DIRECT_OPEN_P_ROUTE = /^\/p\/([^/]+)\/a\/([^/]+)\/open\/?$/;
+var DIRECT_OPEN_ADDR_ROUTE = /^\/([a-z0-9][a-z0-9-]{0,38})\/([a-z0-9][a-z0-9-]{0,63})\/a\/([A-Za-z0-9_-]{1,64})\/open\/?$/;
 /** The site key the app's sign-in card renders, only when an email-link option exists (else no widget, no CSP change). */
 function emailTurnstile(env) {
   return browserSignInEnabled(env) && signinChoices(env).some((c) => c.email || c.password) ? turnstileSiteKey(env) : null;
 }
 function appShellCsp(env) {
-  const ts = emailTurnstile(env), co = contentOrigin(env);
-  if (!ts && !co) return {};
+  const ts = emailTurnstile(env), frames = contentFrameSources(env);
+  if (!ts && !frames.length) return {};
   let csp = SEC_HEADERS["content-security-policy"];
   if (ts) csp = csp.replace("script-src 'self'", `script-src 'self' ${TURNSTILE_ORIGIN}`);
-  // Frames: Turnstile's widget, and rendered pages on the user-content host.
-  return { "content-security-policy": csp.replace("frame-src 'self'", ["frame-src 'self'", ts ? TURNSTILE_ORIGIN : "", co ?? ""].filter(Boolean).join(" ")) };
+  // Frames: Turnstile's widget, and rendered pages on the user-content host(s).
+  return { "content-security-policy": csp.replace("frame-src 'self'", ["frame-src 'self'", ts ? TURNSTILE_ORIGIN : "", ...frames].filter(Boolean).join(" ")) };
+}
+function hasSessionCookie(req) {
+  const h = req.headers.get("cookie") ?? "";
+  return h.includes(`${HOST_SESSION_COOKIE}=`) || h.includes(`${SESSION_COOKIE}=`);
+}
+async function openArtifactRedirect(ctx, env, url, pid, aid, revParam) {
+  if (ctx.principal.kind !== "human" || !ctx.sessionHash) throw new HttpError(403, "forbidden", "Direct browser view requires a signed-in browser session");
+  const { artifact, revision } = await resolveOpenTarget(ctx, pid, aid, revParam, { allowLargeHtml: hasContentWildcard(env) });
+  if (hasContentHost(env)) {
+    if (artifact.kind === "html") return viewLinkRedirect(ctx, pid, aid, revision.rev_no, "render", { artifact, ttlMs: VIEW_LINK_TTL_MS.open_render });
+    if (artifact.kind === "binary") return viewLinkRedirect(ctx, pid, aid, revision.rev_no, "file", { artifact, ttlMs: VIEW_LINK_TTL_MS.file });
+  } else if (artifact.kind === "binary") {
+    const revPart = revParam ? `&rev=${encodeURIComponent(revision.rev_no)}` : "";
+    return new Response(null, { status: 302, headers: { location: `${url.origin}/api/projects/${encodeURIComponent(pid)}/artifacts/${encodeURIComponent(aid)}/content?open=1${revPart}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+  }
+  const vPart = revParam ? `?v=${encodeURIComponent(revision.rev_no)}` : "";
+  return new Response(null, { status: 302, headers: { location: `${url.origin}/p/${encodeURIComponent(pid)}/a/${encodeURIComponent(aid)}/preview${vPart}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+}
+async function tryBrowserOpen(req, env, url, requestId, projectRef, aid) {
+  if (!hasSessionCookie(req)) return null;
+  let ctx;
+  try { ctx = await authenticate(req, env, requestId); }
+  catch (e) { if (e instanceof HttpError && e.status === 401) return null; throw e; }
+  await enforceRate(ctx, false);
+  const pid = await resolveProjectRef(env, projectRef);
+  try {
+    return await openArtifactRedirect(ctx, env, url, pid, aid, url.searchParams.get("v") ?? url.searchParams.get("rev"));
+  } catch (e) {
+    if (e instanceof HttpError && (e.status === 404 || e.status === 403)) {
+      return statusPage("This item isn't available", "It may have been moved to trash or removed, or this account can't open it.", { status: e.status, actions: [{ href: "/", label: "Go to Agent Library", primary: true }] });
+    }
+    if (e instanceof HttpError && e.code === "render_too_large") {
+      return statusPage("Page too large to show here", e.message, { status: 413, actions: [{ href: `/p/${encodeURIComponent(pid)}/a/${encodeURIComponent(aid)}`, label: "Open in Agent Library", primary: true }] });
+    }
+    throw e;
+  }
 }
 /** The shell files the installed app caches (docs/offline.md) answer with the shell version, so a download is never a mix of deploys. */
 function shellResponse(body, type, extra = {}) {
@@ -190,6 +228,16 @@ async function authRate(env, req, k, times = 1) {
 async function route3(req, env, url, requestId, seen = {}) {
   const path = url.pathname;
   const m = req.method;
+  if (m === "GET") {
+    const om = DIRECT_OPEN_P_ROUTE.exec(path);
+    if (om) {
+      let pidRef = om[1], aidRef = om[2];
+      try { pidRef = decodeURIComponent(pidRef); aidRef = decodeURIComponent(aidRef); } catch {}
+      const direct = await tryBrowserOpen(req, env, url, requestId, pidRef, aidRef);
+      if (direct) return direct;
+      return appPage(env);
+    }
+  }
   if (m === "GET" && (path === "/" || path === "/index.html" || WEB_ROUTE.test(path) || /^\/invite\/p?inv_[A-Za-z0-9_-]{20,80}$/.test(path))) return appPage(env);
   const dshPage = /^\/s\/(shr_[A-Za-z0-9_-]{20,80})$/.exec(path);
   if (dshPage && m === "GET") return serveDocumentSharePage(req, env, url, dshPage[1]);
@@ -243,11 +291,17 @@ function legalLinks(env) {
   if (origin && origin !== url.origin && !nullSameOrigin) throw new HttpError(403, "bad_origin", "Cross-origin requests are not allowed");
   const tm = /^\/api\/transfers\/([A-Za-z0-9_-]+)$/.exec(path);
   if (tm && m === "PUT") return uploadPut(req, env, requestId, tm[1]);
-  if (!path.startsWith("/api/")) return extraRoute(req, env, url, requestId, null).catch((e) => {
-    // Project addresses (/<handle>/<slug>[/a/<doc>[/preview|edit]]) open the app, unless an installation route
-    // claimed the path first. The app resolves the address (and the server checks access) once signed in.
-    if (e instanceof HttpError && e.status === 404 && m === "GET" && ADDRESS_ROUTE.test(path) && !RESERVED_HANDLES.has(path.split("/")[1]))
+  if (!path.startsWith("/api/")) return extraRoute(req, env, url, requestId, null).catch(async (e) => {
+    // Project addresses (/<handle>/<slug>[/a/<doc>[/preview|edit|open]]) open the app (or redirect straight to
+    // CONTENT_HOST for /open when already signed in), unless an installation route claimed the path first.
+    if (e instanceof HttpError && e.status === 404 && m === "GET" && ADDRESS_ROUTE.test(path) && !RESERVED_HANDLES.has(path.split("/")[1])) {
+      const am = DIRECT_OPEN_ADDR_ROUTE.exec(path);
+      if (am) {
+        const direct = await tryBrowserOpen(req, env, url, requestId, `${am[1]}/${am[2]}`, am[3]);
+        if (direct) return direct;
+      }
       return appPage(env);
+    }
     const notFoundPage = e instanceof HttpError && e.status === 404 ? pageNotFound(req, url) : null;
     if (notFoundPage) return notFoundPage;
     throw e;
@@ -267,7 +321,7 @@ function legalLinks(env) {
   }
   if (seg[0] === "search" && seg[1] === "status" && seg.length === 2 && m === "GET") { requireHuman(ctx); return json({ready: await rsReady(env)}); }
   if (seg[0] === "search" && seg.length === 1 && m === "GET") { requireHuman(ctx); return json(await searchArtifacts(ctx, rsQuery(url.searchParams))); }
-  if (seg[0] === "me" && m === "GET") return json({ principal: ctx.principal, csrf: ctx.csrf ?? null, directory: directoryLinks(ctx.env), api_base: ctx.env.MCP_HOST ? originFor(ctx.env.MCP_HOST) + "/v1" : null, multi_user: multiUser(ctx.env) });
+  if (seg[0] === "me" && m === "GET") return json({ principal: ctx.principal, csrf: ctx.csrf ?? null, directory: directoryLinks(ctx.env), api_base: ctx.env.MCP_HOST ? originFor(ctx.env.MCP_HOST) + "/v1" : null, multi_user: multiUser(ctx.env), content_host: hasContentHost(ctx.env), content_scripts: hasContentWildcard(ctx.env) });
   if (seg[0] === "account" && seg.length === 1 && m === "GET") return json(await accountSummary(ctx));
   if (seg[0] === "logout" && m === "POST") {
     requireHuman(ctx);
@@ -444,9 +498,25 @@ function legalLinks(env) {
       return json({ revision: r.revision.rev_no, html, truncated: r.truncated });
     }
     if (sub === "render" && m === "GET") {
+      // On a per-project wildcard content domain, HTML streams verbatim from R2 up to TEXT_MAX_BYTES (10 MiB) on
+      // its own cookie-less project origin without running the 1 MiB server sanitizer.
+      // ?format=url lets the app shell obtain the cross-origin iframe URL before granting allow-scripts, so an
+      // allow-scripts iframe never points at APP_HOST.
+      if (url.searchParams.get("format") === "url") {
+        if (!hasContentWildcard(env) || ctx.principal.kind !== "human" || !ctx.sessionHash) throw new HttpError(400, "invalid_input", "Direct render link requires a signed-in browser session and isolated content domain");
+        const r = await resolveOpenTarget(ctx, pid, aid, revQ, { allowLargeHtml: true });
+        if (r.artifact.kind !== "html") throw new HttpError(400, "invalid_input", "Not an HTML document");
+        const link = await createViewLink(ctx, pid, aid, r.revision.rev_no, "render", { artifact: r.artifact });
+        return json({ url: link.url, revision: r.revision.rev_no }, 200, { "cache-control": "no-store" });
+      }
+      if (wantsContentHost(env, req, ctx) && hasContentWildcard(env)) {
+        const r = await resolveOpenTarget(ctx, pid, aid, revQ, { allowLargeHtml: true });
+        if (r.artifact.kind !== "html") throw new HttpError(400, "invalid_input", "Not an HTML document");
+        return viewLinkRedirect(ctx, pid, aid, r.revision.rev_no, "render", { artifact: r.artifact });
+      }
       const r = await getRenderSource(ctx, pid, aid, revQ ? Number(revQ) : void 0, "html");
       // A person's browser opens the page on the user-content host (another site), never on this origin.
-      if (wantsContentHost(env, req, ctx)) return viewLinkRedirect(ctx, pid, aid, r.revision.rev_no, "render");
+      if (wantsContentHost(env, req, ctx)) return viewLinkRedirect(ctx, pid, aid, r.revision.rev_no, "render", { artifact: r.artifact });
       const src = r.body;
       const media = await appMedia(env, pid, htmlRefs(src));
       const page2 = renderHtmlDocument(src, (ref) => media(ref), r.artifact.title);
@@ -460,6 +530,17 @@ function legalLinks(env) {
         "x-frame-options": "SAMEORIGIN",
         "x-revision": String(r.revision.rev_no)
       } });
+    }
+    if (sub === "open" && m === "GET") {
+      try {
+        return await openArtifactRedirect(ctx, env, url, pid, aid, revQ ?? url.searchParams.get("v"));
+      } catch (e) {
+        if (e instanceof HttpError && /text\/html/i.test(req.headers.get("accept") ?? "")) {
+          if (e.status === 404 || e.status === 403) return statusPage("This item isn't available", "It may have been moved to trash or removed, or this account can't open it.", { status: e.status, actions: [{ href: "/", label: "Go to Agent Library", primary: true }] });
+          if (e.code === "render_too_large") return statusPage("Page too large to show here", e.message, { status: 413, actions: [{ href: `/p/${encodeURIComponent(pid)}/a/${encodeURIComponent(aid)}`, label: "Open in Agent Library", primary: true }] });
+        }
+        throw e;
+      }
     }
     if (sub === "content" && m === "GET" && url.searchParams.get("open") === "1" && url.searchParams.get("download") !== "1" && wantsContentHost(env, req, ctx)) {
       // A PDF opened in a tab: the browser's viewer shows it from the user-content host.

@@ -62,6 +62,10 @@ MCP_HOST = "library-mcp.example.com"
 # Optional: a hostname on another registrable domain that serves rendered HTML pages and opened PDFs (no cookies),
 # docs/architecture.md#user-content-host. Add it to routes too.
 # CONTENT_HOST = "usercontent.example.net"
+# Optional: base domain for per-project isolated subdomains (p-<hash>.<CONTENT_WILDCARD_DOMAIN>), enabling full HTML
+# streaming up to 10 MiB, inline scripts/SVG, and native relative links within each project. Must be a different
+# registrable domain from APP_HOST and MCP_HOST. Add a wildcard route (*.<CONTENT_WILDCARD_DOMAIN>/*) too.
+# CONTENT_WILDCARD_DOMAIN = "example.net"
 # Cloudflare Access self-hosted application protecting APP_HOST (owner sign-in).
 ACCESS_TEAM_DOMAIN = "your-team.cloudflareaccess.com"
 ACCESS_AUD = "replace-with-your-access-application-audience-tag"

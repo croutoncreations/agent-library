@@ -128,6 +128,27 @@ Access, since the frame can't carry an Access sign-in) and set `CONTENT_HOST`. I
 or `MCP_HOST`, and needs `APP_HOST` set (pages may only be framed by it). Rolling back to a Worker without it serves
 everything from the app host again.
 
+### Per-project isolated subdomains (`CONTENT_WILDCARD_DOMAIN`) and direct links (`/open`)
+
+Setting `CONTENT_WILDCARD_DOMAIN` (a separate registrable domain from `APP_HOST` and `MCP_HOST`, routed with a wildcard
+route such as `*.usercontent-domain.example/*`) gives each project its own cookie-less origin
+`p-<24-hex>.<CONTENT_WILDCARD_DOMAIN>` (a 1-level wildcard covered by standard TLS certificates, without exposing the
+project ID in DNS). In that mode:
+
+- HTML documents stream verbatim from R2 up to the full 10 MiB text limit (no 1 MiB server-sanitizer cap), preserving
+  inline `<script>`, `<svg>` and `data:` media within a strict CSP (`default-src`/`script-src`/`style-src`/`img-src`/
+  `media-src`/`font-src`/`connect-src` restricted to `'self' data: blob:`, `worker-src 'none'`, `form-action 'none'`,
+  `object-src 'none'`, `base-uri 'self'`, `frame-ancestors <APP_HOST>`), `Cross-Origin-Resource-Policy: same-origin`
+  and `X-Content-Type-Options: nosniff`.
+- View links include the artifact's folder path (`/c/<token>/<folder>/<filename>`), so relative links (`./chart.png`,
+  `../shared/logo.png`, `other.html`, `fetch('./data.json')`, and existing `art_...` embeds) resolve natively against
+  non-trashed published artifacts in that same project. Each link is strictly bound to its project's exact subdomain
+  and never reaches another project.
+- Stable direct-open links (`https://APP_HOST/<workspace>/<project>/a/<artifact>/open`, returned as `open_url` for HTML
+  and binary assets in MCP and `/v1`) authenticate on `APP_HOST` and redirect straight to the rendered asset on the
+  user-content origin. Single-file tokens (`purpose = 'file'`, such as directly opened images or PDFs) serve only that
+  file and never traverse sibling files.
+
 ## How the Worker is built
 
 The Worker is ordinary ES modules in two packages. `packages/core/src/` holds everything that decides who can see what (service layer, authorization, workspaces, MCP, OAuth, App Connect, UI, migrations). `packages/self-host/src/` is the thin self-hosted entry: `createWorker({ identity: accessIdentity })`, with Cloudflare Access as the sign-in provider. That entry is what gets built. `npm run build` bundles them with the pinned esbuild into one module, `dist/worker/index.js`, which the deploy pipeline and the self-host setup upload unchanged (`no_bundle`). `npm run dev` and the test servers build first and run that same file under `wrangler dev` (`wrangler.local.toml` sets `no_bundle`). Nothing generated is committed.
