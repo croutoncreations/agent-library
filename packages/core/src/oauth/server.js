@@ -290,7 +290,8 @@ const writableConsentProjects = (list) => Object.assign(list.filter((p) => p.can
 async function consentProjects(env, principalId) {
   const visible = await visibleProjects(env, principalId);
   const list = visible.slice(0, CONSENT_PROJECTS_MAX).map((p) => ({ id: p.id, title: p.title, workspace_id: p.workspace_id,
-    workspace_name: p.personal ? null : p.workspace_name, can_write: ROLE_RANK[p.role] >= ROLE_RANK.member && p.workspace_status === "active" }));
+    group_id: p.shared_guest ? "shared" : p.workspace_id,
+    workspace_name: p.shared_guest ? "Shared with me" : p.personal ? null : p.workspace_name, can_write: ROLE_RANK[p.role] >= ROLE_RANK.member && p.workspace_status === "active" }));
   // Active workspaces where the signer may create projects (admin+), including ones with no projects yet.
   const admin = (await env.DB.prepare(`SELECT w.id, w.name, w.personal FROM workspace_members m JOIN workspaces w ON w.id = m.workspace_id
     WHERE m.principal_id = ? AND w.status = 'active' AND m.role IN ('owner','admin') ORDER BY w.personal DESC, w.created_at LIMIT 51`).bind(principalId).all()).results;
@@ -504,7 +505,7 @@ function cxGrantPage(d, email, projects, prev, consent, values = null, error = "
   const row = (p) => `<li class="proj"><span class="pname">${esc(p.title)}${dupe(p) ? ` <small>${esc(p.id)}</small>` : ""}${p.can_write === false ? ` <span class="ro-badge">View only</span>` : ""}</span>${cxSeg(`access:${p.id}`, `Access to ${p.title}`, pick(`access:${p.id}`, values ? "none" : was.get(p.id) ?? "none"), true, p.can_write === false)}</li>`;
   // Projects grouped by workspace (a connection may span multiple workspaces). A single workspace renders as before.
   const groups = [];
-  for (const p of projects) { const g = groups.find((x) => x.id === (p.workspace_id ?? "")); if (g) g.items.push(p); else groups.push({ id: p.workspace_id ?? "", name: p.workspace_name, items: [p] }); }
+  for (const p of projects) { const gid = p.group_id ?? p.workspace_id ?? ""; const g = groups.find((x) => x.id === gid); if (g) g.items.push(p); else groups.push({ id: gid, name: p.workspace_name, items: [p] }); }
   // One group per workspace, each with its own heading, whenever any shared workspace is involved.
   const named = groups.length > 1 || groups.some((g) => g.name);
   // "Set all" for a workspace's projects. The page runs no script, so each button re-renders the form with the
@@ -875,7 +876,7 @@ ${cxStart(handle, cxChoices(env), cxTurnstile(env), false, cxAppOrigin(env))}${c
       const values = new FormData();
       for (const [k, v] of form) if (k !== "bulk" && k !== "decision") values.append(k, v);
       for (const p of owned.results) {
-        if ((p.workspace_id ?? "") === bulk[2]) values.set(`access:${p.id}`, bulk[1] === "write" && !p.can_write ? "read" : bulk[1]);
+        if ((p.group_id ?? p.workspace_id ?? "") === bulk[2]) values.set(`access:${p.id}`, bulk[1] === "write" && !p.can_write ? "read" : bulk[1]);
       }
       return cxGrantPage(sess.view.d, sess.view.email, owned.results, sess.view.prev, { handle, headers: new Headers() }, values);
     }

@@ -21,7 +21,13 @@ export async function mayCreateAccount(env, email) {
   return signupAllowed(env, email) || await invitedEmail(env, email);
 }
 export async function invitedEmail(env, email) {
-  return !!await env.DB.prepare("SELECT 1 FROM workspace_invites WHERE email = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?").bind(email, Date.now()).first();
+  const now = Date.now();
+  return !!await env.DB.prepare(
+    `SELECT 1 FROM workspace_invites WHERE email = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+     UNION ALL
+     SELECT 1 FROM project_invites WHERE email = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+     LIMIT 1`
+  ).bind(email, now, email, now).first();
 }
 
 /**

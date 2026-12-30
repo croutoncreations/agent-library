@@ -109,12 +109,34 @@ export async function restoreProject(ctx, projectId) {
     agentGateSql = `(${returningAgentsSql} = 0 OR ${usedAgents} + ${returningAgentsSql} <= ?)`;
     agentGateParams = [...retParams, ...Array(nUsed).fill(p.workspace_id), ...retParams, lg.limits.agents];
   }
+  const returningMembersSql = `(SELECT COUNT(DISTINCT pm.principal_id) FROM project_members pm
+    WHERE pm.project_id = projects.id AND pm.role IN ('member','viewer')
+      AND NOT EXISTS (SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = ? AND wm.principal_id = pm.principal_id)
+      AND NOT EXISTS (SELECT 1 FROM project_members pm2 JOIN projects p2 ON p2.id = pm2.project_id AND p2.deleted_at IS NULL
+        WHERE ${projectWorkspaceSql("p2")} = ? AND pm2.principal_id = pm.principal_id AND pm2.role IN ('member','viewer')))`;
+  const returningInvitesSql = `(SELECT COUNT(*) FROM project_invites pi
+    WHERE pi.project_id = projects.id AND pi.accepted_at IS NULL AND pi.revoked_at IS NULL AND pi.expires_at > ?)`;
+  let memberGateSql = "1", memberGateParams = [];
+  if (lg.limits.members !== undefined) {
+    const usedMembers = usageSql.members("?");
+    const nUsed = (usedMembers.match(/\?/g) ?? []).length;
+    const retParams = [p.workspace_id, p.workspace_id];
+    memberGateSql = `(${returningMembersSql} = 0 OR ${usedMembers} + ${returningMembersSql} <= ?)`;
+    memberGateParams = [...retParams, ...Array(nUsed).fill(p.workspace_id), ...retParams, lg.limits.members];
+  }
+  let inviteGateSql = "1", inviteGateParams = [];
+  if (lg.limits.pending_invites !== undefined) {
+    const usedInvites = usageSql.pending_invites("?");
+    const nUsed = (usedInvites.match(/\?/g) ?? []).length;
+    inviteGateSql = `(${returningInvitesSql} = 0 OR ${usedInvites} + ${returningInvitesSql} <= ?)`;
+    inviteGateParams = [now, ...Array(nUsed).fill(p.workspace_id), now, lg.limits.pending_invites];
+  }
   // Not in its last hour: the purge may already be running then (it starts once purge_at passes, on any clock).
   const live = "deleted_at IS NOT NULL AND purged_at IS NULL AND purge_at > ?";
   const [u] = await ctx.env.DB.batch([
     ctx.env.DB.prepare(`UPDATE projects SET deleted_at = NULL, deleted_by = NULL, purge_at = NULL, deleted_slug = NULL
-        WHERE id = ? AND ${live} AND ${workspaceRoleSql("?", "admin")} AND ${lg.sql} AND ${agentGateSql}`)
-      .bind(projectId, now + RESTORE_MARGIN_MS, ctx.principal.id, p.workspace_id, ...lg.params, ...agentGateParams),
+        WHERE id = ? AND ${live} AND ${workspaceRoleSql("?", "admin")} AND ${lg.sql} AND ${agentGateSql} AND ${memberGateSql} AND ${inviteGateSql}`)
+      .bind(projectId, now + RESTORE_MARGIN_MS, ctx.principal.id, p.workspace_id, ...lg.params, ...agentGateParams, ...memberGateParams, ...inviteGateParams),
     audit(ctx, projectId, "project.restore", "ok", "changes() = 1", [])
   ]);
   if (!u.meta.changes) {
@@ -122,7 +144,21 @@ export async function restoreProject(ctx, projectId) {
       + (SELECT COUNT(*) FROM oauth_connections c WHERE c.revoked_at IS NULL AND c.expires_at > ?
          AND EXISTS (SELECT 1 FROM oauth_connection_projects cp WHERE cp.connection_id = c.id AND cp.project_id = ?)
          AND NOT ${inWs})) AS n`).bind(projectId, now, now, projectId, ...Array(nInWs).fill(p.workspace_id)).first("n");
-    await explainLimit(ctx.env, p.workspace_id, { projects: 1, ...returning ? { agents: returning } : {} }, lg.limits);
+    const returningMembers = await ctx.env.DB.prepare(`SELECT COUNT(DISTINCT pm.principal_id) AS n FROM project_members pm
+      WHERE pm.project_id = ? AND pm.role IN ('member','viewer')
+        AND NOT EXISTS (SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = ? AND wm.principal_id = pm.principal_id)
+        AND NOT EXISTS (SELECT 1 FROM project_members pm2 JOIN projects p2 ON p2.id = pm2.project_id AND p2.deleted_at IS NULL
+          WHERE ${projectWorkspaceSql("p2")} = ? AND pm2.principal_id = pm.principal_id AND pm2.role IN ('member','viewer'))`)
+      .bind(projectId, p.workspace_id, p.workspace_id).first("n");
+    const returningInvites = await ctx.env.DB.prepare(`SELECT COUNT(*) AS n FROM project_invites pi
+      WHERE pi.project_id = ? AND pi.accepted_at IS NULL AND pi.revoked_at IS NULL AND pi.expires_at > ?`)
+      .bind(projectId, now).first("n");
+    await explainLimit(ctx.env, p.workspace_id, {
+      projects: 1,
+      ...returning ? { agents: returning } : {},
+      ...returningMembers ? { members: returningMembers } : {},
+      ...returningInvites ? { pending_invites: returningInvites } : {}
+    }, lg.limits);
     if (p.purge_at <= nowMs() + RESTORE_MARGIN_MS) throw new HttpError(409, "purge_started", "This project is being deleted permanently and can't be restored any more.");
     throw new HttpError(409, "conflict", "The project changed meanwhile. Reload and try again.");
   }
@@ -181,6 +217,7 @@ const STEPS = [
   ["artifacts", "project_id = ?1"],
   ["folders", "project_id = ?1"],
   ["project_members", "project_id = ?1"],
+  ["project_invites", "project_id = ?1"],
   ["favorites", "project_id = ?1"],
   ["project_change_state", "project_id = ?1"],
   ["change_scope_epochs", "project_id = ?1"]

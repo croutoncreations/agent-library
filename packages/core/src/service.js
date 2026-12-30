@@ -133,6 +133,7 @@ async function listProjects(ctx) {
   const fill = missing.length ? await projectPaths(ctx.env, missing) : new Map();
   const pathOf = (p) => p.slug && p.workspace_handle ? `${p.workspace_handle}/${p.slug}` : fill.get(p.id);
   return { projects: ps.map((p) => ({ id: p.id, title: p.title, path: pathOf(p), workspace_id: p.workspace_id, role: p.role, can_write: ROLE_RANK[p.role] >= ROLE_RANK.member && p.workspace_status === "active",
+    ...p.shared_guest ? { shared_project: true, owner_label: p.owner_label ?? null } : {},
     ...p.workspace_status !== "active" ? { read_only_reason: "workspace_suspended" } : {} })), truncated: cutLists({ projects: ps.truncated }) };
 }
 async function createProject(ctx, input) {

@@ -449,11 +449,12 @@ function projectNav(link) {
       var r = await navProjects.request;
       if (!pending.isConnected) return;
       var rows = document.createDocumentFragment(), current = null, workspace;
-      var grouped = r.projects.some(function (p) { return p.workspace_id !== r.projects[0].workspace_id; });
+      var grouped = r.projects.some(function (p) { return p.shared_project || p.workspace_id !== r.projects[0].workspace_id; });
       r.projects.forEach(function (p) {
-        if (grouped && workspace !== p.workspace_id) {
-          workspace = p.workspace_id;
-          rows.append(h("span", { class: "nav-workspace", text: (p.path || "").split("/")[0] || "Workspace" }));
+        var gKey = p.shared_project ? "__shared__" : p.workspace_id;
+        if (grouped && workspace !== gKey) {
+          workspace = gKey;
+          rows.append(h("span", { class: "nav-workspace", text: p.shared_project ? "Shared with me" : ((p.path || "").split("/")[0] || "Workspace") }));
         }
         var href = fdHref(p.id);
         var active = location.hash.split("?")[0] === href || location.hash.indexOf(href + "/") === 0;
@@ -635,7 +636,7 @@ var projectTitles = {};
 var projectAccess = {};
 // Project addresses (<workspace handle>/<project slug>) from /api/projects, for links people copy and share.
 var projectPaths = {};
-function noteProjects(list) { (list || []).forEach(function (p) { if (p.path) projectPaths[p.id] = p.path; projectTitles[p.id] = p.title; projectAccess[p.id] = { role: p.role || "owner", can_write: p.can_write !== false, workspace_id: p.workspace_id, read_only_reason: p.read_only_reason || null }; }); }
+function noteProjects(list) { (list || []).forEach(function (p) { if (p.path) projectPaths[p.id] = p.path; projectTitles[p.id] = p.title; projectAccess[p.id] = { role: p.role || "owner", can_write: p.can_write !== false, workspace_id: p.workspace_id, shared_project: !!p.shared_project, read_only_reason: p.read_only_reason || null }; }); }
 function canWrite(pid) { var a = projectAccess[pid]; return !a || a.can_write; }
 // One /api/projects request at a time: callers that need access at once (a view and its upload help) share it.
 var projectAccessLoad = null;
@@ -1498,19 +1499,29 @@ async function viewInvite(token) {
     return;
   }
   var from = pv.inviter ? pv.inviter + " invited you" : "You're invited";
+  var isProj = pv.kind === "project";
+  var targetName = isProj ? pv.project_title : pv.workspace_name;
+  var openHref = isProj ? "#/p/" + enc(pv.project_id) : "#/workspaces/" + enc(pv.workspace_id);
   if (pv.already_role) {
-    box.replaceChildren(pageHead(pv.workspace_name, { eyebrow: "Invitation", sub: "You're already a member (" + ROLE_LABEL[pv.already_role] + "). Nothing to do." }),
-      h("div", { class: "row" }, h("a", { class: "btn", href: "#/workspaces/" + enc(pv.workspace_id) }, "Open " + pv.workspace_name)));
+    box.replaceChildren(pageHead(targetName, { eyebrow: "Invitation", sub: "You already have access (" + ROLE_LABEL[pv.already_role] + "). Nothing to do." }),
+      h("div", { class: "row" }, h("a", { class: "btn", href: openHref }, "Open " + targetName)));
     return;
   }
   var mismatch = h("div", { class: "callout warn", role: "alert", id: "invite-mismatch" }, icon("alert"), h("div", null,
     "This invitation was sent to a different email address than " + (pv.signed_in_email ? "the one you're signed in with (" + pv.signed_in_email + ")" : "this account has") + ". Sign out, then open the link again and sign in with the invited address. Signing out removes this browser's offline copies and unsaved drafts."));
   var accept = h("button", { type: "button", disabled: !pv.email_matches, "aria-describedby": pv.email_matches ? null : "invite-mismatch", onclick: async function () {
     accept.disabled = true; showMsg(msg, "");
-    try { var r = await api("POST", "/api/invites/accept", { token: token }); toast("Joined " + pv.workspace_name); location.replace("#/workspaces/" + enc(r.workspace_id)); }
+    try {
+      var r = await api("POST", "/api/invites/accept", { token: token });
+      toast((isProj ? "Opened " : "Joined ") + targetName);
+      location.replace(isProj ? "#/p/" + enc(r.project_id) : "#/workspaces/" + enc(r.workspace_id));
+    }
     catch (err) { showErr(msg, err); accept.disabled = false; }
-  } }, "Join " + pv.workspace_name);
-  var rows = [pageHead("Join " + pv.workspace_name, { eyebrow: "Invitation", sub: from + " as " + ROLE_LABEL[pv.role] + ": " + ROLE_HELP[pv.role].charAt(0).toLowerCase() + ROLE_HELP[pv.role].slice(1) + "." })];
+  } }, isProj ? "Accept & open " + targetName : "Join " + targetName);
+  var subText = isProj
+    ? from + " to the project \u201C" + targetName + "\u201D as " + ROLE_LABEL[pv.role] + ": " + ROLE_HELP[pv.role].charAt(0).toLowerCase() + ROLE_HELP[pv.role].slice(1) + ". Only this project is shared with you."
+    : from + " as " + ROLE_LABEL[pv.role] + ": " + ROLE_HELP[pv.role].charAt(0).toLowerCase() + ROLE_HELP[pv.role].slice(1) + ".";
+  var rows = [pageHead(isProj ? "Join project " + targetName : "Join " + targetName, { eyebrow: isProj ? "Project invitation" : "Invitation", sub: subText })];
   if (!pv.email_matches) rows.push(mismatch);
   rows.push(msg, h("div", { class: "row" }, accept,
     pv.email_matches ? h("a", { class: "btn secondary", href: "#/" }, "Not now") : h("button", { type: "button", class: "secondary", onclick: function () { logout(); } }, icon("logout"), "Sign out")));
@@ -2987,21 +2998,26 @@ async function viewProjects() {
       wsField.hidden = canCreate.length < 2; newBtn.hidden = !form.hidden || (!wsFailed && !canCreate.length);
       if (wsFailed) showMsg(msg, "Workspaces couldn't load; new projects go to your personal workspace.", false, true);
       doneLoading(list); list.replaceChildren(); list.hidden = !r.projects.length; empty.hidden = !!r.projects.length;
-      // Group under workspace headings (one heading + list each) whenever a shared workspace is involved.
+      // Group under workspace headings (one heading + list each) whenever a shared workspace or shared project is involved.
       var wsName = {}; wss.forEach(function (w) { wsName[w.id] = w.personal ? "Personal" : w.name; });
-      var grouped = S.multiUser && r.projects.some(function (p) { return wsName[p.workspace_id] !== "Personal"; });
+      var grouped = S.multiUser && r.projects.some(function (p) { return p.shared_project || wsName[p.workspace_id] !== "Personal"; });
       var target = list, lastWs = null; groups.replaceChildren(); groups.hidden = !grouped; list.hidden = grouped || !r.projects.length;
       if (!r.projects.length) empty.replaceChildren(stateBox("", "folder", "No projects yet", "Create a project to start writing, or let a connected app create one when you approve it.", h("button", { type: "button", onclick: function () { newBtn.click(); } }, icon("plus"), "New project")));
       noteProjects(r.projects);
       r.projects.forEach(function (p) {
-        if (grouped && p.workspace_id !== lastWs) {
-          lastWs = p.workspace_id;
-          target = h("ul", { class: "list", "aria-label": "Projects in " + (wsName[p.workspace_id] || "workspace") });
-          groups.append(h("section", { class: "ws-group" }, h("h2", null, h("a", { href: "#/workspaces/" + enc(p.workspace_id), text: wsName[p.workspace_id] || "Workspace" })), target));
+        var gKey = p.shared_project ? "__shared__" : p.workspace_id;
+        if (grouped && gKey !== lastWs) {
+          lastWs = gKey;
+          var label = p.shared_project ? "Shared with me" : (wsName[p.workspace_id] || "Workspace");
+          target = h("ul", { class: "list", "aria-label": p.shared_project ? "Projects shared with me" : ("Projects in " + label) });
+          groups.append(h("section", { class: "ws-group" }, h("h2", null, p.shared_project ? label : h("a", { href: "#/workspaces/" + enc(p.workspace_id), text: label })), target));
         }
         var href = "#/p/" + enc(p.id);
+        var subBits = [];
+        if (p.shared_project && p.owner_label) subBits.push("Shared by " + p.owner_label);
+        if (p.role === "viewer") subBits.push("View only");
         target.append(h("li", { class: "link" }, h("span", { class: "ficon-sm", "aria-hidden": "true" }, icon("folder")),
-          h("div", { class: "grow" }, rowLink(href, p.title), p.role === "viewer" ? h("small", { class: "muted", text: "View only" }) : null), h("span", { class: "chev", "aria-hidden": "true" }, icon("chevron"))));
+          h("div", { class: "grow" }, rowLink(href, p.title), subBits.length ? h("small", { class: "muted", text: subBits.join(" · ") }) : null), h("span", { class: "chev", "aria-hidden": "true" }, icon("chevron"))));
       });
       projCut.replaceChildren(); var pcut = truncatedNote(r, "projects", 1000, "projects you can open"); if (pcut) projCut.append(pcut);
       resumeApply("projects");
@@ -3609,7 +3625,7 @@ async function viewList(pid, trash, fid) {
     // The project's workspace may not be known yet (a direct link or reload opens this view first): wait for it.
     ensureProjectAccess(pid).then(function (acc) {
       var upWs = acc && acc.workspace_id;
-      if (upWs) return api("GET", "/api/workspaces/" + enc(upWs) + "/usage", undefined, { noAuthRedirect: true })
+      if (upWs && !acc.shared_project) return api("GET", "/api/workspaces/" + enc(upWs) + "/usage", undefined, { noAuthRedirect: true })
         .then(function (u) { fileMax = u && u.file_bytes && u.file_bytes.limit; drawUpHelp(); });
     }).catch(function () {});
     var uploadBox = uploadForm(pid, null, function () { load(true); }, "all", fid);
@@ -3688,10 +3704,85 @@ async function viewList(pid, trash, fid) {
       } catch (e) { showErr(msg, e); }
       keepBtn.disabled = false;
     });
-    newDocBtn = h("button", { type: "button", "aria-expanded": "false", onclick: function () { upload.hidden = true; uploadBtn.setAttribute("aria-expanded", "false"); newDoc.hidden = !newDoc.hidden; newDocBtn.setAttribute("aria-expanded", String(!newDoc.hidden)); if (!newDoc.hidden) dtitle.focus(); } }, icon("plus"), "New document");
-    uploadBtn = h("button", { type: "button", class: "secondary", "aria-expanded": "false", onclick: function () { newDoc.hidden = true; newDocBtn.setAttribute("aria-expanded", "false"); upload.hidden = !upload.hidden; uploadBtn.setAttribute("aria-expanded", String(!upload.hidden)); } }, icon("upload"), "Upload file");
-    actions = [newDocBtn, uploadBtn, keepBtn];
-    panel = [dropBanner, newDoc, upload];
+    newDocBtn = h("button", { type: "button", "aria-expanded": "false", onclick: function () { upload.hidden = true; uploadBtn.setAttribute("aria-expanded", "false"); if (sharePanel) { sharePanel.hidden = true; shareBtn.setAttribute("aria-expanded", "false"); } newDoc.hidden = !newDoc.hidden; newDocBtn.setAttribute("aria-expanded", String(!newDoc.hidden)); if (!newDoc.hidden) dtitle.focus(); } }, icon("plus"), "New document");
+    uploadBtn = h("button", { type: "button", class: "secondary", "aria-expanded": "false", onclick: function () { newDoc.hidden = true; newDocBtn.setAttribute("aria-expanded", "false"); if (sharePanel) { sharePanel.hidden = true; shareBtn.setAttribute("aria-expanded", "false"); } upload.hidden = !upload.hidden; uploadBtn.setAttribute("aria-expanded", String(!upload.hidden)); } }, icon("upload"), "Upload file");
+    var shareBtn = null, sharePanel = null;
+    if (S.multiUser) {
+      var shareMsg = h("p", { class: "msg", role: "status", "aria-live": "polite" });
+      var shareLinkBox = h("div", { class: "card", hidden: true });
+      var shareGuests = h("ul", { class: "list", "aria-label": "People shared with this project" });
+      var shareInvites = h("ul", { class: "list", "aria-label": "Pending project invitations" });
+      var shareEmail = h("input", { type: "email", placeholder: "person@example.com", required: true, maxLength: 254, "aria-label": "Collaborator email" });
+      var shareRole = h("select", { "aria-label": "Access level" },
+        h("option", { value: "member", text: "Can edit (Member)" }),
+        h("option", { value: "viewer", text: "Can view (Viewer)" }));
+      var shareSubmit = h("button", { type: "submit" }, "Send invite");
+      var shareLoaded = false;
+      async function loadShares() {
+        try {
+          var d = await api("GET", "/api/projects/" + enc(pid) + "/shares");
+          shareLoaded = true;
+          shareGuests.replaceChildren();
+          if (!d.guests.length) shareGuests.append(h("li", { class: "empty", text: "Only workspace members can open this project right now." }));
+          d.guests.forEach(function (g) {
+            var rsel = h("select", { "aria-label": "Role for " + g.label, onchange: async function () {
+              rsel.disabled = true; showMsg(shareMsg, "");
+              try { await api("PATCH", "/api/projects/" + enc(pid) + "/shares/members/" + enc(g.principal_id), { role: rsel.value }); showMsg(shareMsg, "Updated access for " + g.label + ".", true); }
+              catch (err) { showErr(shareMsg, err); await loadShares(); }
+              finally { rsel.disabled = false; }
+            } }, h("option", { value: "member", text: "Can edit", selected: g.role === "member" }), h("option", { value: "viewer", text: "Can view", selected: g.role === "viewer" }));
+            var rm = h("button", { type: "button", class: "danger", onclick: async function () {
+              if (!await inlineConfirm(rm, rm, "Remove " + g.label + " from this project?", "They will lose access to this project immediately.", "Remove")) return;
+              rm.disabled = true; showMsg(shareMsg, "");
+              try { await api("DELETE", "/api/projects/" + enc(pid) + "/shares/members/" + enc(g.principal_id)); showMsg(shareMsg, "Removed " + g.label + ".", true); await loadShares(); }
+              catch (err) { showErr(shareMsg, err); rm.disabled = false; }
+            } }, "Remove");
+            shareGuests.append(h("li", null, h("div", { class: "grow" }, h("strong", { text: g.label }), g.email ? h("span", { class: "meta", text: g.email }) : null), rsel, rm));
+          });
+          shareInvites.replaceChildren();
+          shareInvites.hidden = !d.invites.length;
+          d.invites.forEach(function (inv) {
+            var can = h("button", { type: "button", class: "secondary", onclick: async function () {
+              can.disabled = true; showMsg(shareMsg, "");
+              try { await api("DELETE", "/api/projects/" + enc(pid) + "/shares/invites/" + enc(inv.id)); showMsg(shareMsg, "Cancelled invitation to " + inv.email + ".", true); await loadShares(); }
+              catch (err) { showErr(shareMsg, err); can.disabled = false; }
+            } }, "Cancel");
+            shareInvites.append(h("li", null, h("div", { class: "grow" }, h("strong", { text: inv.email }), h("span", { class: "meta", text: (inv.role === "member" ? "Can edit" : "Can view") + " · pending" })), can));
+          });
+        } catch (err) { showErr(shareMsg, err); }
+      }
+      var shareForm = h("form", { class: "row", onsubmit: async function (e) {
+        e.preventDefault(); shareSubmit.disabled = true; showMsg(shareMsg, "");
+        try {
+          var r = await api("POST", "/api/projects/" + enc(pid) + "/shares/invites", { email: shareEmail.value.trim(), role: shareRole.value });
+          shareEmail.value = "";
+          inviteLinkBox(shareLinkBox, r);
+          await loadShares();
+        } catch (err) { showErr(shareMsg, err); }
+        finally { shareSubmit.disabled = false; }
+      } }, shareEmail, shareRole, shareSubmit);
+      sharePanel = h("div", { class: "card share-panel", hidden: true },
+        h("h3", { text: "Share this project" }),
+        h("p", { class: "muted small", text: "Invite someone by email to open only this project. They won't see your other projects or workspace." }),
+        shareForm, shareLinkBox, shareMsg,
+        h("h2", { text: "Shared with" }), shareGuests, shareInvites);
+      shareBtn = h("button", { type: "button", class: "secondary", hidden: true, "aria-expanded": "false", onclick: function () {
+        newDoc.hidden = true; newDocBtn.setAttribute("aria-expanded", "false");
+        upload.hidden = true; uploadBtn.setAttribute("aria-expanded", "false");
+        sharePanel.hidden = !sharePanel.hidden;
+        shareBtn.setAttribute("aria-expanded", String(!sharePanel.hidden));
+        if (!sharePanel.hidden && !shareLoaded) loadShares();
+        if (!sharePanel.hidden) shareEmail.focus();
+      } }, icon("users"), "Share");
+      var syncShareBtn = function (acc) {
+        var isAdmin = acc && (acc.role === "admin" || acc.role === "owner") && acc.can_write;
+        shareBtn.hidden = !isAdmin;
+      };
+      if (projectAccess[pid]) syncShareBtn(projectAccess[pid]);
+      else ensureProjectAccess(pid).then(syncShareBtn).catch(function () {});
+    }
+    actions = shareBtn ? [newDocBtn, uploadBtn, shareBtn, keepBtn] : [newDocBtn, uploadBtn, keepBtn];
+    panel = sharePanel ? [dropBanner, newDoc, upload, sharePanel] : [dropBanner, newDoc, upload];
   }
   // Viewers: no create/upload controls. Known from the cached project list, or applied once it arrives.
   var knownAccess = projectAccess[pid];
@@ -4626,9 +4717,9 @@ async function viewArtifact(pid, aid, initialTab) {
       }
       var groups = [], byWs = {};
       eligible.forEach(function (p) {
-        var wsKey = p.workspace_id || "personal";
+        var wsKey = p.shared_project ? "__shared__" : (p.workspace_id || "personal");
         if (!byWs[wsKey]) {
-          var label = wsNames[wsKey] || (p.personal ? "Personal" : "Workspace");
+          var label = p.shared_project ? "Shared with me" : (wsNames[wsKey] || (p.personal ? "Personal" : "Workspace"));
           byWs[wsKey] = h("optgroup", { label: label });
           groups.push(byWs[wsKey]);
         }
@@ -7185,7 +7276,7 @@ if (/[?&](source=pwa|al_net=1)\b/.test(location.search)) history.replaceState(nu
 // Map them onto the in-app hash route before anything else (login included) so the destination is kept.
 (function adoptPathRoute() {
   // Invitation links (/invite/<token>) are paths for the same reason; the token then stays only in the hash.
-  var inv = /^\/invite\/(inv_[A-Za-z0-9_-]{20,80})$/.exec(location.pathname);
+  var inv = /^\/invite\/(p?inv_[A-Za-z0-9_-]{20,80})$/.exec(location.pathname);
   if (inv) { history.replaceState(null, "", "/#/invite/" + inv[1]); return; }
   // An agent's access link: /connections/<id>?project=<id, or address with %2F> (manageAccessUrl in links.js).
   var conn = /^\/connections\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname);
