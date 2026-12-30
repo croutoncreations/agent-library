@@ -60,7 +60,8 @@ before(async () => {
       MCP_HOST: `127.0.0.1:${PORT}`,
       APP_CONNECT_ENABLED: "1",
       PLAN_LIMITS: JSON.stringify(PLANS),
-      PROJECT_BINARY_BYTES: "0",
+      // Positive per-project binary quota (like default self-host) so quotaUsedSql binding in transfer.js is exercised.
+      PROJECT_BINARY_BYTES: "4000",
       RATE_AUTHFAIL_PER_MIN: "100000"
     }
   });
@@ -284,6 +285,20 @@ test("destination plan limits: enforces file_bytes, storage_bytes (including his
   });
   assert.equal(rItems.status, 402);
   assert.equal(rItems.body.error.limit, "items_per_project");
+
+  // 4. PROJECT_BINARY_BYTES (4000 bytes per project): a 2500-byte binary fits into a fresh project, then a second 2500-byte copy fails with 413 quota_exceeded.
+  const pQuota = ok(await alice.req("POST", "/api/projects", { title: "Quota Target", workspace_id: wsShared }), 201).id;
+  const bin2500 = await uploadBin(alice, pPersonal, "chunk.bin", Buffer.alloc(2500, 0x42));
+  ok(await alice.req("POST", `/api/projects/${pPersonal}/artifacts/${bin2500.artifact_id}/transfer`, {
+    mode: "copy",
+    destination_project_id: pQuota
+  }), 201);
+  const rOverQuota = await alice.req("POST", `/api/projects/${pPersonal}/artifacts/${bin2500.artifact_id}/transfer`, {
+    mode: "copy",
+    destination_project_id: pQuota
+  });
+  assert.equal(rOverQuota.status, 413);
+  assert.equal(rOverQuota.body.error.code, "quota_exceeded");
 });
 
 test("browser UI: Move/Copy box defaults to latest-only with Advanced collapsed, and moves across workspaces", { skip: !haveChrome && "Chrome not installed" }, async () => {

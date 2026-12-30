@@ -3,7 +3,7 @@
 // R2 object under the destination project's prefix (blobs/<destPid>/... or text/<destPid>/...) so project purges never
 // break another project's bytes; within one binary artifact, multiple revisions sharing a source blob_key copy it once.
 import { authzSql, limitsFor, requireHuman } from "./auth.js";
-import { blobKeyFits, blobPrefix, commitTextWrites, copyBlob, getText, mapContent, stageTextWrites, textKey, textWriteComplete } from "./content-store.js";
+import { blobKeyFits, blobPrefix, commitTextWrites, copyBlob, getText, mapContent, stageTextWrite, textKey, textWriteComplete } from "./content-store.js";
 import { fdResolve } from "./folders.js";
 import { explainLimit, fileTooLarge, projectLimitGuard } from "./limits.js";
 import { resolveProjectRef } from "./paths.js";
@@ -13,8 +13,9 @@ import { memberRoleSql, requireProjectRole } from "./tenancy.js";
 import { quotaUsedSql } from "./uploads.js";
 import { HttpError, int, nowIso, nowMs, randomId, sha256Hex, str } from "./util.js";
 
-/** Maximum revisions transferred with include_history=true in one Worker request (subrequest/D1 budget). */
+/** Maximum revisions and aggregate text bytes transferred with include_history=true in one request. */
 export const TRANSFER_MAX_REVISIONS = 200;
+export const TRANSFER_MAX_TEXT_BYTES = 32 * 1024 * 1024;
 
 /**
  * POST /api/projects/:pid/artifacts/:aid/transfer
@@ -92,6 +93,10 @@ export async function transferArtifact(ctx, projectId, artifactId, input, key) {
 
   // Enforce destination limits before touching destination folders or R2 (re-checked atomically in SQL below).
   const totalStorageBytes = srcRevs.reduce((sum, r) => sum + (r.size ?? 0), 0);
+  const totalTextBytes = srcRevs.reduce((sum, r) => r.blob_key === null ? sum + (r.size ?? 0) : sum, 0);
+  if (includeHistory && totalTextBytes > TRANSFER_MAX_TEXT_BYTES) {
+    throw new HttpError(413, "too_large", "This document's full history exceeds 32 MiB; transfer the latest version instead");
+  }
   const maxBinarySize = srcRevs.reduce((m, r) => r.blob_key ? Math.max(m, r.size ?? 0) : m, 0);
   const adds = { items_per_project: 1, storage_bytes: totalStorageBytes };
   const destLg = await projectLimitGuard(ctx.env, destProjectId, adds);
@@ -130,17 +135,15 @@ export async function transferArtifact(ctx, projectId, artifactId, input, key) {
     revId: randomId("rev"),
     revNo: idx + 1,
     bodyKey: null,
-    blobKey: null,
-    text: null
+    blobKey: null
   }));
 
-  const textWrites = [];
+  const textPlan = [];
   const uniqueBlobs = new Map(); // src.blob_key -> { srcKey, destKey, size, sha256, contentType }
   for (const p of planned) {
     if (p.src.blob_key === null) {
-      p.text = await getText(ctx.env, p.src);
       p.bodyKey = textKey(destProjectId, newArtId, p.revId);
-      textWrites.push({ projectId: destProjectId, artifactId: newArtId, revisionId: p.revId, text: p.text });
+      textPlan.push(p);
     } else {
       let entry = uniqueBlobs.get(p.src.blob_key);
       if (!entry) {
@@ -153,8 +156,14 @@ export async function transferArtifact(ctx, projectId, artifactId, input, key) {
     }
   }
 
-  // Stage text objects (inserts content_writes intents + writes R2) and binary blobs (inserts intents + streams R2 -> R2).
-  const stagedTextKeys = textWrites.length ? await stageTextWrites(ctx.env, textWrites) : [];
+  // Stage text objects with bounded concurrency, retaining only the head text needed for search indexing.
+  const headPlan = planned[planned.length - 1];
+  let headText = null;
+  const stagedTextKeys = textPlan.length ? await mapContent(textPlan, async (p) => {
+    const text = await getText(ctx.env, p.src);
+    if (p === headPlan) headText = text;
+    return stageTextWrite(ctx.env, destProjectId, newArtId, p.revId, text);
+  }) : [];
   const blobEntries = [...uniqueBlobs.values()];
   const stagedBlobKeys = [];
   if (blobEntries.length) {
@@ -167,13 +176,16 @@ export async function transferArtifact(ctx, projectId, artifactId, input, key) {
   }
   const allStagedKeys = [...stagedTextKeys, ...stagedBlobKeys];
 
-  const headPlan = planned[planned.length - 1];
   const destAuthz = authzSql(ctx, destProjectId);
   const srcNeed = mode === "move" ? "member" : "viewer";
   const srcAuthz = { sql: memberRoleSql("?", srcNeed, "?", mode === "copy"), params: [ctx.principal.id, projectId] };
-  const binQuotaGate = binCap > 0
-    ? { sql: `(${quotaUsedSql(nowMs())} + ? <= ?)`, params: [destProjectId, totalStorageBytes, binCap] }
-    : { sql: "1", params: [] };
+  // Use anonymous '?' placeholders (never ?1) so embedding inside statements with earlier bindings stays aligned.
+  let binQuotaGate = { sql: "1", params: [] };
+  if (binCap > 0) {
+    const qSql = quotaUsedSql(nowMs(), "?");
+    const qCount = (qSql.match(/\?/g) ?? []).length;
+    binQuotaGate = { sql: `(${qSql} + ? <= ?)`, params: [...Array(qCount).fill(destProjectId), totalStorageBytes, binCap] };
+  }
   // Re-check source freshness in the atomic batch (prevents concurrent edits/moves/trashes racing R2 copy).
   const srcFreshSql = mode === "move"
     ? "EXISTS (SELECT 1 FROM artifacts sa WHERE sa.id = ? AND sa.project_id = ? AND sa.trashed_at IS NULL AND sa.pending_review = 0 AND sa.publisher_id IS NULL AND sa.head_rev = ? AND sa.meta_version = ?)"
@@ -232,7 +244,7 @@ export async function transferArtifact(ctx, projectId, artifactId, input, key) {
   }
 
   // Search index for the transferred document/file in destination project (files index by title with empty body).
-  for (const s of indexDocument(db(ctx), { artifactId: newArtId, revisionId: headPlan.revId, sha256: headPlan.src.sha256, text: headPlan.text ?? "" })) {
+  for (const s of indexDocument(db(ctx), { artifactId: newArtId, revisionId: headPlan.revId, sha256: headPlan.src.sha256, text: headText ?? "" })) {
     stmts.push(s);
   }
 
@@ -267,10 +279,10 @@ export async function transferArtifact(ctx, projectId, artifactId, input, key) {
   if (!out[1].meta.changes) {
     const replay = await idemLookup(ctx, i);
     if (replay) return replay;
-    const cur = await db(ctx).prepare("SELECT head_rev, meta_version, trashed_at FROM artifacts WHERE id = ? AND project_id = ?").bind(artifactId, projectId).first();
-    if (!cur || cur.trashed_at) throw new HttpError(404, "not_found", "Artifact not found");
-    if (cur.head_rev !== src.head_rev) throw new HttpError(409, "revision_conflict", "Expected revision is stale", { current_revision: cur.head_rev });
-    if (cur.meta_version !== src.meta_version) throw new HttpError(409, "metadata_conflict", "Expected metadata version is stale", { current_meta_version: cur.meta_version });
+    const cur = await db(ctx).prepare("SELECT head_rev, meta_version, trashed_at, pending_review FROM artifacts WHERE id = ? AND project_id = ?").bind(artifactId, projectId).first();
+    if (!cur || cur.trashed_at || cur.pending_review) throw new HttpError(404, "not_found", "Artifact not found");
+    if ((mode === "move" || expectedRev !== null) && cur.head_rev !== (expectedRev ?? src.head_rev)) throw new HttpError(409, "revision_conflict", "Expected revision is stale", { current_revision: cur.head_rev });
+    if ((mode === "move" || expectedMeta !== null) && cur.meta_version !== (expectedMeta ?? src.meta_version)) throw new HttpError(409, "metadata_conflict", "Expected metadata version is stale", { current_meta_version: cur.meta_version });
     if (destFolderId && !(await db(ctx).prepare("SELECT 1 AS x FROM folders WHERE id = ? AND project_id = ?").bind(destFolderId, destProjectId).first("x"))) {
       throw new HttpError(409, "folder_conflict", "The destination folder was deleted meanwhile; choose another and retry");
     }
