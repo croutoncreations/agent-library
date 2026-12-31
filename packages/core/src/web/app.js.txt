@@ -5281,6 +5281,8 @@ async function viewArtifact(pid, aid, initialTab) {
   // shared panels
   var panels = {}, tabBtns = {};
   var tabNav = tabList("Document views");
+  var tabActions = h("div", { class: "tab-actions", hidden: true });
+  var tabRow = h("div", { class: "tabrow" }, tabNav, tabActions);
   // Full screen: the Preview/Page panel fills the viewport (over the app header and the mobile tab bar) with a
   // slim title bar. CSS only, so it works on phones too (iPhone Safari has no element Fullscreen API).
   // The button floats in the top-right corner of the Preview panel, so the tab row keeps its full width on phones.
@@ -5356,6 +5358,11 @@ async function viewArtifact(pid, aid, initialTab) {
     var p = panels.preview, nothing = !!(p && ((p.querySelector(".filecard") && !p.querySelector("img, video")) || p.querySelector(".render-notice:not([hidden]) .state")));
     fsBtn.hidden = A.tab !== "preview" || nothing;
     if (fsBtn.hidden) exitFs(true);
+    var anyAction = false;
+    for (var i = 0; i < tabActions.children.length; i++) {
+      if (!tabActions.children[i].hidden) { anyAction = true; break; }
+    }
+    tabActions.hidden = A.tab !== "preview" || !anyAction;
   }
   A.syncFsBtn = syncFsBtn;
   function addTab(name, label, onShow) {
@@ -5815,22 +5822,23 @@ async function viewArtifact(pid, aid, initialTab) {
   } }, comText, h("div", { class: "row" }, h("button", { type: "submit" }, "Add comment")));
 
   var below = h("div", { class: "below" });
-  if (isTextDoc(A.meta.kind)) renderMarkdownEditor(A, data, { titleEl: titleEl, details: details, tabNav: tabNav, panels: panels, addTab: addTab, showTab: showTab, openHistory: function (rev) { VH.open(rev); showTab("history"); }, fillMeta: fillMeta, below: below });
-  else if (isDataKind(A.meta.kind)) renderDataFile(A, data, { titleEl: titleEl, details: details, tabNav: tabNav, panels: panels, addTab: addTab, showTab: showTab, below: below });
-  else renderBinary(A, data, { titleEl: titleEl, details: details, tabNav: tabNav, panels: panels, addTab: addTab, showTab: showTab, below: below });
+  if (isTextDoc(A.meta.kind)) renderMarkdownEditor(A, data, { titleEl: titleEl, details: details, tabNav: tabNav, tabRow: tabRow, tabActions: tabActions, panels: panels, addTab: addTab, showTab: showTab, openHistory: function (rev) { VH.open(rev); showTab("history"); }, fillMeta: fillMeta, below: below });
+  else if (isDataKind(A.meta.kind)) renderDataFile(A, data, { titleEl: titleEl, details: details, tabNav: tabNav, tabRow: tabRow, tabActions: tabActions, panels: panels, addTab: addTab, showTab: showTab, below: below });
+  else renderBinary(A, data, { titleEl: titleEl, details: details, tabNav: tabNav, tabRow: tabRow, tabActions: tabActions, panels: panels, addTab: addTab, showTab: showTab, below: below });
   below.append(docShareBox, xferUi.el);
   if (panels.preview) {
-    panels.preview.classList.add("fs-host"); panels.preview.prepend(fsBtn);
-    // Only rendered documents float the button over their own padded corner; pages (iframe), media and data
-    // previews get it in a row above the content so it never covers anything.
-    if (!panels.preview.querySelector(":scope > .preview")) panels.preview.classList.add("fs-inline");
+    panels.preview.classList.add("fs-host");
+    // Rendered Markdown floats the button over its own padded corner; pages (iframe), media and data previews place
+    // it on the right of the tab row (next to any direct-open actions) so it never takes up an extra row or covers content.
+    if (panels.preview.querySelector(":scope > .preview")) panels.preview.prepend(fsBtn);
+    else tabActions.append(fsBtn);
   }
 
   addTab("history", "History", VH.load);
   panels.history.append(VH.root);
   addTab("comments", "Comments", loadComments);
   panels.comments.append(comForm, comMsg, comList, h("div", { class: "row com-more" }, comOlder, comOlderMsg));
-  if (rvUi.banner) app.insertBefore(rvUi.banner, tabNav);
+  if (rvUi.banner) app.insertBefore(rvUi.banner, tabRow);
   if (rvUi.chip) { var rvAt = app.querySelector(".titlebar + .doc-meta") || app.querySelector(".titlebar"); if (rvAt) rvAt.after(rvUi.chip); }
   for (var k in panels) app.append(panels[k]);
   app.append(below);
@@ -6307,7 +6315,7 @@ function renderBinary(A, data, ui) {
   }
   A.reload = async function () { draw(await api("GET", A.base)); };
   draw(data);
-  shell(projCrumbs(A.pid, [{ t: A.meta.title }]), h("div", { class: "titlebar" }, ui.titleEl, copyBar(A, null, offlineToggle(A))), info, ui.tabNav);
+  shell(projCrumbs(A.pid, [{ t: A.meta.title }]), h("div", { class: "titlebar" }, ui.titleEl, copyBar(A, null, offlineToggle(A))), info, ui.tabRow || ui.tabNav);
   ui.below.append(ui.details);
   ui.addTab("preview", "Preview", null);
   ui.panels.preview.append(holder);
@@ -6644,7 +6652,7 @@ function renderDataFile(A, data, ui) {
     try { await draw(await api("GET", A.base)); }
     catch (e) { if (e.status !== 401) holder.replaceChildren(dataProblem("Couldn't reload this file (" + e.message + ")", "Reload the page to try again.")); }
   };
-  shell(projCrumbs(A.pid, [{ t: A.meta.title }]), h("div", { class: "titlebar" }, ui.titleEl, copyBar(A, function () { return text; }, offlineToggle(A))), info, ui.tabNav);
+  shell(projCrumbs(A.pid, [{ t: A.meta.title }]), h("div", { class: "titlebar" }, ui.titleEl, copyBar(A, function () { return text; }, offlineToggle(A))), info, ui.tabRow || ui.tabNav);
   ui.below.append(ui.details);
   ui.addTab("preview", "Preview", null);
   ui.panels.preview.append(holder, actions);
@@ -6964,12 +6972,15 @@ function renderMarkdownEditor(A, data, ui) {
   var templateNote = A.meta.is_template ? h("p", { class: "template-note" }, h("span", { class: "badge", text: "Template" }), " Edits affect future copies only.") : null;
   var sourceNote = h("p", { class: "muted small", hidden: !A.meta.source });
   A.templateSourceNote = sourceNote;
-  shell(projCrumbs(pid, [{ t: A.meta.title }]), h("div", { class: "titlebar" }, ui.titleEl, copyBar(A, function () { return ta.value; }, offlineToggle(A))), docMeta, templateNote, sourceNote, banner, conflictBox, ui.tabNav);
+  shell(projCrumbs(pid, [{ t: A.meta.title }]), h("div", { class: "titlebar" }, ui.titleEl, copyBar(A, function () { return ta.value; }, offlineToggle(A))), docMeta, templateNote, sourceNote, banner, conflictBox, ui.tabRow || ui.tabNav);
   // Save status/button and Details sit below the document; the status stays announced (aria-live).
   ui.below.append(h("div", { class: "footbar" }, statusEl, h("span", { class: "spacer" }), saveBtn), ui.details);
   ui.fillMeta();
   ui.addTab("preview", isHtml ? "Page" : "Preview", loadPreview);
-  if (isHtml) ui.panels.preview.append(previewNote, renderNotice, htmlActions, frame);
+  if (isHtml) {
+    if (ui.tabActions) ui.tabActions.append(htmlActions);
+    ui.panels.preview.append(previewNote, renderNotice, frame);
+  }
   else ui.panels.preview.append(previewNote, renderNotice, previewBox);
   ui.addTab("edit", "Edit", function () { if (ta.view) ta.view.requestMeasure(); });
   ui.panels.edit.append(edHost);
