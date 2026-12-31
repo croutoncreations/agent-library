@@ -393,6 +393,20 @@ test("Chrome: >1 MiB HTML renders in protected iframe with scripts + relative im
     assert.equal(blocked.topBlocked, true, "iframe sandbox blocks top navigation");
     assert.equal(blocked.popupBlocked, true, "iframe sandbox blocks external popups");
 
+    // Desktop toolbar: Open directly, Copy direct link, and Full screen sit on the right of the tab row (no extra row).
+    const barLayout = await page.evaluate(() => {
+      const tabs = document.querySelector(".tabrow .tabs").getBoundingClientRect();
+      const openBtn = document.querySelector(".tab-actions a[target=_blank]").getBoundingClientRect();
+      const copyBtn = [...document.querySelectorAll(".tab-actions button")].find((b) => b.textContent.includes("Copy direct link")).getBoundingClientRect();
+      const fsBtn = document.querySelector('.tab-actions button[aria-label="Full screen"]').getBoundingClientRect();
+      const mid = (r) => (r.top + r.bottom) / 2;
+      return {
+        sameRow: [openBtn, copyBtn, fsBtn].every((r) => Math.abs(mid(r) - mid(tabs)) < 8),
+        rightOfTabs: openBtn.left >= tabs.right && copyBtn.left >= openBtn.right && fsBtn.left >= copyBtn.right,
+      };
+    });
+    assert.deepEqual(barLayout, { sameRow: true, rightOfTabs: true }, "direct-open actions sit beside Full screen on the tab row");
+
     // Full screen works and exposes Open directly in the fullscreen bar.
     await page.click('button[aria-label="Full screen"]');
     await page.waitForSelector(".fs-bar");
