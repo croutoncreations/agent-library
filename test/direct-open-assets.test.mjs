@@ -74,7 +74,7 @@ before(async () => {
   chartImg = await uploadBin(tok, PID, "chart.png", "Reports/2026", "image/png", makePng(40, 30));
   heroImg = await uploadBin(tok, PID, "hero.png", "Reports/2026/assets", "image/png", makePng(24, 18));
   logoImg = await uploadBin(tok, PID, "logo.png", "Reports/shared", "image/png", makePng(16, 16));
-  idImg = await uploadBin(tok, PID, "embedded-by-id.png", "", "image/png", makePng(12, 10));
+  idImg = await uploadBin(tok, PID, "embedded-by-id.png", "Reports/2026/assets", "image/png", makePng(12, 10));
   otherImg = await uploadBin(otherTok, OTHER, "chart.png", "Reports/2026", "image/png", makePng(8, 8));
   trashedImg = await uploadBin(tok, PID, "trashed.png", "Reports/2026", "image/png", makePng(8, 8));
   ok(await alice.req("PATCH", `/api/projects/${PID}/artifacts/${trashedImg}`, { expected_meta_version: 1, trashed: true }));
@@ -95,15 +95,14 @@ before(async () => {
   }), 201).artifact_id;
 
   const dataPng = `data:image/png;base64,${makePng(10, 10).toString("base64")}`;
-  // > 1.2 MiB HTML with inline script, inline SVG, data: image, relative sibling/nested/parent images, art_... embed,
-  // sibling HTML link, and relative fetch("./data.json").
+  // > 1.2 MiB HTML with inline script, inline SVG, data: image, relative sibling/nested images, same-subtree art_...
+  // embed, sibling HTML link, and relative fetch("./data.json").
   const padding = ("<!-- " + "x".repeat(1000) + " -->\n").repeat(1250);
   const htmlBody = `<!doctype html><html><head><meta charset="utf-8"><title>Large Interactive Report</title></head><body>
 <h1>Large Synthetic Report</h1>
 <svg id="badge" width="20" height="20"><circle cx="10" cy="10" r="8" fill="blue"/></svg>
 <img id="img-rel" src="./chart.png" alt="rel">
 <img id="img-sub" src="assets/hero.png" alt="sub">
-<img id="img-up" src="../shared/logo.png" alt="up">
 <img id="img-id" src="${idImg}" alt="by-id">
 <img id="img-data" src="${dataPng}" alt="data-uri">
 <a id="next-page" href="details.html">Open details</a>
@@ -220,9 +219,11 @@ test("large >1 MiB HTML renders verbatim on its per-project subdomain with relat
   assert.equal(nested.status, 200);
   assert.equal(Buffer.compare(nested.body, makePng(24, 18)), 0);
 
-  const parent = await rawGet(pidHost, `${tokPrefix}/Reports/shared/logo.png`);
-  assert.equal(parent.status, 200);
-  assert.equal(Buffer.compare(parent.body, makePng(16, 16)), 0);
+  // Sibling/parent folders outside Reports/2026 and Markdown notes are refused (404), keeping folder-scoped publishers confined.
+  assert.equal((await rawGet(pidHost, `${tokPrefix}/Reports/shared/logo.png`)).status, 404, "outside entry folder subtree");
+  assert.equal((await rawGet(pidHost, `${tokPrefix}/Reports/2026/${logoImg}`)).status, 404, "artifact id outside entry folder subtree");
+  assert.equal((await rawGet(pidHost, `${tokPrefix}/notes.md`)).status, 404, "markdown note not exposed via view link");
+  assert.equal((await rawGet(pidHost, `${tokPrefix}/Reports/2026/${mdDoc}`)).status, 404, "markdown id not exposed via view link");
 
   const byId = await rawGet(pidHost, `${tokPrefix}/Reports/2026/${idImg}`);
   assert.equal(byId.status, 200);
@@ -346,7 +347,7 @@ test("Chrome: >1 MiB HTML renders in protected iframe with scripts + relative im
     await page.reload();
     const frameEl = await page.waitForSelector('iframe.htmlview[src]');
     assert.equal(await frameEl.evaluate((f) => f.hidden), false, "iframe is visible for >1 MiB HTML");
-    assert.equal(await frameEl.evaluate((f) => f.getAttribute("sandbox")), "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox");
+    assert.equal(await frameEl.evaluate((f) => f.getAttribute("sandbox")), "allow-scripts allow-same-origin");
     assert.ok((await frameEl.evaluate((f) => f.getAttribute("src"))).startsWith(`http://${pidHost}/c/vl_`), "iframe with allow-scripts points directly at the per-project content origin");
 
     let fr = null;
@@ -360,7 +361,7 @@ test("Chrome: >1 MiB HTML renders in protected iframe with scripts + relative im
     await fr.waitForFunction(() => document.getElementById("js-status")?.textContent?.startsWith("script-ran:"));
     await fr.waitForFunction(() => document.getElementById("fetch-status")?.textContent === "synthetic_ok:42");
     await fr.waitForFunction(() => {
-      const ids = ["img-rel", "img-sub", "img-up", "img-id", "img-data"];
+      const ids = ["img-rel", "img-sub", "img-id", "img-data"];
       return ids.every((id) => { const im = document.getElementById(id); return im && im.complete && im.naturalWidth > 0; });
     });
     const inFrame = await fr.evaluate(() => ({
@@ -368,24 +369,27 @@ test("Chrome: >1 MiB HTML renders in protected iframe with scripts + relative im
       js: document.getElementById("js-status").textContent,
       fetched: document.getElementById("fetch-status").textContent,
       svg: !!document.getElementById("badge"),
-      widths: ["img-rel", "img-sub", "img-up", "img-id", "img-data"].map((id) => document.getElementById(id).naturalWidth),
+      widths: ["img-rel", "img-sub", "img-id", "img-data"].map((id) => document.getElementById(id).naturalWidth),
     }));
     assert.equal(inFrame.cookie, "", "no cookies on user-content origin");
     assert.equal(inFrame.js, `script-ran:${pidHost.split(":")[0]}`);
     assert.equal(inFrame.fetched, "synthetic_ok:42");
     assert.equal(inFrame.svg, true);
-    assert.deepEqual(inFrame.widths, [40, 24, 16, 12, 10]);
+    assert.deepEqual(inFrame.widths, [40, 24, 12, 10]);
 
-    // CSP blocks external fetch() and iframe sandbox blocks top-level navigation.
+    // CSP blocks external fetch() and iframe sandbox blocks top-level navigation and external popups.
     const blocked = await fr.evaluate(async () => {
       let extBlocked = false;
       try { await fetch("https://example.invalid/leak"); } catch { extBlocked = true; }
       let topBlocked = false;
       try { window.top.location = "https://example.invalid/"; } catch { topBlocked = true; }
-      return { extBlocked, topBlocked };
+      let popupBlocked = false;
+      try { popupBlocked = window.open("https://example.invalid/?leak=1", "_blank") === null; } catch { popupBlocked = true; }
+      return { extBlocked, topBlocked, popupBlocked };
     });
     assert.equal(blocked.extBlocked, true, "CSP connect-src blocks external fetch");
     assert.equal(blocked.topBlocked, true, "iframe sandbox blocks top navigation");
+    assert.equal(blocked.popupBlocked, true, "iframe sandbox blocks external popups");
 
     // Full screen works and exposes Open directly in the fullscreen bar.
     await page.click('button[aria-label="Full screen"]');

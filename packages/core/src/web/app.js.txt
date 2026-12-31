@@ -6924,7 +6924,7 @@ function renderMarkdownEditor(A, data, ui) {
           if (!A.alive || seq !== previewSeq) return;
           var targetOrigin = new URL(link.url, location.origin).origin;
           if (targetOrigin !== location.origin) {
-            frame.setAttribute("sandbox", "allow-scripts " + FRAME_SANDBOX);
+            frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
             frame.dataset.loadedRev = String(rev);
             frame.setAttribute("src", link.url);
             return;

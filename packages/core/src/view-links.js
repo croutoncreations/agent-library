@@ -166,6 +166,14 @@ function sameSegments(a, b) {
   return a && b && a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
+/** Confine relative links to the entry document's folder subtree (root "" allows any folder in the project). */
+function inEntrySubtree(entryFolder, targetFolder) {
+  const base = String(entryFolder ?? "");
+  if (!base) return true;
+  const tf = String(targetFolder ?? "");
+  return tf === base || tf.startsWith(base + "/");
+}
+
 /** Mint a fresh content-host URL for one revision ("render": HTML page; "file": direct asset/PDF). */
 export async function createViewLink(ctx, projectId, artifactId, revNo, purpose, opts = {}) {
   const host = await projectContentHost(ctx.env, projectId);
@@ -338,7 +346,8 @@ export async function handleContentHost(req, env, url) {
         return await serveContentHostFile(ctx, req, url, env, row.project_id, row.artifact_id, row.rev_no);
       }
 
-      // Relative links & legacy /m/art_... embeds inside the same project.
+      // Relative links & legacy /m/art_... embeds inside the entry document's folder subtree (never climbing above
+      // entry.folder so folder-scoped publishers cannot read sibling folders, and never exposing Markdown notes).
       let target = null;
       const legacy = LEGACY_MEDIA.exec(rawSub);
       if (legacy) {
@@ -348,7 +357,7 @@ export async function handleContentHost(req, env, url) {
       } else {
         target = await resolveRelativeArtifact(ctx, row.project_id, reqSegs);
       }
-      if (!target) return textPage(env, 404, "Not found");
+      if (!target || target.kind === "markdown" || !inEntrySubtree(entry.folder, target.folder)) return textPage(env, 404, "Not found");
       if (target.kind === "html") return await serveIsolatedHtml(ctx, req, env, target, target.head_rev);
       return await serveContentHostFile(ctx, req, url, env, row.project_id, target.id, target.head_rev);
     }
