@@ -507,8 +507,10 @@ test("database gate: a rolled-back Worker's agent writes to required documents f
   // Owner and publisher versions are never gated (the author is a real principal: foreign keys are enforced).
   for (const [n, via] of [[98, "publisher"], [99, "browser"]]) sql(`INSERT INTO revisions (id, artifact_id, project_id, rev_no, author_id, body, size, sha256, mime, created_at, via_kind)
     SELECT 'rev_${via}_ok', a.id, a.project_id, ${n}, p.owner_id, 'ok', 2, 'h', 'text/markdown', '2026', '${via}' FROM artifacts a JOIN projects p ON p.id = a.project_id WHERE a.id = '${id}'`);
-  assert.equal(sql(`SELECT COUNT(*) AS n FROM revisions WHERE artifact_id = '${id}' AND id LIKE 'rev_%_ok'`)[0].n, 2);
-  sql(`DELETE FROM revisions WHERE id LIKE 'rev_%_ok'`); // synthetic hashes; keep the later backup round trip honest
+  // LIKE would also match random revision IDs ending in "ok" (case insensitive).
+  const fixtures = `artifact_id = '${id}' AND id IN ('rev_publisher_ok', 'rev_browser_ok')`;
+  assert.equal(sql(`SELECT COUNT(*) AS n FROM revisions WHERE ${fixtures}`)[0].n, 2);
+  sql(`DELETE FROM revisions WHERE ${fixtures}`); // remove only the two synthetic hashes before backup
   // A mode flip between a gate check and the write surfaces as a conflict, never a 500.
   const off = await ownerDoc("Flip");
   sql(`UPDATE artifacts SET review_mode = 'required' WHERE id = '${off}'`);
