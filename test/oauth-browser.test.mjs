@@ -211,8 +211,10 @@ test("Chrome: embedded request opens isolated sign-in, grants read access and ca
   // Serve the synthetic parent offline and proxy its iframe through Node to
   // avoid Chrome's public-to-loopback network prompt. Keep Worker headers intact.
   const parent = "https://claude.ai/panel-fixture";
+  const home = "https://claude.ai/cic/new";
   await panel.setRequestInterception(true);
   panel.on("request", async r => {
+    if (r.url() === home) return r.respond({ contentType: "text/html", body: "<p>Claude</p>" });
     if (r.url() === parent) return r.respond({ contentType: "text/html", body: "<body></body>" });
     if (r.url() === url) {
       const res = await fetch(url, { headers: { "sec-fetch-dest": "iframe" } });
@@ -235,7 +237,10 @@ test("Chrome: embedded request opens isolated sign-in, grants read access and ca
   assert.equal(headers["cache-control"], "no-store");
   const frame = await panel.waitForFrame(f => f.url() === url, { timeout: 5000 });
   await frame.waitForSelector("a", { timeout: 5000 });
-  assert.equal(await frame.$("form,script,input"), null);
+  assert.equal(await frame.$("form,script[src],input"), null);
+  const script = await frame.$eval("script", el => el.textContent);
+  assert.equal(headers["content-security-policy"].split("script-src ")[1].split(";")[0],
+    "'sha256-" + createHash("sha256").update(script).digest("base64") + "'");
   assert.ok(!(await frame.content()).includes(reg.client_id));
   assert.ok(await frame.$eval("a", (a, expected) => a.href === expected, url));
   await panel.bringToFront();
@@ -243,6 +248,7 @@ test("Chrome: embedded request opens isolated sign-in, grants read access and ca
   await frame.focus("a");
   await panel.keyboard.press("Enter");
   const page = await (await target).page();
+  await page.bringToFront();
   await page.waitForSelector("button.primary");
   assert.ok(await page.evaluate(() => window.opener === null && window.top === window && !document.referrer));
   const protectedPage = r => {
@@ -268,5 +274,11 @@ test("Chrome: embedded request opens isolated sign-in, grants read access and ca
     await client.connect(new StreamableHTTPClientTransport(new URL(RESOURCE), { requestInit: { headers: { authorization: `Bearer ${access_token}` } } }));
     const result = await client.callTool({ name: "list_projects", arguments: {} });
     assert.deepEqual(result.structuredContent.projects.map(p => p.id), ["proj-browser"]);
-  } finally { await client.close(); await page.close(); await panel.close(); }
+    assert.equal(frame.url(), url);
+    await page.close();
+    await panel.bringToFront();
+    const returned = await panel.waitForFrame(f => f.url() === home, { timeout: 5000 });
+    await returned.waitForSelector("p");
+    assert.equal(await returned.evaluate(() => document.referrer), "");
+  } finally { await client.close(); if (!page.isClosed()) await page.close(); await panel.close(); }
 });
