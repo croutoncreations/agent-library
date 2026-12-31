@@ -17,6 +17,11 @@ var NEXT = SHELL + "-next", VKEY = "/__al-shell-version", updating = null;
 // the page, and its files then come from the cache). Keyed by client id; each entry holds the files still to load
 // and is dropped once both have loaded, so the map stays small.
 var ADDRESS = /^\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9-]{0,63}(?:\/a\/[A-Za-z0-9_-]{1,64}(?:\/(?:preview|edit))?)?\/?$/;
+var OPEN_P = /^\/p\/[^/]+\/a\/[A-Za-z0-9_-]{1,64}\/open\/?$/;
+var OPEN_ADDR = /^\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9-]{0,63}\/a\/[A-Za-z0-9_-]{1,64}\/open\/?$/;
+function isOpenRoute(path) {
+  return OPEN_P.test(path) || (OPEN_ADDR.test(path) && RESERVED.indexOf(path.split("/")[1]) < 0);
+}
 var netPages = {}, NET_FILES = ["/app.js", "/app.css"];
 function noop() {}
 // Background requests give up after this long: on a link that accepts connections but never answers, a request left
@@ -121,10 +126,10 @@ self.addEventListener("fetch", function (e) {
   // segments). Everything else is left to the network: invitation links (/invite/...), sign-in and sign-up pages
   // (/auth/...) and an installation's own routes (billing, legal pages) are never answered from the cache, and
   // other navigations (e.g. a PDF opened in a new tab) are never touched or cached.
-  // /connections/... (an agent's access link) is the app too, but comes from the network: it needs it anyway, and
-  // Cloudflare Access must see the whole address to return to it after sign-in. Its files then come from the network
-  // as well, so page and script are one version.
-  if (nav && /^\/connections\/[A-Za-z0-9_-]+\/?$/.test(u.pathname)) {
+  // /connections/... (an agent's access link) and /.../a/.../open (direct asset open) are handled by the network so
+  // sign-in / direct-open redirects work. When the server answers with the app shell (e.g. a cross-site SameSite=Strict
+  // click on /open), its script and styles come from the network too, so page and script are always one version.
+  if (nav && (/^\/connections\/[A-Za-z0-9_-]+\/?$/.test(u.pathname) || isOpenRoute(u.pathname))) {
     if (e.resultingClientId) netPages[e.resultingClientId] = NET_FILES.slice();
     return;
   }
