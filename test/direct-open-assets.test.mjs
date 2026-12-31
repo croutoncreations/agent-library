@@ -163,6 +163,8 @@ test("APP_HOST shell CSP allows the wildcard user-content domain in frame-src, a
   const me = ok(await alice.req("GET", "/api/me"));
   assert.equal(me.content_host, true);
   assert.equal(me.content_scripts, true);
+  const sw = await (await fetch(APP + "/sw.js")).text();
+  assert.match(sw, /isOpenRoute/);
 });
 
 test("large >1 MiB HTML renders verbatim on its per-project subdomain with relative links, strict CSP, and strict host binding", async () => {
