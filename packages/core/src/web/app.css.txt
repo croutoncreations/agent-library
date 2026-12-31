@@ -234,6 +234,8 @@ textarea.editor[readonly]{background:var(--sunk)}
 .ed-host{position:relative}
 .ed-host .ed-fallback-note{margin:6px 0 0}
 iframe.htmlview{display:block;width:100%;min-height:60vh;border:1px solid var(--line2);border-radius:var(--r3);background:#fff}
+.html-actions{margin:0 0 8px}
+section.fs-on > .html-actions{display:none}
 .preview video{max-width:100%;display:block;margin:8px 0}
 textarea.half{width:100%;min-height:12rem;font-family:ui-monospace,Menlo,monospace;font-size:14px}
 .conflict{border:1px solid var(--bad);background:var(--conf-bg)}

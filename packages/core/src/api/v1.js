@@ -5,7 +5,7 @@ import { TEXT_WRITE_BODY_BYTES } from "../text-limits.js";
 import { readOnlyError } from "../tenancy.js";
 import { verifyApiKey } from "./credentials.js";
 import { agentRate, limitsFor, rateLimit } from "../auth.js";
-import { appOrigin, artifactWebUrl, previewWebUrl, projectWebUrl } from "../links.js";
+import { appOrigin, artifactWebUrl, openWebUrl, previewWebUrl, projectWebUrl } from "../links.js";
 import { addressLinksResponse, projectPaths, resolveProjectRef } from "../paths.js";
 import { __name } from "../runtime.js";
 import { RT_KINDS_ALL, RT_KINDS_DOCS, appConnectEnabled, chQuery, connectionInfo, createFile, createFolder, createFromTemplate, createMarkdown, diffRevisions, getArtifact, history, listArtifacts, listChanges, listFolders, listTemplates, metaHistory, readRecords, readTextChunk, requireAppConnect, restoreMetadata, restoreRevision, rsQuery, rtQuery, saveFile, saveMarkdown, searchArtifacts, updateMetadata } from "../service.js";
@@ -102,12 +102,14 @@ var P1_FIELDS = ["id", "project_id", "kind", "title", "folder", "folder_id", "ta
 function fileView2(origin, a, env) {
   const base = appConnectEnabled(env) ? a : Object.fromEntries(P1_FIELDS.filter((k) => a[k] !== void 0).map((k) => [k, a[k]]));
   const linkable = appConnectEnabled(env) ? ["markdown", "html", "json", "csv"].includes(a.kind) : a.kind === "markdown" || a.kind === "html";
-  return { ...base, ...a.review ? { review: a.review } : {}, ...a.is_template ? { is_template: true, template_description: a.template_description } : {}, ...a.source ? { source: a.source } : {}, ...origin ? { web_url: artifactWebUrl(origin, a.project_id, a.id), ...linkable ? { preview_url: previewWebUrl(origin, a.project_id, a.id) } : {} } : {} };
+  const openable = a.kind === "html" || a.kind === "binary";
+  return { ...base, ...a.review ? { review: a.review } : {}, ...a.is_template ? { is_template: true, template_description: a.template_description } : {}, ...a.source ? { source: a.source } : {}, ...origin ? { web_url: artifactWebUrl(origin, a.project_id, a.id), ...linkable ? { preview_url: previewWebUrl(origin, a.project_id, a.id) } : {}, ...openable ? { open_url: openWebUrl(origin, a.project_id, a.id) } : {} } : {} };
 }
 __name(fileView2, "fileView");
 function withLinks(origin, pid, r) {
   if (!origin || !r.body?.artifact_id) return r;
-  return { ...r, body: { ...r.body, web_url: artifactWebUrl(origin, pid, r.body.artifact_id), preview_url: previewWebUrl(origin, pid, r.body.artifact_id) } };
+  const openable = r.body.kind === "html" || r.body.kind === "binary";
+  return { ...r, body: { ...r.body, web_url: artifactWebUrl(origin, pid, r.body.artifact_id), preview_url: previewWebUrl(origin, pid, r.body.artifact_id), ...openable ? { open_url: openWebUrl(origin, pid, r.body.artifact_id) } : {} } };
 }
 async function route2(req, env, url, requestId, seen = {}) {
   const m = req.method;

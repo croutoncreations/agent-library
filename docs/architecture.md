@@ -66,7 +66,7 @@ On the consent page the name field is required and prefilled with the app's own 
 
 ## Artifacts and versions
 
-Artifact kinds are `markdown`, `html` (sanitized and rendered sandboxed, never executed on the app origin), `json`, `csv` and `binary` (PNG, JPEG, WebP, GIF, PDF, MP4 and WebM, signature-checked). Every save appends an immutable version. A save must name the expected revision, and on conflict the client keeps the unsaved draft. Mutations carry idempotency keys, so a retried request replays the stored result. Version history records who saved each version (browser, OAuth client, API key or publisher), which client it came through, and an optional change note. Restoring an old version appends a copy of it. See [version-history.md](version-history.md).
+Artifact kinds are `markdown`, `html` (never executed on the app origin: sanitized with `script-src 'none'` by default, or streamed verbatim inside a cookie-less per-project origin when `CONTENT_WILDCARD_DOMAIN` is configured), `json`, `csv` and `binary` (PNG, JPEG, WebP, GIF, PDF, MP4 and WebM, signature-checked). Every save appends an immutable version. A save must name the expected revision, and on conflict the client keeps the unsaved draft. Mutations carry idempotency keys, so a retried request replays the stored result. Version history records who saved each version (browser, OAuth client, API key or publisher), which client it came through, and an optional change note. Restoring an old version appends a copy of it. See [version-history.md](version-history.md).
 
 Unsaved text in the browser editor (Markdown and HTML documents) is kept in that browser's local storage as you type,
 when a save fails, on a conflict and when you leave the page, under the signed-in person, project and document. When
@@ -127,6 +127,31 @@ To turn it on: add the hostname to the Worker's routes (a custom domain on its o
 Access, since the frame can't carry an Access sign-in) and set `CONTENT_HOST`. It is ignored if it equals `APP_HOST`
 or `MCP_HOST`, and needs `APP_HOST` set (pages may only be framed by it). Rolling back to a Worker without it serves
 everything from the app host again.
+
+### Per-project isolated subdomains (`CONTENT_WILDCARD_DOMAIN`) and direct links (`/open`)
+
+Setting `CONTENT_WILDCARD_DOMAIN` (a separate registrable domain from `APP_HOST` and `MCP_HOST`, routed with a wildcard
+route such as `*.usercontent-domain.example/*`) gives each project its own cookie-less origin
+`p-<24-hex>.<CONTENT_WILDCARD_DOMAIN>` (a 1-level wildcard covered by standard TLS certificates, without exposing the
+project ID in DNS). In that mode:
+
+- HTML documents stream verbatim from R2 up to the full 10 MiB text limit (no 1 MiB server-sanitizer cap), preserving
+  inline `<script>`, `<svg>` and `data:` media within a strict CSP (`default-src`/`script-src`/`style-src`/`img-src`/
+  `media-src`/`font-src`/`connect-src` restricted to `'self' data: blob:`, `worker-src 'none'`, `form-action 'none'`,
+  `object-src 'none'`, `base-uri 'self'`, `frame-ancestors <APP_HOST>`), `Cross-Origin-Resource-Policy: same-origin`
+  and `X-Content-Type-Options: nosniff`. In the app Preview tab, the iframe grants only `allow-scripts allow-same-origin`
+  (no `allow-popups`, `allow-top-navigation`, or `allow-forms`) and only after fetching the verified cross-origin URL.
+- View links include the artifact's folder path (`/c/<token>/<folder>/<filename>`), so relative links (`./chart.png`,
+  `assets/hero.png`, `other.html`, `fetch('./data.json')`, and same-folder `art_...` embeds) resolve natively against
+  non-trashed published HTML, binary, JSON and CSV artifacts inside the entry document's folder subtree (preventing a
+  folder-scoped publisher from climbing above its folder or reading Markdown notes). Each link is strictly bound to its
+  project's exact subdomain and never reaches another project.
+- Stable direct-open links (`https://APP_HOST/<workspace>/<project>/a/<artifact>/open`, returned as `open_url` for HTML
+  and binary assets in MCP and `/v1`) authenticate on `APP_HOST` and redirect straight to the rendered asset on the
+  user-content origin (HTML `/open` tokens expire in 10 minutes; single-file tokens expire in 30 minutes and are
+  confined strictly to that one file). Because a top-level `/open` tab runs author-provided HTML/JS on the isolated
+  origin, it carries the standard browser navigation trade-off while keeping app cookies, other projects, and parent
+  folders isolated, and revoking immediately on sign-out or membership removal.
 
 ## How the Worker is built
 

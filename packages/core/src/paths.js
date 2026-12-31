@@ -125,7 +125,7 @@ export async function resolveProjectRef(env, ref) {
 // Only the link fields this code generates are rewritten, at fixed places in its own result shapes (never inside
 // records, document bodies or files), and only for projects the caller may open (`allowed`): a link can never reveal
 // another workspace's address.
-const LINK_KEYS = ["web_url", "preview_url", "version_url"];
+const LINK_KEYS = ["web_url", "preview_url", "open_url", "version_url"];
 const LIST_KEYS = ["artifacts", "projects", "revisions", "results", "changes", "templates", "files"];
 const ONE_KEYS = ["artifact", "file", "template"];
 const appOrigin = (env) => {
