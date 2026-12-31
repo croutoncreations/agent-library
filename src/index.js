@@ -15416,20 +15416,27 @@ function fdPanel(pid, fid, msg, onChange) {
   // Every action closes the narrow-screen menu first.
   function act(fn) { return function (e) { closeMenu(); return fn(e); }; }
   function closeForm() { form.hidden = true; form.replaceChildren(); }
-  function nameForm(title, initial, submitText, onSubmit) {
+  // Cancel or a finished submit removes the focused control: return focus to the button that opened the form (on
+  // phones that button is back inside the collapsed menu, so to the menu button). Focus moved elsewhere stays put.
+  function dismissForm(opener) {
+    var held = form.contains(document.activeElement) || document.activeElement === document.body;
+    closeForm();
+    if (held) (opener.offsetParent ? opener : menuBtn).focus();
+  }
+  function nameForm(opener, title, initial, submitText, onSubmit) {
     closeForm();
     var name = h("input", { type: "text", maxLength: 80, required: true, value: initial || "", "aria-label": title });
     var btn = h("button", { type: "submit" }, submitText);
     form.append(h("form", { class: "row", onsubmit: async function (e) {
       e.preventDefault(); var v = name.value.trim(); if (!v) return;
       btn.disabled = true;
-      try { await onSubmit(v); closeForm(); } catch (err) { showErr(msg, err); }
+      try { await onSubmit(v); dismissForm(opener); } catch (err) { showErr(msg, err); }
       btn.disabled = false;
-    } }, h("label", null, title, name), btn, h("button", { type: "button", class: "secondary", onclick: closeForm }, "Cancel")));
+    } }, h("label", null, title, name), btn, h("button", { type: "button", class: "secondary", onclick: function () { dismissForm(opener); } }, "Cancel")));
     form.hidden = false; name.focus();
   }
-  var newBtn = h("button", { type: "button", class: "secondary", onclick: act(function () {
-    nameForm("New folder name", "", "Create folder", async function (v) {
+  var newBtn = h("button", { type: "button", class: "secondary", onclick: act(function (e) {
+    nameForm(e.currentTarget, "New folder name", "", "Create folder", async function (v) {
       var r = await api("POST", "/api/projects/" + enc(pid) + "/folders", fid ? { name: v, parent_id: fid } : { name: v }, { key: uuid() });
       fdInvalidate(pid); showMsg(msg, "Created folder \u201C" + r.path + "\u201D.", true); onChange();
     });
@@ -15437,15 +15444,16 @@ function fdPanel(pid, fid, msg, onChange) {
   group.append(newBtn);
   if (fid) {
     group.append(
-      h("button", { type: "button", class: "secondary", onclick: act(function () {
+      h("button", { type: "button", class: "secondary", onclick: act(function (e) {
         if (!cur) return;
-        nameForm("Rename folder", cur.name, "Rename", async function (v) {
+        nameForm(e.currentTarget, "Rename folder", cur.name, "Rename", async function (v) {
           var r = await api("PATCH", "/api/projects/" + enc(pid) + "/folders/" + enc(fid), { name: v, expected_path: cur.path }, { key: uuid() });
           fdInvalidate(pid); showMsg(msg, "Renamed to \u201C" + r.path + "\u201D.", true); onChange();
         });
       }) }, "Rename"),
-      h("button", { type: "button", class: "secondary", onclick: act(async function () {
+      h("button", { type: "button", class: "secondary", onclick: act(async function (e) {
         if (!cur) return;
+        var opener = e.currentTarget;
         closeForm();
         var all = await fdLoad(pid);
         var sel = fdSelect(all, cur.parent_id, cur, "Move into");
@@ -15454,10 +15462,10 @@ function fdPanel(pid, fid, msg, onChange) {
           e.preventDefault(); btn.disabled = true;
           try {
             var r = await api("PATCH", "/api/projects/" + enc(pid) + "/folders/" + enc(fid), { parent_id: sel.value || "root", expected_path: cur.path }, { key: uuid() });
-            fdInvalidate(pid); closeForm(); showMsg(msg, "Moved to \u201C" + r.path + "\u201D.", true); onChange();
+            fdInvalidate(pid); dismissForm(opener); showMsg(msg, "Moved to \u201C" + r.path + "\u201D.", true); onChange();
           } catch (err) { showErr(msg, err); }
           btn.disabled = false;
-        } }, h("label", null, "Move into", sel), btn, h("button", { type: "button", class: "secondary", onclick: closeForm }, "Cancel")));
+        } }, h("label", null, "Move into", sel), btn, h("button", { type: "button", class: "secondary", onclick: function () { dismissForm(opener); } }, "Cancel")));
         form.hidden = false; sel.focus();
       }) }, "Move"),
       h("button", { type: "button", class: "danger", onclick: act(async function () {
@@ -16027,7 +16035,7 @@ async function viewList(pid, trash, fid) {
         finally { creating = false; createBtn.disabled = !!selectedTemplate && !previewReady; }
       } }, h("div", { class: "row" }, h("label", null, "Title", dtitle), h("label", null, "Document type", dkind), rvNew.label), rvNew.help,
         startLabel, templateHelp, templateRetry, dateLabel, templateInfo, templatePreview,
-        h("div", { class: "row" }, createBtn, h("button", { type: "button", class: "secondary", onclick: function () { newDoc.hidden = true; newDocBtn.setAttribute("aria-expanded", "false"); } }, "Cancel"))), cmsg);
+        h("div", { class: "row" }, createBtn, h("button", { type: "button", class: "secondary", onclick: function () { newDoc.hidden = true; newDocBtn.setAttribute("aria-expanded", "false"); newDocBtn.focus(); } }, "Cancel"))), cmsg);
     loadTemplates();
     var upHelp = h("p", { class: "muted small", text: "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM) or PDF, up to 5 MB. CSV or JSON data files (UTF-8), up to 1 MB." });
     dataFilesEnabled(pid).then(function (on) { if (on === false) upHelp.textContent = "Images (PNG, JPEG, WebP, GIF), videos (MP4, WebM) or PDF, up to 5 MB."; });

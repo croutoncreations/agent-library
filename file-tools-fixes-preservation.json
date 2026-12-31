@@ -1,7 +1,7 @@
 {
-  "base_read_fixes_sha256": "085f10560e1d082ea67986013e6ead714c7f4dd38fbd32216afcfc3ad16528d5",
-  "integrated_sha256": "c342888cde3a4e72c0234dc770378a065b4280fe3989043bf30afe41a9eb9298",
-  "preserved_outside_patches_sha256": "5aa6481fcd964ce45530a18d2e714642b1ef111a5d7f5b59886b7ca6c58d94eb",
+  "base_read_fixes_sha256": "7926b8bec0cbaa6f9431524875d4a62593e55e96f623da8a1d88e6d2eae56953",
+  "integrated_sha256": "a40087da4b10cbd2955535a5d0d4717390244179d42d6f933a360d2c69fbfe6d",
+  "preserved_outside_patches_sha256": "cc92420cedf2c4c93fcdde6939789deae9812b2408b72c3688906f7b5b565c19",
   "module_sha256": "b7f6dfbb13fb82860fdffaef02a7aa5a9161c668bb09dc1d5886a99964546ef7",
   "patches": [
     {
