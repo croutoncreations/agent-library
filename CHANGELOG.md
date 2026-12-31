@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser apps using App Connect can now abandon a staged generation. The publisher CORS preflight did not allow `DELETE`, so browsers blocked the documented `DELETE /v1/publisher/generations/{gid}`. An app with two staged generations had no way to free a slot until one expired. No migration.
+
 - Each OAuth connection now has its own idempotency keys. A retry matching a shared record without confirmed browser provenance returns `idempotency_scope_changed` without repeating the write or returning someone else’s response. Check whether the write succeeded before using a new key. After rollback to an older Worker, verify writes before retrying. An older Worker cannot see the new per-connection keys and can repeat an OAuth write.
 
 - With App Connect off, creating a document through `/v1` now respects `folder_id`. File lists and individual file responses include the ID for documents in folders.
