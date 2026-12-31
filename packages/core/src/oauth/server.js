@@ -672,11 +672,11 @@ function consentSignupDone(env, as, origin, url, rec, ident) {
   return signedInConsent(env, as.getOAuthApi(env), { request: rec.request, data: { risk_accepted: !!rec.risk_accepted, method: rec.method ?? "password" }, headers }, ident, origin);
 }
 async function authorizeGet(req, env, as, origin) {
-  // Fetch metadata selects only this inert response, never an authorization
+  // Fetch metadata selects only this static response, never an authorization
   // decision. An empty href resolves to this URL with its original query.
   // Never interpolate request data or include account-specific content here.
   // Explicit frame-ancestors takes precedence over the global legacy DENY in
-  // modern browsers. Only the static link can be framed by claude.ai and the
+  // modern browsers. Only the static handoff can be framed by claude.ai and the
   // Claude in Chrome extension. Keep both exact origins in the browser test.
   if (req.headers.get("Sec-Fetch-Dest") === "iframe") {
     return new Response(`<!doctype html>
@@ -689,9 +689,25 @@ async function authorizeGet(req, env, as, origin) {
 <main><h1>Connect to Agent Library</h1>
 <p>Open a new tab to sign in and review what the app can access. Nothing is shared until you approve.</p>
 <a href="" target="_blank" rel="noopener noreferrer">Continue in browser ↗</a>
+<footer hidden><p>After reviewing access, <a href="https://claude.ai/cic/new">return to Claude</a> if the panel stays here.</p></footer>
+<script>document.querySelector("a").addEventListener("click", event => {
+  if (!event.isTrusted || event.button !== 0 || window === window.top) return;
+  document.querySelector("footer").hidden = false;
+  // Returning to the panel says nothing about approval. Claude checks its own connection.
+  let away = false;
+  function resume() {
+    if (away && !document.hidden) location.replace("https://claude.ai/cic/new");
+  }
+  window.addEventListener("blur", () => { away = true; });
+  window.addEventListener("focus", resume);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) away = true;
+    else resume();
+  });
+}, { once: true });</script>
 </main></html>`, { headers: {
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors https://claude.ai chrome-extension://fcoeoabgfenejglbffodgkkbkcdhcgfn",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; script-src 'sha256-B2a+Rl3dgsndML2+TcvvHPG3JviCXup+Vnvjsn7XxKc='; frame-ancestors https://claude.ai chrome-extension://fcoeoabgfenejglbffodgkkbkcdhcgfn",
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
