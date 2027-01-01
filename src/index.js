@@ -11759,7 +11759,7 @@ async function publisherPreflight(req, env) {
   if (!await registeredOrigin(env, origin)) return new Response(null, { status: 403, headers: { vary: "Origin" } });
   return new Response(null, { status: 204, headers: {
     "access-control-allow-origin": origin,
-    "access-control-allow-methods": "GET, POST, PUT",
+    "access-control-allow-methods": "GET, POST, PUT, DELETE",
     "access-control-allow-headers": "Authorization, Content-Type, Idempotency-Key, Range",
     "access-control-max-age": "600",
     vary: "Origin"

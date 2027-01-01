@@ -96,7 +96,7 @@ Begin and finish are safe to retry with the same key. Each app can have one uplo
 
 Binary files follow the same rules as the app's other files: only the app can change their content, the owner can read, rename, move and trash them, agents with access to the project can read them, and every version is kept in History along with its change note. A trashed file refuses new versions (`409 destination_file_trashed`) until the owner restores it. A name used by a JSON or CSV file can't be reused for a binary (`422 unsupported_kind`).
 
-Browser apps on a registered origin can call these routes directly: CORS allows `PUT` and `Range`, and exposes `Content-Range`, `Content-Disposition` and `ETag`.
+Browser apps on a registered origin can call these routes directly: CORS allows `PUT`, `DELETE` (to abandon a staged generation) and `Range`, and exposes `Content-Range`, `Content-Disposition` and `ETag`.
 
 ## Current limits
 

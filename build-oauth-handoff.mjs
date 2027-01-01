@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 const sha = s => createHash('sha256').update(s).digest('hex');
 const input = readFileSync('src/index.js', 'utf8');
 const base = sha(input);
-if (base !== '36ca53478a66903207056d45c8ce91aee23e558e1377468c7a901b8397659383') throw Error('Review OAuth handoff base: ' + base);
+if (base !== 'c4ee0699a0ab9caaefec92b0490ad400c4631948dac4c889f0a84b4d06b4954c') throw Error('Review OAuth handoff base: ' + base);
 const anchor = 'async function authorizeGet(req, env, as, origin) {\n';
 const parts = input.split(anchor);
 if (parts.length !== 2) throw Error('Expected one authorizeGet');

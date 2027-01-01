@@ -214,6 +214,19 @@ test("one active upload per publisher; revocation stops PUT and finish", async (
   assert.equal(f.status, 401); assert.equal(f.json.error.code, "publisher_revoked");
 });
 
+// Contract: docs/app-connect.md lists the publisher routes and says registered browser origins can call them. A browser
+// only sends a route's method if the preflight allows it (DELETE abandons a staged generation; two staged is the cap).
+test("CORS: the preflight allows every method in the documented publisher API table", async () => {
+  const doc = readFileSync(new URL("../docs/app-connect.md", import.meta.url), "utf8");
+  const table = doc.slice(doc.indexOf("## API (`https://MCP_HOST/v1/publisher/...`)"), doc.indexOf("Rules that apply to every call"));
+  const methods = new Set([...table.matchAll(/`(GET|POST|PUT|PATCH|DELETE) \//g)].map((m) => m[1]));
+  assert.ok(methods.has("DELETE") && methods.has("PUT"), "route table parsed");
+  const pre = await fetch(`${h.api}/publisher/generations/g_x`, { method: "OPTIONS", headers: { origin: ORIGIN, "access-control-request-method": "DELETE", "access-control-request-headers": "authorization,idempotency-key" } });
+  assert.equal(pre.status, 204);
+  const allowed = pre.headers.get("access-control-allow-methods").split(",").map((m) => m.trim());
+  for (const m of methods) assert.ok(allowed.includes(m), `${m} is documented but not allowed by the preflight (${allowed.join(", ")})`);
+});
+
 test("CORS: registered origins may PUT bytes and read download headers", async () => {
   const pre = await fetch(`${h.api}/publisher/uploads/upl_x`, { method: "OPTIONS", headers: { origin: ORIGIN, "access-control-request-method": "PUT", "access-control-request-headers": "authorization,content-type" } });
   assert.equal(pre.status, 204); assert.match(pre.headers.get("access-control-allow-methods"), /PUT/);

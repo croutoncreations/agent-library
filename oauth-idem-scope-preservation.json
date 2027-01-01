@@ -1,7 +1,7 @@
 {
-  "base_connection_access_sha256": "93a4f0b3cdc5ad05d10d13b2e2c9ff6777f87abdc1890e25b5c9eaea0a2af466",
-  "integrated_sha256": "36ca53478a66903207056d45c8ce91aee23e558e1377468c7a901b8397659383",
-  "preserved_outside_patches_sha256": "4d0ccf2b2785104b29db990664dccd0e86127ff91a6c621c86408569e651d74e",
+  "base_connection_access_sha256": "b5dfc2850089361a573690132f66be96e53befec4d2765c0a0a9aa55568a0f52",
+  "integrated_sha256": "c4ee0699a0ab9caaefec92b0490ad400c4631948dac4c889f0a84b4d06b4954c",
+  "preserved_outside_patches_sha256": "25e2711bfab675b3a97a1bec51c40b9691f9478fb784a896f45f7887cb52ba6d",
   "patches": [
     {
       "name": "templates: ownership gate reads the row idemInsert wrote",

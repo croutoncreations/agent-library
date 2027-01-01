@@ -1,6 +1,6 @@
 {
   "base_folders_sha256": "41a306ba67d9f4345f968f5386133e64ffecd54f9cd0b6838fe8d599c6c658ec",
-  "integrated_sha256": "9ef30c01907a6d1ee3beb71d5188875259afc34c6a07f021eac9205207c42432",
+  "integrated_sha256": "97fa78363349e273ba4570d2230fb4fb424afd8f904fe06106a99beae23bf0b7",
   "preserved_outside_patches_sha256": "2b2a2d072e839382683022c38b951d96a8016377515112bb10cce524da61e149",
   "module_sha256": "d99c78a42b2a3de89a070f96c3ab60de4a7bc4fc3a2f87a578ae0fe8a1d68671",
   "patches": [
@@ -41,10 +41,10 @@
       "replace_sha256": "f1b652f9278b1433f32d5687f93d1b0e089b4782b8aaee126fc97bd128124bd5"
     },
     {
-      "name": "cors: publisher preflight allows PUT (byte transfer) and Range",
+      "name": "cors: publisher preflight allows PUT (byte transfer), DELETE (abandon a staged generation) and Range",
       "module": "// src/oauth/server.ts",
       "find_sha256": "9b60967c19c9a1be7c781651e1758cc284beae1c7bdf952dd451ed64356493e6",
-      "replace_sha256": "13fdc44f440853f7a8baebc7a4d230d24c452f0addad8fbdf134125353b9ddf5"
+      "replace_sha256": "29abf02b7cbe6aafbe3a81c6111c157d5e700aad6ab19543469a68750874f517"
     },
     {
       "name": "cors: browsers can read download headers",
