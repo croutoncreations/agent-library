@@ -423,3 +423,39 @@ test("browser: sign-in passphrase and comment fields have accessible names beyon
   const name = await page.evaluate(() => document.querySelector("textarea[placeholder='Comment on the current revision']")?.getAttribute("aria-label") ?? null);
   assert.equal(name, "Comment on the current revision");
 });
+
+test("browser: every page has its own title (tabs, history and screen readers), kept current on in-app navigation", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  // The name assistive technology reports for the page: the root of the accessibility tree.
+  const named = async (want) => {
+    await page.waitForFunction((t) => document.title === t, { timeout: 5000 }, want)
+      .catch(async () => assert.equal(await page.title(), want));
+    assert.equal((await page.accessibility.snapshot()).name, want, "the accessibility tree names the page");
+  };
+  const tid = (await h.req("POST", `/api/projects/${PID}/artifacts`, { title: "Title <b>doc</b>", body: "# T" })).body.artifact_id;
+  await page.goto("about:blank"); await page.goto(`${ORIGIN}/#/p/${PID}`);
+  await named("UI Polish · Agent Library");
+  // Keyboard only: open a document from the project list, then go back.
+  const link = `.list a[href="#/p/${PID}/a/${tid}"]`;
+  await page.waitForSelector(link); await page.focus(link); await page.keyboard.press("Enter");
+  await named("Title <b>doc</b> · UI Polish · Agent Library");
+  await page.evaluate(() => { const d = [...document.querySelectorAll("details")].find((x) => x.querySelector("summary").textContent === "Details"); d.open = true; });
+  await page.evaluate(() => { const i = [...document.querySelectorAll("details label")].find((l) => l.textContent.startsWith("Title")).querySelector("input"); i.value = "Renamed doc"; [...document.querySelectorAll("button")].find((b) => b.textContent === "Save details").click(); });
+  await named("Renamed doc · UI Polish · Agent Library");
+  await page.goBack();
+  await named("UI Polish · Agent Library");
+  await page.evaluate((p) => { location.hash = `#/p/${p}/trash`; }, PID);
+  await named("Trash · UI Polish · Agent Library");
+  // The connection sections share one breadcrumb, so the title also names the section.
+  for (const [path, section] of [["apps", "Reader apps"], ["publishing", "Publishing apps"], ["api-keys", "API keys"], ["tokens", "Agent tokens"]]) {
+    await page.evaluate((p) => { location.hash = `#/settings/${p}`; }, path);
+    await named(`${section} · Connections · Agent Library`);
+  }
+  await page.evaluate(() => { location.hash = "#/"; });
+  await named("Home · Agent Library");
+  const ctx = await (browser.createBrowserContext ?? browser.createIncognitoBrowserContext).call(browser);
+  try {
+    const anon = await ctx.newPage();
+    await anon.goto(ORIGIN + "/"); await anon.waitForSelector('input[name="passphrase"]');
+    assert.equal(await anon.title(), "Sign in · Agent Library");
+  } finally { await ctx.close(); }
+});

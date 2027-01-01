@@ -1,14 +1,14 @@
 // UI fixes integration step (run AFTER build-service-fixes.mjs).
-// Starts from the service-fixes bundle f4ee576a and replaces exact, hash-pinned regions inside the browser
+// Starts from the service-fixes bundle b8a52942 and replaces exact, hash-pinned regions inside the browser
 // home module (// src/home.ts) and UI module (// src/ui.ts) only; every byte outside those modules must stay
 // identical. Each anchor must match exactly once. The TypeScript sources are NOT rebuilt (see build-design-bundle.mjs).
 // No config, credentials, database or network is used.
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const sha=b=>createHash('sha256').update(b).digest('hex');
-const SERVICE='f4ee576aa61a88f76fd42491ea5d909535b4aaafde07bec62b28530c52e5697f';
+const SERVICE='b8a5294250a5ad0009e9622082f9792c138b6ac844009279a4b09fc98ea5ce5d';
 const input=readFileSync('src/index.js','utf8');
-if(sha(input)!==SERVICE)throw Error('Input is not the service-fixes bundle f4ee576a; run build-service-fixes.mjs first');
+if(sha(input)!==SERVICE)throw Error('Input is not the service-fixes bundle b8a52942; run build-service-fixes.mjs first');
 const once=(s,needle,what,from=0)=>{const i=s.indexOf(needle,from);if(i<0||s.indexOf(needle,i+1)>=0)throw Error('Expected exactly one '+what);return i;};
 const start=once(input,'// src/home.ts\n','home module start');
 const end=once(input,'\n// src/pwa-icons.ts\n','ui module end')+1;

@@ -242,8 +242,16 @@ function setCrumbs(items) {
     if (i) crumbsEl.append(h("span", { class: "sep", "aria-hidden": "true", text: "/" }));
     var last = i === items.length - 1;
     // The current page is plain text (not a link); earlier crumbs stay navigable.
-    crumbsEl.append(it.href && !last ? h("a", { href: it.href, text: it.t, title: it.t }) : h("span", { text: it.t, title: it.t, "aria-current": last ? "page" : null }));
+    crumbsEl.append(it.href && !last ? h("a", { href: it.href, text: it.t, title: it.t }) : h("span", { text: it.t, title: it.t, "aria-current": last ? "page" : null, dataset: last && it.section ? { section: it.section } : null }));
   });
+  setPageTitle();
+}
+// The document title follows the breadcrumbs, most specific first ("Doc · Project · Agent Library"), so browser tabs,
+// history entries and screen readers can tell pages apart. A crumb's "section" names a page whose breadcrumb is shared.
+function setPageTitle() {
+  var names = [];
+  crumbsEl.querySelectorAll(":scope > :not(.sep)").forEach(function (c) { names.unshift(c.textContent); if (c.dataset.section) names.unshift(c.dataset.section); });
+  document.title = names.concat("Agent Library").join(" · ");
 }
 // ---------- primary navigation (sidebar on desktop, bottom tab bar on mobile) ----------
 var NAV = [["home", "Home", "#/", "home"], ["projects", "Projects", "#/projects", "folder"], ["connections", "Connections", "#/settings/apps", "plug", "Apps"], ["settings", "Settings", "#/settings/device", "settings"]];
@@ -598,6 +606,7 @@ function setCrumbsTitle(pid) {
   // Current-page crumb (project page) is text, not a link.
   var only = crumbsEl.children.length === 1 && crumbsEl.firstChild.getAttribute("aria-current") === "page" && crumbsEl.firstChild.textContent === pid ? crumbsEl.firstChild : null;
   if (only && projectTitles[pid]) { only.textContent = projectTitles[pid]; only.title = projectTitles[pid]; }
+  setPageTitle();
   var h1 = app.querySelector("h1[data-project-title]");
   if (h1 && h1.dataset.projectTitle === pid && projectTitles[pid] && h1.textContent !== "Trash") h1.textContent = projectTitles[pid];
 }
@@ -1065,7 +1074,7 @@ async function viewApps() {
     catch (err) { if (!alive) return; conns.removeAttribute("aria-busy"); if (err.status === 401) return; conns.replaceChildren(stateBox("error", "alert", "Connections couldn't load", (err.status === 0 ? "You appear to be offline." : err.message) + " No access was changed.", h("button", { type: "button", class: "secondary", onclick: load }, icon("refresh"), "Try again"))); }
   }
   showAll.addEventListener("change", function () { if (data) draw(); });
-  shell([{ t: "Connections" }], connHead(), connectionHelp(), settingsTabs("apps"),
+  shell([{ t: "Connections", section: "Reader apps" }], connHead(), connectionHelp(), settingsTabs("apps"),
     h("div", { class: "callout" }, icon("plug"), h("span", null, h("strong", { text: "Reader apps" }), " read (and, if you allowed it, edit) documents and files in the projects listed on each card. Apps connected before files were available see documents only until you reconnect them. Disconnecting takes effect immediately and doesn't affect other apps.")),
     msg, conns, h("p", null, h("label", { class: "muted small" }, showAll, "Show disconnected and expired")));
   load();
@@ -1123,7 +1132,7 @@ function viewPublishingApps() {
     try{if(navigator.locks)await navigator.locks.request(key,create);else await create();}catch(err){var rejected=sent&&[400,401,403,404,413,422,429].indexOf(err.status)>=0;if(rejected&&localStorage.getItem(key)===JSON.stringify(v))localStorage.removeItem(key);if(current()){allowed=rejected;showMsg(msg,rejected?"Registration was rejected ("+err.status+"). Review the details or sign in again before trying again.":"Registration could not be confirmed. Refresh to check its result. Nothing will be submitted again automatically.");}}finally{if(current())setBusy(false);}
   }
   S.cleanups.push(function(){alive=false;});
-  shell([{t:"Connections"}],connHead(),connectionHelp(),settingsTabs("publishing"),h("div",{class:"callout"},icon("upload"),h("span",null,h("strong",{text:"Publishing apps"})," send their own files into the one project and folder you choose when you connect them. They can't read anything else. Reader apps and keys are approved separately.")),msg,list,form);api("GET","/api/projects").then(function(r){r.projects.forEach(function(p){projectTitles[p.id]=p.title;});}).catch(function(){}).then(load);
+  shell([{t:"Connections",section:"Publishing apps"}],connHead(),connectionHelp(),settingsTabs("publishing"),h("div",{class:"callout"},icon("upload"),h("span",null,h("strong",{text:"Publishing apps"})," send their own files into the one project and folder you choose when you connect them. They can't read anything else. Reader apps and keys are approved separately.")),msg,list,form);api("GET","/api/projects").then(function(r){r.projects.forEach(function(p){projectTitles[p.id]=p.title;});}).catch(function(){}).then(load);
 }
 
 // ---------- settings: agent tokens (advanced: scripts and local agents) + backup ----------
@@ -1197,7 +1206,7 @@ async function viewTokens() {
     } catch (err) { showErr(bmsg, err); }
     backupBtn.disabled = false;
   } }, icon("download"), "Download backup");
-  shell([{ t: "Connections" }], connHead(), connectionHelp(), settingsTabs("tokens"),
+  shell([{ t: "Connections", section: "Agent tokens" }], connHead(), connectionHelp(), settingsTabs("tokens"),
     h("div", { class: "callout" }, icon("key"), h("span", null, h("strong", { text: "Agent tokens (advanced)" }), " are for your own scripts or local agents that can't sign in. Each token covers one project, expires, and can be revoked immediately. Most apps should connect as a reader app instead.")),
     msg, list, h("p", null, h("label", { class: "muted small" }, showAll, "Show revoked and expired")),
     h("details", null, h("summary", { text: "Create a token" }), h("div", { class: "card" }, form)), tokenBox,
@@ -1338,7 +1347,7 @@ async function viewApiKeys() {
     h("div", { class: "grid2" }, h("label", null, "Label", label), h("label", null, "Lifetime", life)),
     pickerHost,
     h("div", { class: "row" }, h("span", { class: "spacer" }), h("button", { type: "submit" }, "Create key")));
-  shell([{ t: "Connections" }], connHead(), connectionHelp(), settingsTabs("api-keys"),
+  shell([{ t: "Connections", section: "API keys" }], connHead(), connectionHelp(), settingsTabs("api-keys"),
     h("div", { class: "callout" }, icon("key"), h("span", null, h("strong", { text: "API keys" }), " are for apps that use the REST API (for example Muse). Each key covers only the projects you pick, expires (90 days at most) and can be replaced or revoked at any time. The key itself is shown once.")),
     msg, box, list, h("p", null, h("label", { class: "muted small" }, showAll, "Show revoked and expired")),
     h("details", null, h("summary", { text: "Create an API key" }), h("div", { class: "card" }, form)));
