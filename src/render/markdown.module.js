@@ -4,6 +4,8 @@ function imageRefs(src) {
   return [...new Set([...src.matchAll(/!\[[^\]]*\]\((art_[A-Za-z0-9_-]{1,64})\)/g)].map((m) => m[1]))].slice(0, 50);
 }
 __name(imageRefs, "imageRefs");
+// A whole generated tag (left alone), or a marker pair around text and whole tags. Unrolled, so matching stays linear.
+var EMPH_STRONG = /<[^>]*>|\*\*(?!\*)([^*<]*(?:<[^>]*>[^*<]*)*)\*\*/g, EMPH_EM = /<[^>]*>|\*(?!\*)([^*<]*(?:<[^>]*>[^*<]*)*)\*/g;
 function inline(raw, image) {
   const codes = [];
   let s = raw.replace(/`([^`]+)`/g, (_, c) => {
@@ -23,7 +25,9 @@ function inline(raw, image) {
     if (!/^(https?:|mailto:)/i.test(u)) return text;
     return `<a href="${esc2(u)}" rel="noopener noreferrer nofollow" target="_blank">${text}</a>`;
   });
-  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  // Everything was escaped above, so "<...>" here is always a tag this function wrote. Emphasis steps over whole tags:
+  // a "*" in a URL or alt text is never a marker, and a marker pair can still enclose a link or image.
+  s = s.replace(EMPH_STRONG, (m, t) => t === void 0 ? m : `<strong>${t}</strong>`).replace(EMPH_EM, (m, t) => t === void 0 ? m : `<em>${t}</em>`);
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => codes[Number(i)]);
 }
 __name(inline, "inline");
