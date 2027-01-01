@@ -13809,7 +13809,7 @@ textarea.editor[readonly]{background:var(--sunk)}
 .cm-doc-editor{width:100%}
 .cm-doc-editor.cm-readonly{background:var(--sunk)}
 .ed-host{position:relative}
-.ed-host .ed-fallback-note{margin:6px 0 0}
+.ed-host .ed-hint,.ed-host .ed-fallback-note{margin:6px 0 0}
 iframe.htmlview{display:block;width:100%;min-height:60vh;border:1px solid var(--line2);border-radius:var(--r3);background:#fff}
 .preview video{max-width:100%;display:block;margin:8px 0}
 textarea.half{width:100%;min-height:12rem;font-family:ui-monospace,Menlo,monospace;font-size:14px}
@@ -17950,6 +17950,12 @@ function renderMarkdownEditor(A, data, ui) {
     ta.addEventListener("input", onInput);
     try { ta.setSelectionRange(sel, sel); } catch (e) {}
     edScrollTo(ta, top.pos, top.delta);
+    // Tab indents here, so the keyboard way out must work and be stated (visibly and to screen readers). CodeMirror
+    // lets the next Tab leave after Esc, but only for 2 s and not while text is selected; allow 10 s, always.
+    var hintId = "ed-hint-" + aid;
+    edHost.append(h("p", { class: "muted small ed-hint", id: hintId, text: "Tab indents. To leave the editor, press Esc, then Tab." }));
+    cm.view.contentDOM.setAttribute("aria-describedby", hintId);
+    cm.view.contentDOM.addEventListener("keydown", function (e) { if (e.key === "Escape") cm.view.setTabFocusMode(10000); });
     if (wasFocused) ta.focus({ preventScroll: true });
     S.cleanups.push(function () { try { cm.destroy(); } catch (e) {} });
   });

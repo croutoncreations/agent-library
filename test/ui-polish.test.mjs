@@ -423,3 +423,43 @@ test("browser: sign-in passphrase and comment fields have accessible names beyon
   const name = await page.evaluate(() => document.querySelector("textarea[placeholder='Comment on the current revision']")?.getAttribute("aria-label") ?? null);
   assert.equal(name, "Comment on the current revision");
 });
+
+test("browser: the keyboard can leave the editor with Esc then Tab, and the editor says so", { skip: !haveChrome && "Chrome not installed" }, async () => {
+  const body = "alpha\n\nbeta";
+  const id = (await h.req("POST", `/api/projects/${PID}/artifacts`, { title: "Keyboard doc", body })).body.artifact_id;
+  await page.goto(`${ORIGIN}/#/p/${PID}/a/${id}/edit`);
+  await page.waitForFunction(() => document.querySelector("h1")?.textContent === "Keyboard doc" && document.querySelector(".cm-content"));
+  const hint = await page.evaluate(() => {
+    const e = document.getElementById(document.querySelector(".cm-content").getAttribute("aria-describedby"));
+    return e && { text: e.textContent, shown: e.getClientRects().length > 0 };
+  });
+  assert.deepEqual(hint, { text: "Tab indents. To leave the editor, press Esc, then Tab.", shown: true });
+  const inEditor = () => page.evaluate(() => !!document.activeElement.closest(".cm-content"));
+  const focused = () => page.evaluate(() => document.activeElement.textContent);
+  const text = () => page.evaluate(() => [...document.querySelectorAll(".cm-line")].map((l) => l.textContent).join("\n"));
+  const shiftTab = async () => { await page.keyboard.down("Shift"); await page.keyboard.press("Tab"); await page.keyboard.up("Shift"); };
+
+  // Forward, slower than CodeMirror's own 2 s window.
+  await page.focus(".cm-content"); await page.keyboard.press("Escape");
+  await new Promise((r) => setTimeout(r, 2500));
+  await page.keyboard.press("Tab");
+  assert.equal(await focused(), "Save now");
+  // Backward.
+  await page.focus(".cm-content"); await page.keyboard.press("Escape"); await shiftTab();
+  assert.equal(await focused(), "Edit");
+  // With text selected.
+  await page.focus(".cm-content");
+  await page.keyboard.down("Shift"); await page.keyboard.press("ArrowLeft"); await page.keyboard.press("ArrowLeft"); await page.keyboard.up("Shift");
+  assert.notEqual(await page.evaluate(() => getSelection().toString()), "", "text is selected");
+  await page.keyboard.press("Escape"); await page.keyboard.press("Tab");
+  assert.equal(await focused(), "Save now");
+  assert.equal(await text(), body, "leaving never edits the document");
+
+  // Tab still indents, including after Esc followed by more typing; the description survives edits.
+  await page.focus(".cm-content"); await page.keyboard.press("Escape"); await page.keyboard.type("x"); await page.keyboard.press("Tab");
+  assert.equal(await inEditor(), true);
+  assert.match(await text(), /^ +\S/m, "Tab indented the line");
+  assert.ok(await page.evaluate(() => document.querySelector(".cm-content").getAttribute("aria-describedby")));
+  await page.waitForFunction(() => document.querySelector(".status").dataset.state === "saved", { timeout: 8000 });
+  await page.screenshot({ path: "tmp/test-evidence/ui-editor-keyboard-hint.png" });
+});
