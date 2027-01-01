@@ -1,6 +1,6 @@
 {
-  "base_app_connect_fixes_sha256": "ce1247e090c0a02b0a85513bc10daa3d94d0854de5b8a17e680373c15582a647",
-  "integrated_sha256": "085f10560e1d082ea67986013e6ead714c7f4dd38fbd32216afcfc3ad16528d5",
+  "base_app_connect_fixes_sha256": "59ae6eb71c13d0b18cea394ad7a8fd162d24c2ebfc5f01120727292380be4be8",
+  "integrated_sha256": "7926b8bec0cbaa6f9431524875d4a62593e55e96f623da8a1d88e6d2eae56953",
   "sources_sha256": {
     "service.js": "aa8ce47b2a58a675b23714df6747a47bed232233da3f890c2e70db4a02391217",
     "v1-route.js": "e6a8c0ee65a03b32ca8dc11fb7ea415fec4999ff05e286cbed0530638da0ab22"

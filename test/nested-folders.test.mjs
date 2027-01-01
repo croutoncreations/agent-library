@@ -411,3 +411,49 @@ test("Chrome: browse folders, breadcrumbs, create a subfolder, upload into it, r
     }
   } finally { await browser.close(); }
 });
+
+test("Chrome: cancelling or finishing an inline form returns keyboard focus to the button that opened it", { skip: !haveChrome }, async () => {
+  const P5 = "tree-focus";
+  assert.equal((await owner.req("POST", "/api/projects", { id: P5, title: "Focus tree" })).status, 201);
+  assert.equal((await owner.req("POST", `/api/projects/${P5}/folders`, { path: "one/two" })).status, 201);
+  const fid = (await owner.req("GET", `/api/projects/${P5}/folders`)).body.folders.find((f) => f.path === "one").id;
+  const browser = await require(PUPPETEER).launch({ executablePath: CHROME, headless: true, args: ["--no-first-run"] });
+  try {
+    for (const width of [1280, 390]) {
+      const page = await browser.newPage();
+      await page.setViewport({ width, height: 844 });
+      const [name, value] = owner.cookie.split("=");
+      await page.setCookie({ name, value, url: h.appUi, httpOnly: true });
+      await page.goto(h.appUi + `/#/p/${P5}/f/${fid}`);
+      await page.waitForFunction(() => [...document.querySelectorAll(".fd-sub a")].some((a) => a.textContent === "two"));
+      // On phones the folder actions sit in a menu; its button is where focus belongs once the menu has closed.
+      const narrow = width === 390;
+      const open = async (label) => {
+        const inMenu = narrow && label !== "New document";
+        if (inMenu) { await page.focus(".fd-menu-btn"); await page.keyboard.press("Enter"); }
+        await page.evaluate((t) => [...document.querySelectorAll("button")].find((b) => b.textContent === t && b.offsetParent).focus(), label);
+        await page.keyboard.press("Enter");
+        return inMenu ? "Folder actions" : label;
+      };
+      // Checked after a rendered frame: a focused control that was just hidden is only blurred then.
+      const focused = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(() => {
+        const e = document.activeElement;
+        done(e.tagName === "BUTTON" && e.offsetParent ? e.textContent : `<${e.tagName.toLowerCase()}>`);
+      }))));
+      for (const label of ["New subfolder", "Rename", "Move", "New document"]) {
+        const expected = await open(label);
+        await page.waitForFunction(() => [...document.querySelectorAll("form button")].some((b) => b.textContent === "Cancel" && b.offsetParent && document.activeElement.closest("form") === b.form));
+        for (let i = 0; i < 20 && !(await page.evaluate(() => document.activeElement.textContent === "Cancel")); i++) await page.keyboard.press("Tab");
+        await page.keyboard.press("Enter");
+        assert.equal(await focused(), expected, `${width}px: cancel ${label}`);
+      }
+      const expected = await open("New subfolder");
+      await page.waitForSelector('input[aria-label="New folder name"]');
+      await page.keyboard.type(`kid-${width}`);
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => !document.querySelector('input[aria-label="New folder name"]'));
+      assert.equal(await focused(), expected, `${width}px: create a subfolder`);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});

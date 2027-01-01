@@ -1,10 +1,10 @@
 {
-  "base_artifact_limits_sha256": "4f130adb4287896c51a459f45cffde4956b7aa58d4ac5758610bb8ee92643036",
-  "integrated_sha256": "41a306ba67d9f4345f968f5386133e64ffecd54f9cd0b6838fe8d599c6c658ec",
-  "preserved_outside_patches_sha256": "4302f41a0990f4b85bac486140bc87967b55c79dec2ef1f6e90a1ca53802e77b",
+  "base_artifact_limits_sha256": "4dd3a092e170f463b2e5e2e0d41c4e35ef969732969150bf84e70467ae807a14",
+  "integrated_sha256": "c25211c2eebab3e90ab7eeb9b455863a23027b36377fb6ef03e2b4f240d87d78",
+  "preserved_outside_patches_sha256": "b89130ba39d600fbe018d124b09cec5ae8d87e84168ce997a4f14d8efab16db1",
   "sources_sha256": {
     "src/folders/service.js": "da936075faac613b008c78f2486fb0a94e4ac6b8107b75f24691ee6b82d1af30",
-    "src/folders/browser.js": "a51fcda3fed67c9cc81bf79cd865032539554d489fdf007a641d7e2b9bd93ea8",
+    "src/folders/browser.js": "5632b4d1a437d08608e70a30a7675cb867f240a40cee4a194252a1676f81c6c9",
     "src/folders/browser.css": "e8def429d5e10fc4e87b379a94900fd187e10399fd6c776f0e971465c5cf33d7"
   },
   "patches": [
@@ -261,7 +261,7 @@
     {
       "name": "ui: folder helpers",
       "find_sha256": "81bcf3ea5954073fece07463dbbe3470c23d9bf7692c635606fabb17e44ff27a",
-      "replace_sha256": "0761772e261efdd372cb392fe59850ec92521b37e3a34b40c53a0e953b94f956"
+      "replace_sha256": "95075d1cafdcd7f53f99e901f578e7d3a0872f36dd771d01942faa218f14d124"
     },
     {
       "name": "ui: binary upload begin sends the folder",
