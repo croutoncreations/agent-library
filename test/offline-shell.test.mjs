@@ -132,7 +132,9 @@ test("dead link that comes back on its own: the app notices (online event) and o
   net.stallApi = true;
   try {
     await page.goto("about:blank");
-    page.goto(APP + "/").catch(() => {});
+    // Home as an explicit link: a bare launch resumes the last place read offline, which is the document the stalled
+    // network test opened if that was saved (250 ms later) before the live library replaced it.
+    page.goto(APP + "/#/").catch(() => {});
     await page.waitForFunction(() => /Connecting/.test(document.querySelector(".offline-banner")?.innerText || ""), { timeout: 10000 });
     await page.waitForFunction(() => /Saved on this device/.test(document.body.innerText));
     net.stallApi = false;
