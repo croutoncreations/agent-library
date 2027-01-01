@@ -30,6 +30,7 @@
   "hosted-auth-cleanup.test.mjs": 30,
   "hosted-session.test.mjs": 36,
   "limits.test.mjs": 15,
+  "markdown-links.test.mjs": 1,
   "migrations-order.test.mjs": 1,
   "mobile-tables.test.mjs": 14,
   "nested-folders.test.mjs": 26,
