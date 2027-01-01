@@ -5,10 +5,12 @@ import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
+import {installCompatibilityFlags} from './worker-globals.mjs';
 const dir=mkdtempSync(join(tmpdir(),'library-oauth-renewal-'));
 after(()=>rmSync(dir,{recursive:true,force:true}));
 const source=readFileSync(new URL('../src/index.js',import.meta.url),'utf8');
 writeFileSync(join(dir,'bundle.mjs'),source.replace('import { WorkerEntrypoint } from "cloudflare:workers";','class WorkerEntrypoint {}')+'\nexport {servers,handleOAuthHost};\n');
+installCompatibilityFlags();
 const {servers,handleOAuthHost}=await import(join(dir,'bundle.mjs'));
 class KV {
  rows=new Map();
@@ -84,4 +86,9 @@ test('confirmed revocation takes priority over a pending refresh claim',async()=
  const f=await fixture({publisher:true});f.setFailure('read');assert.equal((await f.refresh()).status,503);
  f.setFailure(undefined);f.connection.revoked_at=1;
  const revoked=await f.refresh();assert.equal(revoked.status,400);assert.equal(revoked.body.error,'invalid_grant');
+});
+test('the bundle runs here with the configured compatibility flags: Client ID Metadata Documents are on, as in workerd',async()=>{
+ const origin='https://library-metadata.example.test';
+ const response=await handleOAuthHost(new Request(origin+'/.well-known/oauth-authorization-server'),{OAUTH_KV:new KV()},{},new URL(origin).host);
+ assert.equal(response.status,200);assert.equal((await response.json()).client_id_metadata_document_supported,true);
 });
