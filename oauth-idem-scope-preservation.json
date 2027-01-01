@@ -1,13 +1,19 @@
 {
   "base_connection_access_sha256": "93a4f0b3cdc5ad05d10d13b2e2c9ff6777f87abdc1890e25b5c9eaea0a2af466",
-  "integrated_sha256": "36ca53478a66903207056d45c8ce91aee23e558e1377468c7a901b8397659383",
-  "preserved_outside_patches_sha256": "4d0ccf2b2785104b29db990664dccd0e86127ff91a6c621c86408569e651d74e",
+  "integrated_sha256": "89a3671db7516d2c8bbb2f286402772e3f476e7f6e966c19ad78d8819481b81c",
+  "preserved_outside_patches_sha256": "4b9bf1cade07ea487180ac7a58ef7434c232651b62aa0898a060471b01559858",
   "patches": [
     {
       "name": "templates: ownership gate reads the row idemInsert wrote",
       "module": "// src/service.ts",
       "find_sha256": "d1303bbd7486f11559b50f1192f5da596f70bca03ba2a79bcc7286d95a78d40f",
       "replace_sha256": "78b903a788b3c63090571e25fbf8a8d8f4335719cf8b4e877b7f3c32dd65fdd0"
+    },
+    {
+      "name": "proposals: store the caller's extra result fields for replay",
+      "module": "// src/service.ts",
+      "find_sha256": "5c4a12c9f3cced973d7ab0f50ca93a18592d0263abde1f6ddf6aa78d7758db66",
+      "replace_sha256": "9cb228e8918f36caa42b955ad01e951b9813aa7678929aa0c9e10641a52b863b"
     },
     {
       "name": "folders: rename rewrites its stored response in the scope it was inserted under",
@@ -26,6 +32,18 @@
       "module": "// src/service.ts",
       "find_sha256": "d16e9bc3872c544e3c4d47c4a425372829ac859de02997616f682294223145ce",
       "replace_sha256": "6154d559a5c0ae5b00f5967d909464162c47606962d088b306fc21638f114974"
+    },
+    {
+      "name": "saves: store the caller's extra result fields for replay",
+      "module": "// src/service.ts",
+      "find_sha256": "aa8e7314da3473f0a7dab8ffe7276e318a7dda1d9ef3ea3878d044d02ff4e1be",
+      "replace_sha256": "14513ead3cac7e641cf3ba9cd0f4d4677f9dca2effb4802b0ef2c76c22fac54f"
+    },
+    {
+      "name": "data-file save: kind, folder and schema are part of the stored result",
+      "module": "// src/service.ts",
+      "find_sha256": "119f385f70422cf7038095eb55f54344d2d3c1b74e341dfc64fab453e9d3784d",
+      "replace_sha256": "b4b98fa4b01639e8a4d6dc6cd8e1777da19630c09cfe2fa2bea91eac086c3dfb"
     },
     {
       "name": "uploads: upload begin records its key in the caller's scope",

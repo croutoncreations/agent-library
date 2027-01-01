@@ -10,6 +10,10 @@
 // upload-begin idempotency insert (// src/uploads.ts), and the folder-rename response rewrite (owner-only today, kept
 // consistent with its insert). The maintained sources (src/templates/service.js, src/folders/service.js) still say
 // ctx.principal.id at those lines; the pinned anchors make the build fail if they change. Exact, once-matching patches; every other byte is unchanged.
+// Also here: what a retry replays. A JSON/CSV save answered with kind, folder_id and schema but stored its result
+// without them, so a same-key retry returned less than the original. Those fields are now part of the stored result,
+// for direct saves (publishRevision) and for saves that become proposals (rvPropose). Results stored by an older
+// Worker still replay as they were stored.
 // No config, credentials, database or network is used.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -78,6 +82,32 @@ async function idemLookup(ctx, i) {
   ['folders: rename rewrites its stored response in the scope it was inserted under', '// src/service.ts',
     '  await db(ctx).prepare("UPDATE idempotency SET response = ? WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ?").bind(JSON.stringify(body2), ctx.principal.id, projectId, i.op, key).run();',
     '  await db(ctx).prepare("UPDATE idempotency SET response = ? WHERE principal_id = ? AND project_id = ? AND op = ? AND key = ?").bind(JSON.stringify(body2), idemScope(ctx), projectId, i.op, key).run();'],
+  ['saves: store the caller\'s extra result fields for replay', '// src/service.ts',
+    '  const body2 = { artifact_id: artifactId, revision: next, revision_id: revId, sha256: rev.sha256 };\n',
+    '  const body2 = { artifact_id: artifactId, revision: next, revision_id: revId, sha256: rev.sha256, ...rev.resultExtra };\n'],
+  ['proposals: store the caller\'s extra result fields for replay', '// src/service.ts',
+    '  const result = rvResult(p, s.status ?? 200);\n',
+    '  const result = rvResult(p, s.status ?? 200);\n  Object.assign(result.body, s.content?.resultExtra);\n'],
+  ['data-file save: kind, folder and schema are part of the stored result', '// src/service.ts',
+    `  const r = await publishRevision(
+    ctx,
+    projectId,
+    artifactId,
+    expected,
+    i,
+    { body: body2, size: new TextEncoder().encode(body2).length, sha256: await sha256Hex(body2), mime: MIME[a.kind], change_note: input.change_note }
+  );
+  return r.body?.idempotent_replay ? r : { status: r.status, body: { ...r.body, kind: a.kind, folder_id: a.folder_id ?? null, schema: c.schema } };
+`,
+    `  return publishRevision(
+    ctx,
+    projectId,
+    artifactId,
+    expected,
+    i,
+    { body: body2, size: new TextEncoder().encode(body2).length, sha256: await sha256Hex(body2), mime: MIME[a.kind], change_note: input.change_note, resultExtra: { kind: a.kind, folder_id: a.folder_id ?? null, schema: c.schema } }
+  );
+`],
 ];
 const spans = PATCHES.map(([name, module, find, replace]) => {
   const a = once(find, name);

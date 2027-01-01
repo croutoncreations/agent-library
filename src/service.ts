@@ -305,7 +305,7 @@ export async function createMarkdown(ctx: Ctx, projectId: string, input: any, ke
  */
 async function publishRevision(
   ctx: Ctx, projectId: string, artifactId: string, expected: number, i: Idem,
-  rev: { body?: string; blobKey?: string; size: number; sha256: string; mime: string; restoredFrom?: number; revId?: string },
+  rev: { body?: string; blobKey?: string; size: number; sha256: string; mime: string; restoredFrom?: number; revId?: string; resultExtra?: Record<string, unknown> },
   extra: Stmt[] = [], action = "artifact.save",
 ) {
   const revId = rev.revId ?? randomId("rev");
@@ -315,7 +315,8 @@ async function publishRevision(
   const az = { sql: `${azBase.sql} AND ${cw.sql}`, params: [...azBase.params, ...cw.params] };
   const now = nowIso();
   const gate = "EXISTS (SELECT 1 FROM revisions WHERE id = ?)";
-  const body = { artifact_id: artifactId, revision: next, revision_id: revId, sha256: rev.sha256 };
+  // Stored for idempotent replay, so it must be the whole result.
+  const body: Record<string, unknown> = { artifact_id: artifactId, revision: next, revision_id: revId, sha256: rev.sha256, ...rev.resultExtra };
   const out = await runBatch(ctx, [
     db(ctx).prepare(`INSERT INTO revisions (id, artifact_id, project_id, rev_no, author_id, body, blob_key, size, sha256, mime, restored_from, created_at)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
@@ -374,9 +375,9 @@ export async function saveFile(ctx: Ctx, projectId: string, artifactId: string, 
   const c = checkFile(a.kind, input.content, a.schema_id);
   const body: string = input.content;
   const i: Idem = { op: "artifact.save:" + artifactId, key, projectId, digest: await sha256Hex(JSON.stringify([expected, body])) };
-  const r = await publishRevision(ctx, projectId, artifactId, expected, i,
-    { body, size: new TextEncoder().encode(body).length, sha256: await sha256Hex(body), mime: MIME[a.kind] });
-  return r.body?.idempotent_replay ? r : { status: r.status, body: { ...r.body, kind: a.kind, folder_id: a.folder_id ?? null, schema: c.schema } };
+  return publishRevision(ctx, projectId, artifactId, expected, i,
+    { body, size: new TextEncoder().encode(body).length, sha256: await sha256Hex(body), mime: MIME[a.kind],
+      resultExtra: { kind: a.kind, folder_id: a.folder_id ?? null, schema: c.schema } });
 }
 
 export async function restoreRevision(ctx: Ctx, projectId: string, artifactId: string, input: any, key: string) {

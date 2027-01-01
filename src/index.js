@@ -6110,6 +6110,7 @@ async function rvPropose(ctx, projectId, a, i, s) {
   const id = randomId("prp");
   const p = { id, artifact_id: a.id, base_rev: isNew ? 0 : a.head_rev, base_meta_version: a.meta_version, supersedes_id: prev?.id ?? null };
   const result = rvResult(p, s.status ?? 200);
+  Object.assign(result.body, s.content?.resultExtra);
   const azBase = authzSql(ctx, projectId), cw = content ? contentWriteSql(ctx, a.id) : protectSql(ctx, a.id);
   const az = { sql: `${azBase.sql} AND ${cw.sql}${s.fence ? " AND " + s.fence.sql : ""}`, params: [...azBase.params, ...cw.params, ...s.fence?.params ?? []] };
   // Only the parts this proposal changes must still be at its base (a new document: both).
@@ -8252,7 +8253,7 @@ async function publishRevision(ctx, projectId, artifactId, expected, i, rev, ext
   const az = { sql: `${azBase.sql} AND ${cw.sql}${rev.fence ? " AND " + rev.fence.sql : ""}`, params: [...azBase.params, ...cw.params, ...rev.fence?.params ?? []] };
   const now = nowIso();
   const gate = "EXISTS (SELECT 1 FROM revisions WHERE id = ?)";
-  const body2 = { artifact_id: artifactId, revision: next, revision_id: revId, sha256: rev.sha256 };
+  const body2 = { artifact_id: artifactId, revision: next, revision_id: revId, sha256: rev.sha256, ...rev.resultExtra };
   const out2 = await runBatch(ctx, [
     db(ctx).prepare(`INSERT INTO revisions (id, artifact_id, project_id, rev_no, author_id, body, blob_key, size, sha256, mime, restored_from, created_at, via_kind, via_id, via_label, client_info, change_note)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
@@ -8333,15 +8334,14 @@ async function saveFile(ctx, projectId, artifactId, input, key) {
   const c = checkFile(a.kind, input.content, a.schema_id);
   const body2 = input.content;
   const i = { op: "artifact.save:" + artifactId, key, projectId, digest: await sha256Hex(JSON.stringify([expected, body2])) };
-  const r = await publishRevision(
+  return publishRevision(
     ctx,
     projectId,
     artifactId,
     expected,
     i,
-    { body: body2, size: new TextEncoder().encode(body2).length, sha256: await sha256Hex(body2), mime: MIME[a.kind], change_note: input.change_note }
+    { body: body2, size: new TextEncoder().encode(body2).length, sha256: await sha256Hex(body2), mime: MIME[a.kind], change_note: input.change_note, resultExtra: { kind: a.kind, folder_id: a.folder_id ?? null, schema: c.schema } }
   );
-  return r.body?.idempotent_replay ? r : { status: r.status, body: { ...r.body, kind: a.kind, folder_id: a.folder_id ?? null, schema: c.schema } };
 }
 async function restoreRevision(ctx, projectId, artifactId, input, key) {
   await authorizeProject(ctx, projectId, true);

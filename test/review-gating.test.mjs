@@ -457,8 +457,11 @@ test("every agent write path is gated: templates, JSON data files, legacy /mcp; 
   // JSON data files (App Connect on): /v1 saves become proposals.
   const j = await owner.req("POST", base + "/artifacts", { kind: "json", title: "Data", content: "{\"a\":1}" });
   assert.equal(j.status, 201, JSON.stringify(j.body)); await setMode(j.body.artifact_id, "required");
-  const js = await api("PUT", `/projects/${P}/files/${j.body.artifact_id}`, { expected_revision: 1, content: "{\"a\":2}", change_note: "j" });
+  const saveJson = (idem) => api("PUT", `/projects/${P}/files/${j.body.artifact_id}`, { expected_revision: 1, content: "{\"a\":2}", change_note: "j" }, apiKey, idem);
+  const jsKey = key("json"), js = await saveJson(jsKey);
   assert.equal(js.body.status, "pending_review", JSON.stringify(js.body));
+  assert.equal(js.body.kind, "json");
+  assert.deepEqual((await saveJson(jsKey)).body, { ...js.body, idempotent_replay: true }, "a retried data-file proposal returns the whole original result");
   assert.equal((await api("GET", `/projects/${P}/files/${j.body.artifact_id}`)).body.content, "{\"a\":1}");
   // Approve with edits on JSON validates the reviewer's text like any save.
   assert.equal(err(await rv2.call("review_proposal", { project_id: P, proposal_id: js.body.proposal_id, decision: "approve", body: "{not json", expected_revision: 1, idempotency_key: key() })).code, "invalid_content");

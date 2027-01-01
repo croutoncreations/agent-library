@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retrying a JSON or CSV save with the same `Idempotency-Key` now returns the whole original result. The retry used to leave out `kind`, `folder_id` and `schema`. Saves recorded before the upgrade still replay without them.
+
 - Each OAuth connection now has its own idempotency keys. A retry matching a shared record without confirmed browser provenance returns `idempotency_scope_changed` without repeating the write or returning someone else’s response. Check whether the write succeeded before using a new key. After rollback to an older Worker, verify writes before retrying. An older Worker cannot see the new per-connection keys and can repeat an OAuth write.
 
 - With App Connect off, creating a document through `/v1` now respects `folder_id`. File lists and individual file responses include the ID for documents in folders.
