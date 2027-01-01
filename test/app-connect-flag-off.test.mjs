@@ -78,11 +78,14 @@ const haveChrome = existsSync(CHROME) && existsSync(PUPPETEER);
 
 test("browser: the feature probe is 404 with the flag off, and Upload file offers only media and PDF", { skip: !haveChrome && "Chrome not installed" }, async () => {
   assert.equal((await owner.req("GET", "/api/projects/off-test/artifacts?kind=csv")).status, 404, "kind filter is App Connect only");
+  // The tests above leave no live document here, and ".list li" alone also matches the loading placeholders: wait for a real row.
+  const doc = await owner.req("POST", "/api/projects/off-test/artifacts", { title: "Listed doc", body: "# listed" });
+  assert.equal(doc.status, 201, JSON.stringify(doc.body));
   const browser = await createRequire(import.meta.url)(PUPPETEER).launch({ executablePath: CHROME, headless: true, args: ["--no-first-run"] });
   try {
     const page = await browser.newPage();
     const [cn, cv] = owner.cookie.split("="); await page.setCookie({ name: cn, value: cv, url: APP });
-    await page.goto(`${APP}/#/p/off-test`); await page.waitForSelector(".list li");
+    await page.goto(`${APP}/#/p/off-test`); await page.waitForSelector(`.list li a[href="#/p/off-test/a/${doc.body.artifact_id}"]`);
     await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Upload file").click());
     await page.waitForFunction(() => { const i = document.querySelector('input[type=file][aria-label="File to upload"]'); return i && !/\.csv/.test(i.accept); }, { polling: 100, timeout: 10000 });
     const help = await page.evaluate(() => document.querySelector('input[type=file][aria-label="File to upload"]').closest(".card").querySelector("p").textContent);
