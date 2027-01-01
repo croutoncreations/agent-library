@@ -10667,6 +10667,9 @@ var __appConnectPublisher = (() => {
       if (typeof v !== "string" || v.length > 64) throw new live_HttpError(400, "invalid_input", `${n} must be a string of at most 64 characters`);
       return v;
     };
+    const exp = b.expected_current_snapshot_id;
+    if (exp !== void 0 && exp !== null && (typeof exp !== "string" || !/^snp_[A-Za-z0-9_-]{1,64}$/.test(exp)))
+      throw new live_HttpError(400, "invalid_input", "expected_current_snapshot_id must be null or a snapshot id");
     const exported_at = src(b.exported_at, "exported_at");
     let coverage = null;
     if (b.coverage !== void 0 && b.coverage !== null) {
@@ -10697,7 +10700,7 @@ var __appConnectPublisher = (() => {
         if (f.derived_from !== auth[0].name) throw new live_HttpError(422, "invalid_content", "Invalid snapshot: derived_from must name the authoritative file", { format: "schema", file: f.name, detail: "derived_from must name the authoritative file" });
       } else f.derived_from = null;
     }
-    return { source_revision: sr, exported_at, coverage, files };
+    return { source_revision: sr, exported_at, coverage, expected_current_snapshot_id: exp, files };
   }
   async function testPause(env, req) {
     if (env.AC_TEST_HOOKS !== "1" || !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(new URL(req.url).host)) return;
@@ -10726,6 +10729,8 @@ var __appConnectPublisher = (() => {
       if (!same) throw new live_HttpError(409, "source_revision_conflict", "A different snapshot with this source_revision is already current", conflictExtra());
       return { status: 200, body: { snapshot: snapshotView(curRow, p.current_snapshot_id), already_current: true } };
     }
+    if (snap.expected_current_snapshot_id !== void 0 && snap.expected_current_snapshot_id !== (p.current_snapshot_id ?? null))
+      throw new live_HttpError(409, "snapshot_conflict", "expected_current_snapshot_id is not the current snapshot; nothing was written", conflictExtra());
     const existing = await env.DB.prepare(`SELECT a.id, a.export_name, a.kind, a.schema_id, a.head_rev, a.trashed_at FROM artifacts a WHERE a.publisher_id = ? AND a.generation_id IS NULL`).bind(p.id).all();
     const byName = new Map(existing.results.map((r) => [r.export_name, r]));
     for (const c of checked) {

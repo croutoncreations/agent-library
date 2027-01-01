@@ -168,6 +168,49 @@ test("ordering + idempotency: replay, key reuse, already_current ack, source_rev
   assert.equal((await h.pub(P.access_token, "GET", `/publisher/snapshots/${hist2.snapshots[0].snapshot_id}`)).json.snapshot.status, "previous");
 });
 
+test("optional compare-and-swap: a stale expected_current_snapshot_id commits nothing; a matching one and omission commit", async () => {
+  const q = await h.connectPublisher(app, { project_id: "notes-test", destination: "new", new_folder_name: "Snapshot CAS", resume: "new" });
+  const at = q.access_token, rec = (seed) => synthMeasurements(3, { seed: 700 + seed });
+  const current = async () => (await h.pub(at, "GET", "/publisher/snapshots/current")).json.snapshot;
+  const files = async () => (await h.pub(at, "GET", "/publisher/files")).json.files.map((f) => [f.name, f.revision, f.sha256]);
+
+  // A new publisher has no snapshot: null matches, any id is stale.
+  const early = await commit(at, snapBody(1, rec(1), { expected_current_snapshot_id: "snp_notcurrent" }));
+  assert.equal(early.status, 409); assert.equal(early.json.error.code, "snapshot_conflict"); assert.equal(early.json.error.current_snapshot_id, null);
+  const first = await commit(at, snapBody(1, rec(1), { expected_current_snapshot_id: null }));
+  assert.equal(first.status, 201);
+  const s1 = first.json.snapshot.snapshot_id;
+  const second = await commit(at, snapBody(2, rec(2), { expected_current_snapshot_id: s1 }));
+  assert.equal(second.status, 201);
+  const s2 = second.json.snapshot.snapshot_id;
+
+  // Another writer that still expects the first snapshot (or none) must not replace the second, whatever its source_revision.
+  const before = await files();
+  for (const expected of [s1, null]) {
+    const body = snapBody(3, rec(3), { expected_current_snapshot_id: expected });
+    const stale = await commit(at, body);
+    assert.equal(stale.status, 409, JSON.stringify(stale.json)); assert.equal(stale.json.error.code, "snapshot_conflict");
+    assert.equal(stale.json.error.current_snapshot_id, s2); assert.equal(stale.json.error.current_source_revision, 2);
+    assert.equal((await current()).snapshot_id, s2); assert.deepEqual(await files(), before, "nothing written");
+  }
+  for (const bad of [1, "", "not-a-snapshot", {}]) {
+    const r = await commit(at, snapBody(3, rec(3), { expected_current_snapshot_id: bad }));
+    assert.equal(r.status, 400, JSON.stringify(bad)); assert.equal(r.json.error.code, "invalid_input");
+  }
+
+  // Retries stay safe: the same key replays, and resending the current content (new key) is acknowledged, not a conflict.
+  const body3 = snapBody(3, rec(3), { expected_current_snapshot_id: s2 }), k = key("cas");
+  const third = await commit(at, body3, k);
+  assert.equal(third.status, 201);
+  const replay = await commit(at, body3, k);
+  assert.equal(replay.json.snapshot.snapshot_id, third.json.snapshot.snapshot_id);
+  const ack = await commit(at, body3);
+  assert.equal(ack.status, 200); assert.equal(ack.json.already_current, true);
+
+  // Apps that don't send the field keep working as before.
+  assert.equal((await commit(at, snapBody(4, rec(4)))).status, 201);
+});
+
 test("invalid snapshots change nothing (atomic): bad file, no/two authoritative JSON, csv authoritative, reserved name", async () => {
   const cur = (await h.pub(P.access_token, "GET", "/publisher/snapshots/current")).json.snapshot;
   const recs = synthMeasurements(3, { seed: 3 });

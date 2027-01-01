@@ -1,7 +1,7 @@
 {
-  "base_ui_fixes_sha256": "654c86e1a2a1845b3526ea46535a4573e32c5ff2df3ccc0319e815ccdb2ee7fb",
-  "integrated_sha256": "d27f39e0f95708b14eb38dfa727a7fb467e22f5ecbeec02b76d4fa0c0ffafec0",
-  "preserved_prefix_sha256": "f368c4c20164b01405d83f9dba57935e073d2c394cebf2d6c679dcf9336523d4",
+  "base_ui_fixes_sha256": "05e8a8ba839a7360708834f7c9e08fb7a6fb8b8a8350fe7fe4103c8dfe9aa62c",
+  "integrated_sha256": "74454eff4ba60c16970817fae007696eb1fe7482be0c4538e1cb350386dab055",
+  "preserved_prefix_sha256": "44f0f15f138c7e17c8349e5351321d10e319ba0e61ac07f3f2de107d21da24d2",
   "preserved_suffix_sha256": "971299a181f1ce2af75d678f1d8312862bf9488bb6e49425bd82c2f90df1ed63",
   "pwa_icons_module_sha256": {
     "ui_fixes": "f35448b64b1128f6db14eb7fd75f90472620093f3804e148b938a6b4e1f216d1",
