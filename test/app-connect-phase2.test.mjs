@@ -159,3 +159,31 @@ test("owner host and OAuth-MCP-facing service see the new kinds; Markdown behavi
   const lst = await owner.req("GET", `/api/projects/${PH}/artifacts?kind=json`);
   assert.ok(lst.body.artifacts.length >= 1 && lst.body.artifacts.every((a) => a.kind === "json"));
 });
+
+// docs/agent-setup.md, Retries: the same Idempotency-Key returns the original result.
+test("retried JSON and CSV saves return the whole original result, even after later changes", async () => {
+  const folder = await call("POST", `/v1/projects/${PH}/folders`, { token: rw, idem: key(), body: { name: "Retries" } });
+  assert.equal(folder.status, 201, folder.text);
+  const cases = [
+    { kind: "json", schema: M, first: measJson(recs), next: measJson(recs.slice(0, 2)), last: measJson(recs.slice(0, 1)) },
+    { kind: "csv", schema: null, first: "a\n1\n", next: "a\n2\n", last: "a\n3\n" },
+  ];
+  for (const c of cases) {
+    const made = await call("POST", `/v1/projects/${PH}/files`, { token: rw, idem: key(), body: { kind: c.kind, title: `retry ${c.kind}`, content: c.first, folder_id: folder.json.id, ...(c.schema ? { schema: c.schema } : {}) } });
+    assert.equal(made.status, 201, made.text);
+    const path = `/v1/projects/${PH}/files/${made.json.artifact_id}`, idem = key();
+    const save = () => call("PUT", path, { token: rw, idem, body: { expected_revision: 1, content: c.next } });
+    const original = await save();
+    assert.equal(original.status, 200, original.text);
+    assert.equal(original.json.kind, c.kind); assert.equal(original.json.folder_id, folder.json.id); assert.equal(original.json.schema, c.schema);
+    const replay = await save();
+    assert.equal(replay.status, 200, replay.text);
+    assert.deepEqual(replay.json, { ...original.json, idempotent_replay: true }, `${c.kind}: retry returns the original result`);
+    // A later save and move must not leak into the recorded result, and a retry must not write again.
+    assert.equal((await call("PUT", path, { token: rw, idem: key(), body: { expected_revision: 2, content: c.last } })).status, 200);
+    const moved = await owner.req("PATCH", `/api/projects/${PH}/artifacts/${made.json.artifact_id}`, { expected_meta_version: 1, folder_id: "root" });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.deepEqual((await save()).json, { ...original.json, idempotent_replay: true });
+    assert.equal((await call("GET", path, { token: rw })).json.revision.rev, 3);
+  }
+});
