@@ -474,3 +474,44 @@ test("revoke: list, read, download link minted before revoke, PUT and finish all
   assert.equal((await fetch(b.data.put_url, { method: "PUT", body: bytes })).status, 401);
   assert.equal((await rw.call("upload_finish", { project_id: P, upload_id: b.data.upload_id, idempotency_key: key("uf") })).status, 401);
 });
+
+test("trash after minting: the download link and a pending new version stop working; nothing is published", async () => {
+  const original = makePng(13, 13), replacement = makePng(14, 14);
+  const id = await ownerUpload(P, "Trashed.png", "image/png", original);
+  const doc = `/api/projects/${P}/artifacts/${id}`;
+  const agent = await h.connectMcpAgent({ [P]: "write" }, { clientName: "Trashed" });
+  const newVersion = { project_id: P, artifact_id: id, expected_revision: 1, mime: "image/png", size: replacement.length, sha256: sha256(replacement), change_note: "x" };
+  // Both capabilities are minted while the file is live.
+  const rd = await agent.call("read_file", { project_id: P, artifact_id: id });
+  assert.equal((await fetch(rd.data.download_url)).status, 200);
+  const b = await agent.call("upload_begin", { ...newVersion, idempotency_key: key("ub") });
+  assert.equal(b.isError, false, JSON.stringify(b.data));
+
+  const meta = (await owner.req("GET", doc)).body.artifact.meta_version;
+  const trashed = await owner.req("PATCH", doc, { expected_meta_version: meta, trashed: true });
+  assert.equal(trashed.status, 200, JSON.stringify(trashed.body));
+
+  for (const init of [{}, { method: "HEAD" }, { headers: { range: "bytes=0-7" } }])
+    assert.equal((await fetch(rd.data.download_url, init)).status, 404, JSON.stringify(init));
+  assert.equal((await agent.call("read_file", { project_id: P, artifact_id: id })).data.error.code, "not_found");
+  assert.equal((await agent.call("upload_begin", { ...newVersion, idempotency_key: key("ub") })).data.error.code, "not_found");
+
+  // The upload link only stages bytes; publication is where the trash must be enforced.
+  assert.equal((await fetch(b.data.put_url, { method: "PUT", body: replacement })).status, 200);
+  const finish = { project_id: P, upload_id: b.data.upload_id, idempotency_key: key("uf") };
+  assert.equal((await agent.call("upload_finish", finish)).data.error.code, "trashed");
+  const [upload] = await sql(`SELECT state, final_purged_at IS NOT NULL AS purged FROM uploads WHERE id = '${b.data.upload_id}'`);
+  assert.deepEqual(upload, { state: "conflict", purged: 1 }, "the unpublished object is deleted");
+
+  // Restoring the file must not let the refused upload publish afterwards.
+  const restored = await owner.req("PATCH", doc, { expected_meta_version: trashed.body.meta_version, trashed: false });
+  assert.equal(restored.status, 200, JSON.stringify(restored.body));
+  assert.equal((await agent.call("upload_finish", finish)).data.error.code, "trashed", "a retry replays the refusal");
+  const after = (await owner.req("GET", doc)).body.artifact;
+  assert.equal(after.revision, 1);
+  assert.deepEqual(await sql(`SELECT rev_no, sha256 FROM revisions WHERE artifact_id = '${id}'`), [{ rev_no: 1, sha256: sha256(original) }]);
+  // Positive control: the same link works again, so trash (not expiry) is what refused it.
+  assert.equal((await fetch(rd.data.download_url)).status, 200);
+  // The refused upload no longer holds the connection's one active upload slot.
+  assert.equal((await agent.call("upload_begin", { ...newVersion, idempotency_key: key("ub") })).isError, false);
+});
