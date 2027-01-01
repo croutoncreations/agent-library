@@ -71,7 +71,7 @@ https://MCP_HOST/authorize?response_type=code&client_id=…&redirect_uri=…&sco
 
 Rules that apply to every call:
 - Every mutation takes an `Idempotency-Key`. Retries replay the stored result.
-- Snapshots use a monotonic `source_revision`, plus an optional compare-and-swap on the current snapshot.
+- Snapshots use a monotonic `source_revision`, plus an optional compare-and-swap on the current snapshot: send `expected_current_snapshot_id` (`current_snapshot_id` from `GET /me`, or `null` if there is none yet). If another snapshot is current, you get `409 snapshot_conflict` with `current_snapshot_id`, and nothing is written (`409 conflict` if the other commit lands at the same moment). Leave the field out of `POST /snapshots` to skip the check; `POST /generations` always requires it. Resending the content that is already current returns `already_current: true`, whatever you expected.
 - Snapshot and generation files are JSON or CSV. An optional schema (`agentlib.measurements/1`) validates time-series records. Binary files use `/uploads`.
 - For staged generations, the root must be an `agentlib.generation.index/1` document that references every part. Each part is an `agentlib.generation.part/1` document. The legacy names `healthconnect.readable.index/1` and `healthconnect.readable.part/1` are still accepted.
 

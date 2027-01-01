@@ -1,7 +1,7 @@
 {
-  "base_folders_sha256": "41a306ba67d9f4345f968f5386133e64ffecd54f9cd0b6838fe8d599c6c658ec",
-  "integrated_sha256": "9ef30c01907a6d1ee3beb71d5188875259afc34c6a07f021eac9205207c42432",
-  "preserved_outside_patches_sha256": "2b2a2d072e839382683022c38b951d96a8016377515112bb10cce524da61e149",
+  "base_folders_sha256": "653a5f0d9a273c3e654885bd3503eee8a2ff6df6d8f149bb32990731dd818811",
+  "integrated_sha256": "d9378c8dcd5c5c0d70347117d70f9e0224dae61b136cfcf41be2579b6e8ae0e4",
+  "preserved_outside_patches_sha256": "6c9b22f814a51607f1800f05e05f02fa7d3ef6fa8fd79ec10e7ec0e1e748b7a7",
   "module_sha256": "d99c78a42b2a3de89a070f96c3ab60de4a7bc4fc3a2f87a578ae0fe8a1d68671",
   "patches": [
     {

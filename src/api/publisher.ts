@@ -99,7 +99,7 @@ async function ownFile(env: Env, p: Pub, fid: string) {
 // ---------- snapshot commit ----------
 type InFile = { name: string; kind: "json" | "csv"; role: "authoritative" | "derived"; derived_from: string | null; schema: string | null; content: string };
 
-function parseSnapshot(b: any): { source_revision: number; exported_at: string | null; coverage: { from: string | null; to: string | null } | null; files: InFile[] } {
+function parseSnapshot(b: any): { source_revision: number; exported_at: string | null; coverage: { from: string | null; to: string | null } | null; expected_current_snapshot_id: string | null | undefined; files: InFile[] } {
   const sr = b.source_revision;
   if (typeof sr !== "number" || !Number.isSafeInteger(sr) || sr < 1) throw new HttpError(400, "invalid_input", "source_revision must be an integer between 1 and 2^53-1");
   const src = (v: unknown, n: string) => {
@@ -107,6 +107,10 @@ function parseSnapshot(b: any): { source_revision: number; exported_at: string |
     if (typeof v !== "string" || v.length > 64) throw new HttpError(400, "invalid_input", `${n} must be a string of at most 64 characters`);
     return v;
   };
+  // Optional compare-and-swap, same field as staged generations: omitted = no check, null = "no snapshot yet".
+  const exp = b.expected_current_snapshot_id;
+  if (exp !== undefined && exp !== null && (typeof exp !== "string" || !/^snp_[A-Za-z0-9_-]{1,64}$/.test(exp)))
+    throw new HttpError(400, "invalid_input", "expected_current_snapshot_id must be null or a snapshot id");
   const exported_at = src(b.exported_at, "exported_at");
   let coverage = null;
   if (b.coverage !== undefined && b.coverage !== null) {
@@ -137,7 +141,7 @@ function parseSnapshot(b: any): { source_revision: number; exported_at: string |
       if (f.derived_from !== auth[0].name) throw new HttpError(422, "invalid_content", "Invalid snapshot: derived_from must name the authoritative file", { format: "schema", file: f.name, detail: "derived_from must name the authoritative file" });
     } else f.derived_from = null;
   }
-  return { source_revision: sr, exported_at, coverage, files };
+  return { source_revision: sr, exported_at, coverage, expected_current_snapshot_id: exp, files };
 }
 
 /**
@@ -178,6 +182,9 @@ async function commitSnapshot(env: Env, p: Pub, req: Request, requestId: string)
     if (!same) throw new HttpError(409, "source_revision_conflict", "A different snapshot with this source_revision is already current", conflictExtra());
     return { status: 200, body: { snapshot: snapshotView(curRow, p.current_snapshot_id), already_current: true } };
   }
+  // Gate 1 below re-checks current_snapshot_id in the same batch as the writes, so this comparison cannot go stale.
+  if (snap.expected_current_snapshot_id !== undefined && snap.expected_current_snapshot_id !== (p.current_snapshot_id ?? null))
+    throw new HttpError(409, "snapshot_conflict", "expected_current_snapshot_id is not the current snapshot; nothing was written", conflictExtra());
 
   // Map names to the publisher's stable files (create on first use, in its destination).
   const existing = await env.DB.prepare(`SELECT a.id, a.export_name, a.kind, a.schema_id, a.head_rev, a.trashed_at FROM artifacts a WHERE a.publisher_id = ? AND a.generation_id IS NULL`).bind(p.id).all<any>();

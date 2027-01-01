@@ -1,11 +1,11 @@
 {
-  "base_release_sha256": "7ca4365663bd3518a3613510b3d511a1357c5b2b53be9692d1ab82fcbbd50ef1",
-  "integrated_sha256": "769f2826d1c6e419fc04e7f025b2a214ecc7cd434a8bf4e6992d4110f4ffce12",
-  "preserved_prefix_sha256": "13b0228c45d6d0a41ac9458455e7647d21dcd905cddd559f409b728b97aeea66",
+  "base_release_sha256": "a115f7bd8adc530625fdeafccfe2da6264d77780526b9069b15528ace67f92c6",
+  "integrated_sha256": "a6b22a37b96b6b9cb16b7fbe87927e42767e75a9e68d5e0946fda870432bfd5d",
+  "preserved_prefix_sha256": "6c197fd1dabedc6fab00cb2a26eb46a29cfa869e1300b70610cfbcdd5005feda",
   "preserved_suffix_sha256": "18bc518f668261da3a1a2e0935289c952658e785899a3caff8cfcb64c5150b66",
   "preserved_between_server_and_markdown_sha256": "8fb6c5695a608747d7d53f1fdf0c5b78b5eab7f2accea5be53175cd6da7943f6",
   "preserved_between_markdown_and_ui_sha256": "73494eb65899495923d84a9659aab4575cc6c9bf5c083872bae21aa06fc07974",
-  "publisher_module_sha256": "e74c8a762f18011cc90acab0f83bd12a47c214ac1275069b2843291df1d64cd7",
+  "publisher_module_sha256": "aa08b69cf151a627615e1a9db41c2eb49ea6d7760bd779aee1f06de5084917ad",
   "oauth_server_module_sha256": {
     "release": "931ea49b51b299eb40b34c9e27771fe21a71e68f5bbb4a6ac8ed2d95b80eb53a",
     "candidate": "91a78326ca0baa4270689cfd3c07c84ec1a12be1affa76573fe574e95f76498c"
