@@ -2249,6 +2249,12 @@ function renderMarkdownEditor(A, data, ui) {
     ta.addEventListener("input", onInput);
     try { ta.setSelectionRange(sel, sel); } catch (e) {}
     edScrollTo(ta, top.pos, top.delta);
+    // Tab indents here, so the keyboard way out must work and be stated (visibly and to screen readers). CodeMirror
+    // lets the next Tab leave after Esc, but only for 2 s and not while text is selected; allow 10 s, always.
+    var hintId = "ed-hint-" + aid;
+    edHost.append(h("p", { class: "muted small ed-hint", id: hintId, text: "Tab indents. To leave the editor, press Esc, then Tab." }));
+    cm.view.contentDOM.setAttribute("aria-describedby", hintId);
+    cm.view.contentDOM.addEventListener("keydown", function (e) { if (e.key === "Escape") cm.view.setTabFocusMode(10000); });
     if (wasFocused) ta.focus({ preventScroll: true });
     S.cleanups.push(function () { try { cm.destroy(); } catch (e) {} });
   });
