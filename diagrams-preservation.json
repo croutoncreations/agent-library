@@ -1,7 +1,7 @@
 {
-  "base_app_connect_files_sha256": "9ef30c01907a6d1ee3beb71d5188875259afc34c6a07f021eac9205207c42432",
-  "integrated_sha256": "81d6eea373fb659a5ff238ec15b829c3b23ac343a719f59105dbe8cb9da80368",
-  "preserved_outside_patches_sha256": "9a8ac9ce7d9d19c2565ceed11b0cc084c608be488cd07bec4fbb34086fc35be0",
+  "base_app_connect_files_sha256": "c99c92e49238e43105f81264076e1ffca6380e66bcfcf628b22421668e0eeafe",
+  "integrated_sha256": "32931e2bfd57efb9ab3bf97ead74b36c3aeb5064ce5602d382fd8168a17c4cd3",
+  "preserved_outside_patches_sha256": "b78b36d16e17d6d2123a7d56e433e949143a9904bdbc68a0496084606442c094",
   "mermaid": {
     "version": "13.0.0",
     "file": "node_modules/mermaid/dist/mermaid.min.js",
