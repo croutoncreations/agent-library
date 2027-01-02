@@ -1,17 +1,17 @@
 {
   "base_artifact_limits_sha256": "4f130adb4287896c51a459f45cffde4956b7aa58d4ac5758610bb8ee92643036",
-  "integrated_sha256": "41a306ba67d9f4345f968f5386133e64ffecd54f9cd0b6838fe8d599c6c658ec",
-  "preserved_outside_patches_sha256": "4302f41a0990f4b85bac486140bc87967b55c79dec2ef1f6e90a1ca53802e77b",
+  "integrated_sha256": "5e1ca31039ee98053789f28182d34dbb2d4b5481bbee8765a2fe8632b0eba133",
+  "preserved_outside_patches_sha256": "f6298c5d2ab96f99d253ca61528cdfa580583cd370297879173b858cda129797",
   "sources_sha256": {
-    "src/folders/service.js": "da936075faac613b008c78f2486fb0a94e4ac6b8107b75f24691ee6b82d1af30",
+    "src/folders/service.js": "9515db79f6fb6129708bedc16626bb6aa7fca027c270a4f79ffaa34c52c981e0",
     "src/folders/browser.js": "a51fcda3fed67c9cc81bf79cd865032539554d489fdf007a641d7e2b9bd93ea8",
     "src/folders/browser.css": "e8def429d5e10fc4e87b379a94900fd187e10399fd6c776f0e971465c5cf33d7"
   },
   "patches": [
     {
-      "name": "template copy: the folder (path or id) resolves to a real folder",
-      "find_sha256": "cd6215d1ab7ce15b2c2011e17cde05c4764de55f246c19ae4fc6d5531ff66fb6",
-      "replace_sha256": "5da3f3a8babc211f6276917c7823ae78c7b12171785510753974b2ce46eb9ed3"
+      "name": "template copy: the folder (path or id) resolves to a real folder; retries bind the folder as named",
+      "find_sha256": "2d6f0702aa80fbea7b2987897afbc7aab250a5ae9cadd681e513d4b686c3734d",
+      "replace_sha256": "df70f7aac6fda92f0c0943c619db8f4ed3c1d519ab622981c86f8052477fb555"
     },
     {
       "name": "review: proposals carry the folder id",
@@ -56,7 +56,7 @@
     {
       "name": "folder service and tools",
       "find_sha256": "990995796303ae28bc68934e504c2b6e7f0f96c0f983ddbb77909c58bbaead9f",
-      "replace_sha256": "8c6569a57114f1745cabb44cdb975a3d9e16d2bc86faadd446ed05f564780a2d"
+      "replace_sha256": "1c498d2fb9d9b20b61400d85644f64bc11f58ad8dc7aa065bbf37a080cf9bd58"
     },
     {
       "name": "list: folder path / folder_id filter, recursive",
@@ -79,9 +79,9 @@
       "replace_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     {
-      "name": "create: the folder (path or id) resolves to a real folder",
-      "find_sha256": "01d761baa84abb613ebcb23f5e0e9d766dd0e14d8ec841b5c28f9e9076946d34",
-      "replace_sha256": "5da3f3a8babc211f6276917c7823ae78c7b12171785510753974b2ce46eb9ed3"
+      "name": "create: the folder (path or id) resolves to a real folder; retries bind the folder as named",
+      "find_sha256": "e0f4299c1010d2502955a5d9bb3f8c3637dd65bb2b0e955b0be0602830300fe3",
+      "replace_sha256": "322cc85cdd9f76793dc3ff0d7910fd6f1a868d80affad6b198aeafe3d0da3278"
     },
     {
       "name": "details: folder (path or folder_id) moves the document into a real folder",

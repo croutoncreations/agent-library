@@ -5888,15 +5888,12 @@ async function tplCopy(ctx, projectId, input, key, definition = false) {
   const title = str(input.title, "title", 200, { min: 1 });
   const description = definition ? str(input.description ?? "", "description", 280) : "";
   const date = definition ? null : tplDate(input.date, false);
-  const fdDest = await fdResolve(ctx, projectId, input);
-  const folder = fdDest ? fdDest.path : "";
-  const folderId = fdDest ? fdDest.folderId : null;
   const note = provenance(ctx, input)[4];
-  const i = { projectId, op: definition ? "template.create" : "template.use", key,
-    digest: await sha256Hex(JSON.stringify([sourceId, revision, title, description, date, folder, folderId, note])) };
-  // Replay before reading mutable project title or template availability; authorization still precedes replay.
-  const prior = await idemLookup(ctx, i);
-  if (prior) return prior;
+  // Replay before reading mutable project title, folders or template availability; authorization still precedes replay.
+  const fdDest = await fdIdemDest(ctx, projectId, input, { projectId, op: definition ? "template.create" : "template.use", key },
+    (folder, folderId) => [sourceId, revision, title, description, date, folder, folderId, note]);
+  if (fdDest.prior) return fdDest.prior;
+  const { folder, folderId, i } = fdDest;
   const src = await tplSource(ctx, projectId, sourceId, revision, !definition);
   await folderCheck(ctx, projectId, folderId);
   const project = await db(ctx).prepare("SELECT title FROM projects WHERE id = ?").bind(projectId).first();
@@ -7053,6 +7050,35 @@ async function fdResolve(ctx, projectId, input, opts = {}) {
   return { folderId: f.id, path: fdPathOf(f) };
 }
 __name(fdResolve, "fdResolve");
+// A create's idempotency key is bound to the folder the caller named, not to what that name resolves to now, so a
+// retry replays after the folder is renamed, moved or deleted. parts(folder, folderId) is the operation's digest input.
+// Records written before this hold the resolved folder, so those are still matched. Returns { prior } to replay, or
+// the resolved destination and the idempotency identity to store.
+async function fdIdemDest(ctx, projectId, input, op, parts) {
+  const digest = async (folder, folderId) => sha256Hex(JSON.stringify(parts(folder, folderId)));
+  const id = input.folder_id === void 0 || input.folder_id === null || input.folder_id === "" ? null : String(input.folder_id);
+  const segs = id === "root" ? null : fdParsePath(input.folder);
+  const path = segs?.length ? fdKey(segs.join("/")) : null;
+  // The project root resolves the same way every time, so root requests keep the resolved form.
+  const named = id === "root" || id === null && path === null ? null : { ...op, digest: await digest({ path, id }, null) };
+  let recorded = false;
+  if (named) {
+    try {
+      const prior = await idemLookup(ctx, named);
+      if (prior) return { prior };
+    } catch (e) {
+      if (e.code !== "idempotency_key_reused") throw e;
+      recorded = true;
+    }
+  }
+  // A key already on record is replayed or refused below, and must not create folders on the way.
+  const dest = await fdResolve(ctx, projectId, input, { defer: recorded });
+  const folder = dest ? dest.path : "", folderId = dest ? dest.folderId : null;
+  const resolved = { ...op, digest: await digest(folder, folderId) };
+  const prior = await idemLookup(ctx, resolved);
+  return prior ? { prior } : { folder, folderId, i: named ?? resolved };
+}
+__name(fdIdemDest, "fdIdemDest");
 async function fdList(ctx, projectId, q = {}) {
   await authorizeProject(ctx, projectId, false);
   if (ctx.publisher) throw new HttpError(404, "not_found", "Not found");
@@ -8209,13 +8235,10 @@ async function createMarkdown(ctx, projectId, input, key, kind = "markdown") {
     schema = c.schema;
     mime = MIME[kind];
   }
-  const fdDest = await fdResolve(ctx, projectId, input);
-  const folder = fdDest ? fdDest.path : "";
-  const folderId = fdDest ? fdDest.folderId : null;
-  const digestParts = kind === "markdown" && folderId === null ? ["md", title, body2, folder] : [kind, title, body2, folder, folderId, schema];
-  const i = { op: "artifact.create", key, projectId, digest: await sha256Hex(JSON.stringify(digestParts)) };
-  const prior = await idemLookup(ctx, i);
-  if (prior) return prior;
+  const fdDest = await fdIdemDest(ctx, projectId, input, { op: "artifact.create", key, projectId },
+    (folder, folderId) => kind === "markdown" && folderId === null ? ["md", title, body2, folder] : [kind, title, body2, folder, folderId, schema]);
+  if (fdDest.prior) return fdDest.prior;
+  const { folder, folderId, i } = fdDest;
   const count = await db(ctx).prepare("SELECT COUNT(*) AS n FROM artifacts WHERE project_id = ? AND publisher_id IS NULL AND pending_review = 0").bind(projectId).first("n");
   if ((count ?? 0) >= limitsFor(ctx.env).artifactsPerProject) throw new HttpError(413, "quota_exceeded", "Artifact limit reached");
   if (await rvNewGated(ctx, projectId, kind)) return rvCreateNew(ctx, projectId, kind, { title, folder, folderId, schema, body: body2, mime, sha256: await sha256Hex(body2), size: new TextEncoder().encode(body2).length }, i, input);

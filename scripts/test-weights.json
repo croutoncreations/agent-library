@@ -15,6 +15,7 @@
   "chunked-reads-unit.test.mjs": 3,
   "chunked-reads.test.mjs": 11,
   "connection-access-ui.test.mjs": 24,
+  "create-retries.test.mjs": 6,
   "connection-access.test.mjs": 17,
   "connection-diagnostics.test.mjs": 18,
   "data-preview.test.mjs": 18,
