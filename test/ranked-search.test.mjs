@@ -220,3 +220,42 @@ test('standalone backfill resolves the pinned local Wrangler without global Wran
  assert.equal(JSON.parse(selected.stdout).at(-1).results[0].processed,1);
 
 });
+
+test('paging search results by keyboard keeps focus in the results',async()=>{
+ for(let i=0;i<45;i++)await create('search-notes','Paging record '+i,'pagingfocusneedle');
+ const require=createRequire(import.meta.url),puppeteer=require(process.env.HOME+'/.npm-packages/lib/node_modules/puppeteer');
+ const browser=await puppeteer.launch({executablePath:process.env.CHROME_PATH??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,args:['--no-first-run']});
+ try{
+  const page=await browser.newPage();await page.setViewport({width:1200,height:800});
+  await page.setCookie({name:owner.cookie.split('=')[0],value:owner.cookie.split('=')[1],url:APP,httpOnly:true});
+  await page.goto(APP+'/#/search');await page.waitForSelector('input[name=query]');
+  await page.type('input[name=query]','pagingfocusneedle');await page.keyboard.press('Enter');
+  const shown=n=>page.waitForFunction(n=>document.querySelector('p[role=status][aria-live]')?.textContent.startsWith(n+' results shown'),{},n);
+  // Which result link has focus (0-based), or a description of whatever else has it.
+  const focused=()=>page.evaluate(async()=>{await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const a=document.activeElement,i=[...document.querySelectorAll('.search-title')].indexOf(a);return i>=0?i:a.tagName+' '+a.textContent.slice(0,40);});
+  const moreButton='.search-results ~ button';
+  const pressMore=async()=>{await page.focus(moreButton);await page.keyboard.press('Enter');};
+  await shown(20);
+
+  // A failed page keeps focus on the button so Enter retries it.
+  await page.setRequestInterception(true);let mode='fail',held;
+  page.on('request',req=>{if(!req.url().includes('cursor='))return req.continue();if(mode==='fail')return req.respond({status:503,contentType:'application/json',body:'{}'});if(mode==='hold'){held=req;return;}req.continue();});
+  await pressMore();await page.waitForFunction(()=>document.querySelector('p[role=status][aria-live]').textContent.startsWith("Search couldn't load"));
+  assert.equal(await focused(),'BUTTON More results');
+
+  // The next page: focus lands on its first result.
+  mode='pass';await page.keyboard.press('Enter');await shown(40);
+  assert.equal(await focused(),20);
+
+  // Focus moved elsewhere while loading is left alone.
+  mode='hold';await pressMore();await page.waitForFunction(()=>document.querySelector('p[role=status][aria-live]').textContent==='Searching…');
+  await page.focus('input[name=query]');mode='pass';held.continue();await shown(45);
+  assert.equal(await page.evaluate(()=>document.activeElement.name),'query');
+
+  // The last page removes the button; focus still lands on the first new result.
+  await page.focus('input[name=query]');await page.keyboard.press('Enter');await shown(20);
+  await pressMore();await shown(40);await pressMore();await shown(45);
+  assert.equal(await page.$eval(moreButton,b=>b.hidden),true);
+  assert.equal(await focused(),40);
+ }finally{await browser.close();}
+});

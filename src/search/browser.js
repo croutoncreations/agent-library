@@ -39,6 +39,9 @@ async function viewSearch() {
     var my = ++seq, requested = append ? active : { query: query.value.trim(), project: project.value };
     if (!requested || !requested.query) return;
     if (!append) { active = requested; cursor = null; list.replaceChildren(); }
+    // Hiding "More results" while it has focus drops keyboard and screen-reader users to <body>; put them back below.
+    var paging = append && document.activeElement === more, shown = list.children.length;
+    function refocus(el) { var a = document.activeElement; if (paging && el && (!a || a === document.body || a === more)) el.focus(); }
     more.hidden = true; submit.disabled = true; list.setAttribute("aria-busy", "true"); status.textContent = "Searching…";
     var params = new URLSearchParams({ query: requested.query });
     if (requested.project) params.set("project_ids", requested.project);
@@ -55,10 +58,13 @@ async function viewSearch() {
       });
       cursor = result.next_cursor; more.hidden = !result.has_more;
       status.textContent = list.children.length ? list.children.length + " results shown" + (result.has_more ? " · More available" : "") : "No matches. Try fewer words or choose another project.";
+      // On to the first new result (the button may be gone after the last page).
+      var added = list.children[shown];
+      refocus(added ? added.querySelector(".search-title") : more.hidden ? query : more);
     } catch (e) {
       if (!alive || my !== seq) return;
       status.textContent = "Search couldn't load. " + (e.message || "Try again.");
-      if (append) more.hidden = false;
+      if (append) { more.hidden = false; refocus(more); }
     } finally { if (alive && my === seq) { submit.disabled = false; list.removeAttribute("aria-busy"); } }
   }
   shell([{ t: "Home", href: "#/" }, { t: "Search" }], pageHead("Search library", { sub: "Find documents across your projects. Searches stored words in titles and text; all words must match. This does not interpret questions." }), form, status, list, more);
