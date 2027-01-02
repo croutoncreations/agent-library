@@ -215,6 +215,16 @@ test("Chrome: embedded request opens isolated sign-in, grants read access and ca
   assert.equal(await frame.$("form,script,input"), null);
   assert.ok(!(await frame.content()).includes(reg.client_id));
   const target = browser.waitForTarget(t => t.type() === "page" && t.url() === url, { timeout: 10000 });
+  // This cross-origin frame has its DOM before Chrome can route input into it, and a click sent in between is
+  // silently dropped. Move the pointer over the link until the frame reports it, then click once.
+  const link = await frame.$("a");
+  await frame.evaluate(() => addEventListener("mousemove", () => { window.pointerSeen = true; }, { capture: true }));
+  for (let i = 0; i < 100 && !await frame.evaluate(() => window.pointerSeen); i++) {
+    const box = await link.boundingBox();
+    if (box) await panel.mouse.move(box.x + box.width / 2 + i % 2, box.y + box.height / 2);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.ok(await frame.evaluate(() => window.pointerSeen), "the embedded frame receives pointer input");
   await frame.click("a");
   const page = await (await target).page();
   await page.waitForSelector("button.primary");
